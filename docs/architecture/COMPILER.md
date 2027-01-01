@@ -7,19 +7,23 @@ main.ax → tokens → syntax tree → typed program → LLVM IR → machine cod
 
 There is no step through another programming language. LLVM runs inside the compiler (`LLVM-C.dll`).
 
+The compiler is written in Axiom (`compiler/source/`) and builds itself. `tools/release` lets the finished compiler build its own source again: the result has to be the same file, byte for byte. That works because nothing from the computer or the clock gets into a program.
+
 ## Messages
 
-Every stage reports a `Diagnostic`: place, what is wrong, exact fix, and the fix as text changes where it is one. After a mistake each stage goes on, so that one run finds every independent mistake:
+Every stage reports a `Message` (`diagnostics/report.ax`): place, what is wrong, exact fix, and the fix as text changes where it is one. After a mistake each stage goes on, so that one run finds every independent mistake:
 
-- The parser skips to the next statement. `habits.rs` knows what programmers write in other languages, reports the Axiom form and goes on as if it had been written.
+- The parser skips to the next statement. `syntax/habits.ax` knows what programmers write in other languages, reports the Axiom form and goes on as if it had been written.
 - An expression with a mistake gets a type that fits everywhere, so nothing complains about it again.
 - A change that solves several mistakes is shown once.
 
 If a message is unclear or not exact, that counts as a bug. `tests/errors/` holds every message word for word.
 
+Every stage goes as deep as the program is nested. So the parser stops at 200 levels with a message, long before any of them would run out of stack.
+
 ## Check
 
-`axiom_check` loads the modules, declares all types and signatures, then checks each function: types and names first (`expressions.rs`, `calls.rs`, `matches.rs`), then the flow of ownership (`ownership.rs`), which follows moves and borrows through branches and loops, for each field on its own. The result is a typed program in which every move, borrow and copy is already decided.
+`check/` loads the modules, declares all types and signatures, then checks each function: types and names first (`expressions.ax`, `calls.ax`, `matches.ax`), then the flow of ownership (`ownership.ax`), which follows moves and borrows through branches and loops, for each field on its own. The result is a typed program in which every move, borrow and copy is already decided.
 
 ## Code generation
 
@@ -45,7 +49,7 @@ The body of a closure is checked like a function of its own, in which every vari
 
 ### Maps
 
-`Map` is written in Axiom (`std/prelude.ax`). The compiler adds what a library can't do (`maps.rs`): the hash of a key, the place behind `map[key]`, loops over the entries, and `==`. Hashes start with a random number in every run, so nobody can prepare keys that make a program slow; the order of the entries doesn't depend on it. In generic code two functions count as equal when they are the same one.
+`Map` is written in Axiom (`std/prelude.ax`). The compiler adds what a library can't do (`codegen/maps.ax`): the hash of a key, the place behind `map[key]`, loops over the entries, and `==`. Hashes start with a random number in every run, so nobody can prepare keys that make a program slow; the order of the entries doesn't depend on it. In generic code two functions count as equal when they are the same one.
 
 ### Threads
 
@@ -53,7 +57,7 @@ The body of a closure is checked like a function of its own, in which every vari
 
 Nothing else is needed to keep threads apart. A closure never changes what it brings along, an `own fn` owns it, and there are no global variables. So a new thread either owns its data (`start`) or only reads data that stays where it is until the call ends (`map`).
 
-A lock that is free is taken with one atomic step. A channel has two, one for those who send and one for those who receive: a receiver fetches everything that has arrived at once. Everything that has to wait goes through one list in the runtime (`threads.rs`). It counts the threads that still run, and when the last one is about to wait, it stops the program and prints the list.
+A lock that is free is taken with one atomic step. A channel has two, one for those who send and one for those who receive: a receiver fetches everything that has arrived at once. Everything that has to wait goes through one list in the runtime (`threads.ax`). It counts the threads that still run, and when the last one is about to wait, it stops the program and prints the list.
 
 A struct of the standard library can have a private method `free`, which runs before its fields are freed: `Thread` waits there, a socket is closed there. Such a struct is never copied silently, even if it only consists of numbers, and the library must not clone it; it stands in a `Shared` instead. Programs can't do this, because a copy of such a value would need rules of its own.
 
@@ -61,7 +65,7 @@ What was printed is collected and sent in large pieces when nobody watches. Befo
 
 ### Packages
 
-`std/` and `packages/` are built into the compiler (`library.rs`), so a program never has to be told where they are. The files of a package can use each other's private names, and programs only reach the file with the package's own name.
+`std/` and `packages/` lie next to the `axiom` command, or in a folder around it, so a program never has to be told where they are. The files of a package can use each other's private names, and programs only reach the file with the package's own name.
 
 ### User interfaces
 
@@ -80,7 +84,7 @@ The window lives on a thread of its own, so that it can be moved and resized whi
 
 After an event, `update` changes the program's data and `view` describes the window again. Everything in it has a number made from its place or `key`, and by that number it keeps its focus, scroll position and movement. A picture is only drawn when something has changed.
 
-A program that uses `std.ui` starts without a console. When it stops because of a bug and nobody would see the message, it shows it in a box (`windowed.rs`).
+A program that uses `std.ui` starts without a console. When it stops because of a bug and nobody would see the message, it shows it in a box (`windowed.ax`).
 
 ### The network
 
@@ -100,7 +104,7 @@ Closing has to wake whoever waits. For a connection, Windows has to be told to c
 
 ### Units
 
-LLVM needs nearly all of the time of a build, and works on one piece of a program with one core. So a program of more than 3,000 lines of LLVM IR is split into units of about 1,200 lines (`units.rs`), which are optimized at the same time. A function stays with the only one that calls it, and small functions are copied into every unit that calls them, because they are worth being built into their callers; the linker keeps a single copy. The split depends on the program only, never on the computer, so the same program always gives the same file. Nothing is kept from one build for the next.
+LLVM needs nearly all of the time of a build, and works on one piece of a program with one core. So a program of more than 3,000 lines of LLVM IR is split into units of about 1,200 lines (`codegen/units.ax`), which are optimized at the same time. A function stays with the only one that calls it, and small functions are copied into every unit that calls them, because they are worth being built into their callers; the linker keeps a single copy. The split depends on the program only, never on the computer, so the same program always gives the same file. Nothing is kept from one build for the next.
 
 `AXIOM_TIMES=1` shows how long each step of a build takes, `AXIOM_KEEP_IR=1` leaves the LLVM IR in `build/`.
 
@@ -108,20 +112,30 @@ LLVM needs nearly all of the time of a build, and works on one piece of a progra
 
 `runtime/` is linked into every program: memory, texts, lists, sorting, pools, files, output, threads and the message of a bug. Code that a program doesn't use isn't part of it. With `AXIOM_CHECK_MEMORY=1` a program checks its own memory: exit code 102 means something was never freed, 103 freed twice, 104 used after it was freed. The tests run every program this way.
 
-It is written in Rust without Rust's standard library (`no_std`), which alone would be more than 200 KB. `system.rs` is the only file that calls Windows.
+It is written in Axiom (`runtime/source/`), but an ordinary program can't do everything that is needed there: reach memory by its address, take a lock in one step, or keep a value for all threads. So `axiom runtime` builds it in a mode of its own:
+
+- `raw.ax` declares functions that the compiler turns into single instructions (`codegen/raw.ax`), such as `raw.get(address)`.
+- `raw.kept()` gives one value for the whole program, which is zero at the start. Ordinary programs have nothing like it.
+- Numbers wrap around instead of stopping the program, since hashes and memory blocks need that. Indexes are still checked.
+- Every function whose name starts with `ax_` can be called by programs; the compiler declares the same functions with the same types (`codegen/builtins.ax`). Everything else gets names that no program can have.
+- The result is one object file, `axiom_runtime.obj`, in which every function is a part of its own, so the linker leaves out what a program doesn't use.
+
+`system.ax` is the only file that calls Windows.
 
 | Part | How it works |
 |---|---|
-| Start (`program.rs`) | Windows calls the program directly. The C library is only started if the program has C code: `extern "c"`, or a library in its own `lib/` folder. |
-| Memory (`memory.rs`) | Every thread has lists of free blocks in 44 sizes, so that it gets and gives back memory without a lock. Full lists are passed to other threads in batches. Blocks of more than 32 KB come from Windows. The compiler knows the size of everything it frees and passes it on, so blocks need no head. |
-| Sorting (`sorting.rs`) | Keys become 64-bit numbers with the same order, texts 8 bytes at a time. From 400 items on they are sorted digit by digit, shorter lists are merged. Equal items keep their order, and floats that are no number come last. |
-| Locks (`threads.rs`) | See "Threads" above. |
+| Start (`program.ax`) | Windows calls the program directly. The C library is only started if the program has C code: `extern "c"`, or a library in its own `lib/` folder. |
+| Memory (`memory.ax`) | Every thread has lists of free blocks in 44 sizes, so that it gets and gives back memory without a lock. Full lists are passed to other threads in batches. Blocks of more than 32 KB come from Windows. The compiler knows the size of everything it frees and passes it on, so blocks need no head. |
+| Sorting (`sorting.ax`) | Keys become 64-bit numbers with the same order, texts 8 bytes at a time. From 400 items on they are sorted digit by digit, shorter lists are merged. Equal items keep their order, and floats that are no number come last. |
+| Numbers as texts (`floats.ax`) | The shortest text that gives the same number again, found with Schubfach: three candidates, compared with whole numbers only. Reading uses 128 bits, and exact numbers of any length (`big.ax`) where those can't decide. |
+| Small and capital letters (`cases.ax`) | Tables from Unicode 17, packed into texts. |
+| Locks (`threads.ax`) | See "Threads" above. |
 
-Functions such as `sin` and `pow` come from Microsoft's C library. When a result is infinite or no number, they report it to parts of that library that aren't started; `without_c` in `generator.rs` takes their place. It also switches off the versions for processors with FMA, so that a program without C code gives the same last digit on every computer.
+Functions such as `sin` and `pow` come from Microsoft's C library. When a result is infinite or no number, they report it to parts of that library that aren't started; `codegen/without_c.ax` takes their place. It also switches off the versions for processors with FMA, so that a program without C code gives the same last digit on every computer.
 
 ## Editors
 
-`axiom inspect main.ax` is the compiler for editors. It runs the ordinary check, so an editor shows the same messages as `axiom check`, and also writes down what every name means (`names.rs`). The checker notes that at the places where it looks a name up anyway, and only when somebody asked for it. There is no second program that understands Axiom, and nothing stays running: the editor starts the compiler again after a change.
+`axiom inspect main.ax` is the compiler for editors. It runs the ordinary check, so an editor shows the same messages as `axiom check`, and also writes down what every name means (`check/inspection.ax`). The checker notes that at the places where it looks a name up anyway, and only when somebody asked for it. There is no second program that understands Axiom, and nothing stays running: the editor starts the compiler again after a change.
 
 On stdin come the files that are open in the editor, because they may not be saved yet: for each a line with its path, a line with its number of bytes, then its text. The answer is one JSON object:
 
@@ -138,15 +152,18 @@ A file without `main` is checked as a module of a program in the topmost folder 
 
 ## Tests
 
+`tools/test` runs them all with the command that `tools/release` has built.
+
 | Where | What |
 |---|---|
-| `compiler/crates/*/tests/` | each stage alone; for the parser also that applying a fix gives the right program |
 | `tests/errors/` | wrong programs and their exact messages |
 | `tests/run/` | programs, their output, and that they free all memory |
 | `tests/stops/` | bugs, and that the message names the right line |
-| `axiom_check/tests/names.rs` | every name in every Axiom file of the project has a meaning; editors get the same messages as `axiom check`; unfinished programs are no problem |
-| `axiom_cli/tests/inspect.rs` | what fits at a place, modules, unsaved files |
-| `axiom_codegen/tests/damaged.rs` | randomly damaged programs: the compiler must answer with a message, never crash |
-| `axiom_cli/tests/damaged_runs.rs` | damaged programs the compiler accepts: they must run without memory errors |
-| `editors/vscode/tests/` | the files of the extension, and everything it does in a real editor; `cargo test` doesn't run them |
+| `programs.ax` | builds and runs the three above, the examples, and a server that answers a program not written in Axiom |
+| `messages.ax` | the examples in the documents are right, and no nesting is too deep for the compiler |
+| `fixes.ax` | applying the fix to a habit from another language gives the right program |
+| `editors.ax` | what fits at a place, modules, unsaved files; every name in every Axiom file of the project has a meaning; editors get the same messages as `axiom check` |
+| `damage.ax` | randomly damaged programs: the compiler answers with a message and never crashes, and what it accepts runs without memory errors |
+| `itself.ax` | the compiler builds its own source to exactly the file it is |
+| `editors/vscode/tests/` | the files of the extension, and everything it does in a real editor; `tools/test` doesn't run them |
 | `benchmarks/` | speed compared with Rust; `tools/benchmark` runs them, the tests don't |

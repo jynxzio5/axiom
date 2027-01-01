@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" role="img" aria-label="Axiom, a programming language for AI agents">
+  <style>
+    text { font-family: 'Segoe UI Variable Display','Segoe UI',-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif; }
+    .wave { animation: wave 5.4s ease-in-out infinite; }
+    @keyframes wave { 50% { stroke-opacity: .04; } }
+    @media (prefers-reduced-motion: reduce) { .wave { animation: none; } }
+  </style>
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0a101e"/><stop offset="1" stop-color="#0d1a38"/></linearGradient>
+    <radialGradient id="glow" gradientUnits="userSpaceOnUse" cx="950" cy="258" r="430"><stop offset="0" stop-color="#2f6fde" stop-opacity=".5"/><stop offset="1" stop-color="#2f6fde" stop-opacity="0"/></radialGradient>
+    <linearGradient id="logo" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8db8ff"/><stop offset="1" stop-color="#2f6fde"/></linearGradient>
+    <clipPath id="card"><rect width="1200" height="500" rx="24"/></clipPath>
+    <linearGradient id="fade" gradientUnits="userSpaceOnUse" x1="690" y1="0" x2="850" y2="0"><stop offset="0" stop-color="#000"/><stop offset="1" stop-color="#fff"/></linearGradient>
+    <mask id="right" maskUnits="userSpaceOnUse" x="0" y="0" width="1200" height="500"><rect width="1200" height="500" fill="url(#fade)"/></mask>
+    <clipPath id="letters"><rect x="-4" y="0" width="560" height="100"/></clipPath>
+  </defs>
+  <g clip-path="url(#card)">
+    <rect width="1200" height="500" fill="url(#night)"/>
+    <rect width="1200" height="500" fill="url(#glow)"/>
+    <g fill="none" stroke="#7fabff" stroke-width="1.5" mask="url(#right)">
+    <polygon class="wave" style="animation-delay:0.00s" points="950.0,68.3 1133.6,387.6 766.4,387.6" stroke-opacity="0.50"/>
+    <polygon class="wave" style="animation-delay:0.45s" points="950.0,14.1 1180.3,414.6 719.7,414.6" stroke-opacity="0.37"/>
+    <polygon class="wave" style="animation-delay:0.90s" points="950.0,-40.1 1227.0,441.6 673.0,441.6" stroke-opacity="0.27"/>
+    <polygon class="wave" style="animation-delay:1.35s" points="950.0,-94.2 1273.6,468.6 626.4,468.6" stroke-opacity="0.20"/>
+    <polygon class="wave" style="animation-delay:1.80s" points="950.0,-148.4 1320.3,495.6 579.7,495.6" stroke-opacity="0.15"/>
+    <polygon class="wave" style="animation-delay:2.25s" points="950.0,-202.6 1367.0,522.6 533.0,522.6" stroke-opacity="0.11"/>
+    <polygon class="wave" style="animation-delay:2.70s" points="950.0,-256.7 1413.6,549.6 486.4,549.6" stroke-opacity="0.08"/>
+    <polygon class="wave" style="animation-delay:3.15s" points="950.0,-310.9 1460.3,576.6 439.7,576.6" stroke-opacity="0.06"/>
+    </g>
+    <g transform="translate(642.2 59.8) scale(1.62)" fill="url(#logo)">
+      <polygon points="190,30 247.5,130 132.5,130"/>
+      <polygon points="123.3,146 256.7,146 282,190 98,190"/>
+    </g>
+  </g>
+  <g transform="translate(72 92)" clip-path="url(#letters)" fill="none" stroke="#f2f6ff" stroke-width="15" stroke-miterlimit="12">
+    <path d="M1 108 L48 17 L95 108"/>
+    <path d="M126 -8 L204 108 M204 -8 L126 108"/>
+    <path d="M247 0 V100"/>
+    <circle cx="329" cy="50" r="42.5"/>
+    <path d="M411.500 104 V-7 L463 72 L514.500 -7 V104"/>
+  </g>
+  <text x="70" y="262" font-size="33" font-weight="600" fill="#f2f6ff">A programming language for AI agents.</text>
+  <text x="71" y="303" font-size="22" fill="#9db0d3">Made for the fewest tokens to working code.</text>
+  <path d="M72 352 H684" stroke="#2b3d66" stroke-width="1.5"/>
+  <text x="72" y="402" font-size="30" font-weight="600" fill="#f2f6ff">30 KB</text>
+  <text x="72" y="432" font-size="18" fill="#9db0d3">hello world, as one file</text>
+  <text x="292" y="402" font-size="30" font-weight="600" fill="#f2f6ff">7 ms</text>
+  <text x="292" y="432" font-size="18" fill="#9db0d3">to check a 160-line program</text>
+  <text x="552" y="402" font-size="30" font-weight="600" fill="#f2f6ff">18,500 lines</text>
+  <text x="552" y="432" font-size="18" fill="#9db0d3">its own compiler</text>
+</svg>

@@ -242,6 +242,7 @@ These were settled while building the alpha. Each one is checked by the compiler
 | `?` also works on `Option`, in a function that returns an `Option` | A missing value is passed up like an error. |
 | A field can't be moved out of a struct; copy it with `.clone()` | A struct is always complete. |
 | A `const` is a number, `bool` or text without `{ }`, made from literals, other constants and operators | It is known before the program runs, so nothing happens in secret at the start. |
+| A program is at most 200 levels deep; each bracket, block and operator in a row is one | The compiler never runs out of stack, and says where to take something out. |
 | A bug ends the program with exit code 101 | Scripts can tell a bug from the program's own exit codes. |
 
 The standard library is listed in [`docs/library/STD.md`](../library/STD.md).

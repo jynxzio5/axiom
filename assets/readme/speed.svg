@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" role="img" aria-label="Time of Axiom compared with Rust, which is 100 percent: Build and throw away trees 25 percent, Sort texts 37 percent, Sort records by a field 44 percent, Count with a map 70 percent, Eight threads, one shared number 76 percent, Sort numbers 78 percent, Build and search texts 85 percent, Prime numbers 102 percent, Multiply matrices 105 percent, Messages between threads 174 percent, Recursive function calls 179 percent.">
+  <style>
+    text { font-family: 'Segoe UI Variable Display','Segoe UI',-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif; }
+    .title { font-size: 32px; font-weight: 600; fill: #f2f6ff; }
+    .sub { font-size: 20px; fill: #9db0d3; }
+    .name { font-size: 20px; fill: #f2f6ff; text-anchor: end; }
+    .value { font-size: 20px; font-weight: 600; fill: #f2f6ff; paint-order: stroke; stroke: #0b1222; stroke-width: 8px; }
+    .bar { fill: #4484ee; }
+    .rust { stroke: #9db0d3; stroke-width: 1.5; stroke-dasharray: 6 4; }
+  </style>
+  <rect width="1200" height="700" rx="24" fill="#0b1222"/>
+  <text class="title" x="64" y="72">Time compared with Rust</text>
+  <text class="sub" x="64" y="104">Shorter is faster. Measured on 1 January 2027 with 12 cores.</text>
+  <text class="sub" x="790.0" y="148" text-anchor="middle">Rust: 100 %</text>
+  <path d="M400 162 V664" stroke="#2b3d66" stroke-width="1"/>
+  <text class="name" x="380" y="188">Build and throw away trees</text><path class="bar" d="M400 172 h93.5 a4 4 0 0 1 4 4 v12 a4 4 0 0 1 -4 4 h-93.5 z"/>
+  <text class="name" x="380" y="232">Sort texts</text><path class="bar" d="M400 216 h140.3 a4 4 0 0 1 4 4 v12 a4 4 0 0 1 -4 4 h-140.3 z"/>
+  <text class="name" x="380" y="276">Sort records by a field</text><path class="bar" d="M400 260 h167.6 a4 4 0 0 1 4 4 v12 a4 4 0 0 1 -4 4 h-167.6 z"/>
+  <text class="name" x="380" y="320">Count with a map</text><path class="bar" d="M400 304 h269.0 a4 4 0 0 1 4 4 v12 a4 4 0 0 1 -4 4 h-269.0 z"/>
+  <text class="name" x="380" y="364">Eight threads, one shared number</text><path class="bar" d="M400 348 h292.4 a4 4 0 0 1 4 4 v12 a4 4 0 0 1 -4 4 h-292.4 z"/>
+  <text class="name" x="380" y="408">Sort numbers</text><path class="bar" d="M400 392 h300.2 a4 4 0 0 1 4 4 v12 a4 4 0 0 1 -4 4 h-300.2 z"/>
+  <text class="name" x="380" y="452">Build and search texts</text><path class="bar" d="M400 436 h327.5 a4 4 0 0 1 4 4 v12 a4 4 0 0 1 -4 4 h-327.5 z"/>
+  <text class="name" x="380" y="496">Prime numbers</text><path class="bar" d="M400 480 h393.8 a4 4 0 0 1 4 4 v12 a4 4 0 0 1 -4 4 h-393.8 z"/>
+  <text class="name" x="380" y="540">Multiply matrices</text><path class="bar" d="M400 524 h405.5 a4 4 0 0 1 4 4 v12 a4 4 0 0 1 -4 4 h-405.5 z"/>
+  <text class="name" x="380" y="584">Messages between threads</text><path class="bar" d="M400 568 h674.6 a4 4 0 0 1 4 4 v12 a4 4 0 0 1 -4 4 h-674.6 z"/>
+  <text class="name" x="380" y="628">Recursive function calls</text><path class="bar" d="M400 612 h694.1 a4 4 0 0 1 4 4 v12 a4 4 0 0 1 -4 4 h-694.1 z"/>
+  <path class="rust" d="M790.0 160 V664"/>
+  <text class="value" x="506.5" y="188.5">25 %</text>
+  <text class="value" x="553.3" y="232.5">37 %</text>
+  <text class="value" x="580.6" y="276.5">44 %</text>
+  <text class="value" x="682.0" y="320.5">70 %</text>
+  <text class="value" x="705.4" y="364.5">76 %</text>
+  <text class="value" x="713.2" y="408.5">78 %</text>
+  <text class="value" x="740.5" y="452.5">85 %</text>
+  <text class="value" x="806.8" y="496.5">102 %</text>
+  <text class="value" x="818.5" y="540.5">105 %</text>
+  <text class="value" x="1087.6" y="584.5">174 %</text>
+  <text class="value" x="1107.1" y="628.5">179 %</text>
+</svg>

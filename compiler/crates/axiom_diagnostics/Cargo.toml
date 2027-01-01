@@ -1,9 +1,0 @@
-[package]
-name = "axiom_diagnostics"
-description = "Source positions and compiler messages"
-version.workspace = true
-edition.workspace = true
-publish.workspace = true
-
-[lints]
-workspace = true

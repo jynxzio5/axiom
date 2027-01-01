@@ -1,38 +1,135 @@
-# Axiom
+<p align="center">
+  <img src="../assets/readme/hero.svg" alt="Axiom, a programming language for AI agents" width="100%">
+</p>
 
-A general-purpose language for AI agents to write: the fewest total tokens to working code, meaning the fewest mistakes and retries. Axiom has its own compiler and produces native programs through LLVM. This is the alpha.
+<p align="center">
+  <a href="#start"><b>Start</b></a> &nbsp;·&nbsp;
+  <a href="spec/SPEC.md"><b>Language</b></a> &nbsp;·&nbsp;
+  <a href="library/STD.md"><b>Library</b></a> &nbsp;·&nbsp;
+  <a href="library/UI.md"><b>User interfaces</b></a> &nbsp;·&nbsp;
+  <a href="library/NET.md"><b>Network</b></a> &nbsp;·&nbsp;
+  <a href="../editors/vscode/README.md"><b>VS Code</b></a> &nbsp;·&nbsp;
+  <a href="#roadmap"><b>Roadmap</b></a>
+</p>
+
+Axiom is a general-purpose language for AI agents to write. Its goal is the fewest total tokens to working code: fewer mistakes and fewer retries, not the shortest syntax. It has its own compiler, written in Axiom itself, and makes native programs through LLVM. This is the alpha, for Windows.
+
+```axiom
+use std.fs
+
+// The words of a file, the most frequent first.
+fn top_words(path: str) -> Result[List[str], fs.Error] {
+    let text = fs.read_text(path)?
+    var counts = Map[str, int]()
+    for word in text.to_lower().split(" ") {
+        let before = counts.get(word).unwrap_or(0)
+        counts.set(word.clone(), before + 1)
+    }
+    var words = counts.keys()
+    words.sort_by(fn(word: str) -> int { return -counts[word] })
+    return ok(words)
+}
+
+fn main() {
+    match top_words("poem.txt") {
+        ok(words) => print("{words}")
+        err(error) => eprint("{error}")
+    }
+}
+```
 
 ```text
-axiom check main.ax     finds every mistake, with the exact fix; --json for tools
+poem.txt: the sea the sky and the sea again
+
+> axiom run main.ax
+[the, sea, sky, and, again]
+```
+
+## Mistakes come with their fix
+
+A message names the exact place, what is wrong and what to write instead. An agent applies it without guessing, and `--json` gives the same as data. Habits from other languages are known, too:
+
+```text
+error[unknown-sign] habit.ax:3:17-3:18
+    if age > 18 && age < 65 {
+                ^^
+wrong: Axiom has no `&&`; it is written `and`
+fix: replace 3:17-3:18 with `and`
+
+error[moved-value] moved.ax:4:13-4:17
+    print("{names.len()} names, {guests.len()} guests")
+            ^^^^^
+wrong: `names` was given away at 3:18
+fix: give away a copy there: insert `.clone()` at 3:23
+```
+
+## What makes it different
+
+| Idea | What it means |
+|---|---|
+| **One obvious way** | There is one way to write each thing, so there is less to choose and less to get wrong. |
+| **Nothing hidden** | No exceptions and no null: errors and missing values are in the type. A number that doesn't fit stops the program instead of going on with a wrong one. |
+| **Safe memory, no lifetimes** | The compiler checks who owns a value. Borrows are never stored, so there is nothing to annotate, and there is no garbage collector. |
+| **One small file** | `axiom build` writes one `.exe` that needs nothing but Windows. What a program doesn't use isn't in it. |
+| **All in one place** | [User interfaces](library/UI.md), [web servers and requests, JSON](library/NET.md), [threads, files and other programs](library/STD.md) come with the language. C libraries can be [called directly](spec/SPEC.md#calling-c). |
+
+## Apps, drawn on the graphics card
+
+<p align="center">
+  <img src="../assets/readme/tasks.png" alt="A list of tasks with an input, a filter and checkboxes, drawn by Axiom" width="480">
+</p>
+
+Axiom draws every control itself. This is [`examples/tasks`](../examples/tasks/main.ax): 107 lines of Axiom, one file of 197 KB. A program can test its own window without opening it.
+
+## Fast
+
+<p align="center">
+  <img src="../assets/readme/speed.svg" alt="Time of eleven tasks compared with Rust: seven are faster, two take about as long, messages between threads and recursive calls take longer" width="100%">
+</p>
+
+Seven of eleven tasks are faster than the same program in Rust, two take about as long, and two take longer. [Why, and all the numbers](roadmap/ROADMAP.md#speed-pass).
+
+## Roadmap
+
+<p align="center">
+  <a href="roadmap/ROADMAP.md"><img src="../assets/readme/roadmap.svg" alt="Done: the alpha, closures and maps, threads, UI library, networking, speed pass, VS Code extension, self-hosting. Next: tests in the language. Planned: checking only what changed, then Linux. Later: Mac. Last: the licence." width="100%"></a>
+</p>
+
+[The roadmap](roadmap/ROADMAP.md) has the goal of every step, and what was measured.
+
+## Start
+
+Needed on Windows x64: Visual Studio's C++ tools with the Windows SDK (for linking), and the official LLVM 23 package. The compiler looks for LLVM in `AXIOM_LLVM`, then in `%LOCALAPPDATA%\Programs\LLVM`, then in `C:\Program Files\LLVM`.
+
+1. Take the folder `axiom` from the [newest release](https://github.com/jynxzio5/axiom/releases). Its parts belong together, but it can be anywhere.
+2. Add it to `PATH`, to write just `axiom`.
+3. Write a program into `main.ax`:
+
+```text
+axiom check main.ax     finds the mistakes, each with its fix; --json for tools
 axiom build main.ax     writes build/main.exe next to the program
 axiom run main.ax a b   builds and runs it with the arguments a and b
 axiom source std.json   shows a module of the standard library
 ```
 
-| Read this | For |
-|---|---|
-| [The language](spec/SPEC.md) | every rule, and examples |
-| [The standard library](library/STD.md) | all functions and methods |
-| [User interfaces](library/UI.md) | windows with buttons, inputs and lists |
-| [The network](library/NET.md) | web requests, web servers, JSON and plain connections |
-| [VS Code](../editors/vscode/README.md) | the extension for VS Code and Cursor |
-| [Folder layout](architecture/LAYOUT.md) | where everything belongs |
-| [The compiler](architecture/COMPILER.md) | how a program becomes native code |
-| [Roadmap](roadmap/ROADMAP.md) | what comes next |
-| `examples/` | small complete programs |
+An agent needs to read only [the language](spec/SPEC.md) and [the standard library](library/STD.md). `examples/` has small complete programs.
 
-## Building the compiler
+## Working on Axiom
 
-Needed on Windows x64: Rust, Visual Studio's C++ tools with the Windows SDK (for linking), and the official LLVM 23 package. The compiler looks for LLVM in `AXIOM_LLVM`, then in `%LOCALAPPDATA%\Programs\LLVM`, then in `C:\Program Files\LLVM`.
+The compiler builds itself, so a finished one has to be there first, see [Start](#start). In the folder of the project:
 
 ```text
-cd compiler
-cargo build --release      axiom.exe and axiom_runtime.lib in target/release; they belong together
-cargo test                 every test
-target/release/axiom_benchmark      compares the speed with Rust
+axiom run tools/release/release.ax        the new compiler, in tools/release/build/axiom/
+axiom run tools/test/test.ax              every test, in about 40 seconds
+axiom run tools/test/test.ax run errors   some tests
+axiom run tools/benchmark/benchmark.ax    compares the speed with Rust, if that is installed
 ```
 
-`AXIOM_ACCEPT=1 cargo test` writes the current compiler messages into the `.err` files of `tests/`; read the difference before keeping it. `AXIOM_ROUNDS=2000 cargo test` tries more randomly damaged programs.
+After the first time, `tools/release` uses the compiler it has built before. `axiom run tools/test/test.ax --accept errors` writes the messages of today into the `.err` files of `tests/`; read the difference before keeping it.
+
+What the compiler and the tools use of the language and its library has to exist in the release that builds them. So a new feature comes first, and its use in the compiler one release later.
+
+How it is built: [the folder layout](architecture/LAYOUT.md) and [how a program becomes native code](architecture/COMPILER.md).
 
 ## Limits of the alpha
 

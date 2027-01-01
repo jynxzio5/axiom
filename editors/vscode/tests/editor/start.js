@@ -12,10 +12,10 @@ const PROGRAMS = process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 
 const EDITORS = [process.env.AXIOM_EDITOR, path.join(PROGRAMS, "Microsoft VS Code", "Code.exe"), "C:\\Program Files\\Microsoft VS Code\\Code.exe", path.join(PROGRAMS, "cursor", "Cursor.exe")];
 
 const editor = EDITORS.find((file) => file && fs.existsSync(file));
-const target = path.join(ROOT, "..", "..", "compiler", "target");
-const compiler = [process.env.AXIOM_COMPILER, path.join(target, "release", "axiom.exe"), path.join(target, "debug", "axiom.exe")].find((file) => file && fs.existsSync(file));
+const built = path.join(ROOT, "..", "..", "tools", "release", "build", "axiom", "axiom.exe");
+const compiler = [process.env.AXIOM_COMPILER, built].find((file) => file && fs.existsSync(file));
 if (!editor || !compiler) {
-  console.error(editor ? "The compiler isn't built yet: cargo build --release" : "No editor was found; name one in AXIOM_EDITOR.");
+  console.error(editor ? "The compiler isn't built yet: axiom run tools/release/release.ax" : "No editor was found; name one in AXIOM_EDITOR.");
   process.exit(2);
 }
 

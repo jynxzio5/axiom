@@ -10,9 +10,13 @@ They come from the weak spots of Rust, C++ and C#, and every step below is measu
 | Fast builds | Rust and C++: long waits after every change | `axiom check` shows all mistakes without building. Build times are measured at every step. |
 | One small file to ship | C#: a runtime and a garbage collector to carry around | `axiom build` writes one `.exe` that needs nothing but Windows itself. There is no garbage collector, and a feature that a program doesn't use must not make it larger. |
 
-On 1 January 2027, `examples/calculator` with its 160 lines takes 7 ms to check and 112 ms to build, and hello world is one file of 30 KB.
+On 1 January 2027, `examples/calculator` with its 160 lines takes 7 ms to check and 109 ms to build, and hello world is one file of 30 KB.
 
 ## Steps
+
+<p align="center">
+  <img src="../../assets/readme/roadmap.svg" alt="The steps of the table below as layers of a pyramid: eight are done, tests in the language are next" width="100%">
+</p>
 
 In this order. A step is finished when the spec describes it and its tests pass.
 
@@ -25,7 +29,11 @@ In this order. A step is finished when the spec describes it and its tests pass.
 | **Networking** (`packages/net/`, `packages/http/`, `std/json.ax`), see below | done for Windows |
 | **Speed pass**, see below | done |
 | **VS Code extension** with the logo as the `.ax` file icon (`editors/vscode/`) | done |
-| **Self-hosting**: the compiler rewritten in Axiom itself, see below | in progress |
+| **Self-hosting**: the compiler and the runtime rewritten in Axiom itself, see below | done |
+| **Tests in the language**, see below | next |
+| **Checking only what changed**, see below | planned |
+| **Linux**, see below | planned |
+| **Mac**, see below | later |
 | **Licence** for the public repository | last |
 
 ## UI library
@@ -43,7 +51,7 @@ Where it stands, measured on 1 January 2027 with `examples/tasks` (RTX 5060 Ti, 
 | | |
 |---|---|
 | From the start to the visible window | 0.13 s |
-| Size of the program | 229 KB, one file |
+| Size of the program | 197 KB, one file |
 | Memory | 68 MB, most of it the graphics driver's |
 | Processor while nothing happens | none |
 | Check, build | 27 ms, 0.27 s |
@@ -62,7 +70,7 @@ Where it stands, measured on 1 January 2027 on one computer with 12 cores, serve
 | Answers per second, 50 clients | 210,000 | 64,000 |
 | Requests per second, each with a new connection | 11,600 | 7,000 |
 | Memory of the server, at first and after the test | 7 MB, 10 MB | 39 MB, 90 MB |
-| What has to be shipped | one file of 0.24 MB | Node.js and the script |
+| What has to be shipped | one file of 0.19 MB | Node.js and the script |
 
 The first four rows are from before the speed pass. `examples/notes_server` takes 18 ms to check and 0.25 s to build.
 
@@ -79,19 +87,19 @@ Goal: maximum speed and the lightest possible output. What was done:
 
 | Task | Axiom | Rust | Axiom compared with Rust | Before the speed pass |
 |---|---|---|---|---|
-| Build and throw away trees | 73 ms | 267 ms | 27 % | 100 % |
-| Sort 1 million records by a field, twice | 113 ms | 256 ms | 44 % | 137 % |
-| Sort texts | 67 ms | 160 ms | 42 % | 155 % |
-| Count with a map | 339 ms | 481 ms | 71 % | 100 % |
-| Eight threads add 8 million times to one shared number | 556 ms | 669 ms | 83 % | 133 % |
-| Sort 2 million numbers | 47 ms | 55 ms | 87 % | 631 % |
-| Build and search texts | 138 ms | 153 ms | 91 % | 226 % |
-| Multiply two matrices | 107 ms | 104 ms | 102 % | 95 % |
-| Prime numbers | 292 ms | 286 ms | 102 % | 103 % |
-| Send 5 million messages to another thread | 145 ms | 85 ms | 171 % | 441 % |
-| Recursive function calls (Fibonacci of 40) | 357 ms | 202 ms | 177 % | 176 % |
-| Size of these programs | 30 to 57 KB | 223 to 296 KB | | 240 KB |
-| Time to build one | 55 to 126 ms | 168 to 480 ms | | 85 to 171 ms |
+| Build and throw away trees | 68 ms | 269 ms | 25 % | 100 % |
+| Sort texts | 60 ms | 163 ms | 37 % | 155 % |
+| Sort 1 million records by a field, twice | 113 ms | 257 ms | 44 % | 137 % |
+| Count with a map | 334 ms | 475 ms | 70 % | 100 % |
+| Eight threads add 8 million times to one shared number | 517 ms | 685 ms | 76 % | 133 % |
+| Sort 2 million numbers | 44 ms | 56 ms | 78 % | 631 % |
+| Build and search texts | 129 ms | 152 ms | 85 % | 226 % |
+| Prime numbers | 294 ms | 289 ms | 102 % | 103 % |
+| Multiply two matrices | 111 ms | 105 ms | 105 % | 95 % |
+| Send 5 million messages to another thread | 151 ms | 87 ms | 174 % | 441 % |
+| Recursive function calls (Fibonacci of 40) | 367 ms | 205 ms | 179 % | 176 % |
+| Size of these programs | 30 to 41 KB | 223 to 296 KB | | 240 KB |
+| Time to build one | 50 to 128 ms | 172 to 515 ms | | 85 to 171 ms |
 
 Two tasks are slower than in Rust, and both have a reason:
 
@@ -102,9 +110,47 @@ What was tried and brought nothing measurable, so it isn't there: LLVM's stronge
 
 ## Self-hosting
 
-Goal: the Axiom compiler is written in Axiom and no longer depends on Rust.
+Goal: the Axiom compiler is written in Axiom and no longer depends on Rust. That is reached: compiler, runtime, tests and tools are written in Axiom. What stays is LLVM with its linker, and a few small helpers from Microsoft's C library, such as `sin` and copying memory, which are linked into programs.
 
-- It started once the language was mature enough to write a program of that size in it.
-- It is built in `compiler/source/`, part by part. Each part has to give exactly the same messages and the same LLVM code as the Rust compiler before the next one starts. Reading source text is finished; the checker is being written.
-- The runtime (`runtime/`) is written in Rust too, so it has to move as well. LLVM stays.
-- The Rust compiler builds the first Axiom version of the compiler, which then builds itself. Rust is dropped when the new one passes every test in `tests/` and building itself again gives the same program.
+- The first compiler was written in Rust. Each part of the new one had to give exactly the same messages and the same LLVM code before the next one started, for the test programs and for thousands of damaged ones.
+- The new runtime was compared with the old one in the same way: millions of random numbers, texts and lists, with the same result to the last byte.
+- The compiler builds its own source to exactly the file it is. A test checks that.
+- The compiler in Rust is in the history of this repository. Its last version can build the first one in Axiom.
+
+Measured on 1 January 2027, against the compiler in Rust with its runtime:
+
+| | In Axiom | In Rust |
+|---|---|---|
+| Lines of the compiler, of the runtime | 18,500, 4,400 | 13,000, 2,900 |
+| Check the compiler's own source | 66 ms | 205 ms |
+| Build it | 1.8 s | 1.9 s |
+| Build hello world | 47 ms | 51 ms |
+| Size of `examples/calculator`, `tasks`, `notes_server` | 50, 197, 185 KB | 96, 231, 237 KB |
+
+What it brought besides: `std.process`, more of `std.fs`, `std.env` and `std.io`, a clear message where a program is nested too deeply for the compiler, and a small leak of the old runtime that is gone.
+
+## Tests in the language
+
+Goal: an agent finds its own mistakes without building test tools first. Today only windows can be tested from a program, with `ui.test`.
+
+- Tests are written in Axiom, next to the code they test, and one command runs them.
+- A failed test says where it failed, what was expected and what came out.
+- Tests are not part of the finished program, so they don't make it larger.
+
+The spec decides how they are written, before any code.
+
+## Checking only what changed
+
+Goal: a small change in a large program is checked at once. Today `axiom check` starts over each time. That takes 66 ms for the 18,500 lines of the compiler, but it grows with the program.
+
+- Results of files that didn't change, and that don't depend on a change, are used again.
+- The messages are exactly the same as from a full check.
+- Tests whose result can't have changed are not run again.
+
+## Linux and Mac
+
+Goal: the same program builds and runs on other systems without a change.
+
+- Linux comes first, Mac later.
+- The compiler has to write programs for the system, and the runtime, the standard library, the network and the window of the UI library each need the part that calls it.
+- All tests have to pass there too.

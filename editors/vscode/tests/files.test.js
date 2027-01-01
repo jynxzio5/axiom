@@ -31,9 +31,9 @@ function words(name) {
 }
 
 test("the colours know exactly the keywords of the compiler", () => {
-  const tokens = fs.readFileSync(path.join(AXIOM, "compiler/crates/axiom_lexer/src/token.rs"), "utf8");
-  const list = /words \{([^{}]*)\}\s*signs \{/.exec(tokens.slice(tokens.indexOf("tokens! {")))[1];
-  const expected = [...list.matchAll(/"(\w+)"/g)].map(([, word]) => word);
+  const tokens = fs.readFileSync(path.join(AXIOM, "compiler/source/syntax/token.ax"), "utf8");
+  const list = tokens.slice(tokens.indexOf("fn keyword("), tokens.indexOf("fn is_keyword("));
+  const expected = [...list.matchAll(/^ *"(\w+)" => some/gm)].map(([, word]) => word);
   const names = ["keyword.control.axiom", "keyword.operator.wordlike.axiom", "storage.type.axiom", "storage.modifier.axiom", "constant.language.axiom"];
   // `none` is an ordinary name for the compiler.
   const found = names.flatMap(words).filter((word) => word !== "none");

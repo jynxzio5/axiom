@@ -2,7 +2,7 @@
   "name": "axiom",
   "displayName": "Axiom",
   "description": "The Axiom language: colours, mistakes with their exact fix while you type, explanations, and running programs.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "jynxzio5",
   "icon": "icons/axiom.png",
   "repository": { "type": "git", "url": "https://github.com/jynxzio5/axiom.git", "directory": "editors/vscode" },

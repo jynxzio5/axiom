@@ -109,8 +109,8 @@ function ownSource() {
     return [];
   }
   const folders = (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath);
-  const own = folders.filter((folder) => fs.existsSync(path.join(folder, "compiler", "crates", "axiom_cli")));
-  return own.flatMap((folder) => ["release", "debug"].map((kind) => path.join(folder, "compiler", "target", kind, NAME)));
+  const own = folders.filter((folder) => fs.existsSync(path.join(folder, "compiler", "source", "axiom.ax")));
+  return own.map((folder) => path.join(folder, "tools", "release", "build", "axiom", NAME));
 }
 
 function isFile(file) {

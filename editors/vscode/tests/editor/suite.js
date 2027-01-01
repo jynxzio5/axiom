@@ -159,7 +159,7 @@ const TESTS = {
     assert.deepEqual((await fitting(`${users}fn main() {\n    let user = User(|)\n}\n`)).map((i) => i.label).sort(), ["age: ", "name: "]);
     const scope = await fitting("fn main() {\n    let counter = 1\n    cou|\n}\n");
     assert.ok(scope.some((i) => i.label === "counter") && scope.some((i) => i.label === "while") && scope.some((i) => i.label === "print"));
-    assert.deepEqual((await fitting("use std.|\n\nfn main() {\n}\n")).map((i) => i.label).sort(), ["env", "fs", "http", "io", "json", "net", "thread", "ui", "unicode"]);
+    assert.deepEqual((await fitting("use std.|\n\nfn main() {\n}\n")).map((i) => i.label).sort(), ["env", "fs", "http", "io", "json", "net", "process", "thread", "ui", "unicode"]);
     assert.deepEqual(await fitting("// note|\nfn main() {\n}\n"), []);
   },
 

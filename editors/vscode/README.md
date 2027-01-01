@@ -11,10 +11,10 @@ For the [Axiom language](https://github.com/jynxzio5/axiom), in VS Code and edit
 
 ## Installing
 
-The extension needs the compiler, `axiom.exe`. It is looked for in `PATH`, and in the open folder if that is Axiom's own source code. Otherwise choose it once with the command "Axiom: Choose axiom.exe...".
+The extension needs the compiler, `axiom.exe`, from the [newest release](https://github.com/jynxzio5/axiom/releases). It is looked for in `PATH`, and in the open folder if that is Axiom's own source code. Otherwise choose it once with the command "Axiom: Choose axiom.exe...".
 
 ```text
-code --install-extension axiom-0.1.0.vsix         or cursor --install-extension ...
+code --install-extension axiom-0.1.1.vsix         or cursor --install-extension ...
 ```
 
 ## What isn't there
