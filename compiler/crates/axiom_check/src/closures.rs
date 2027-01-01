@@ -3,6 +3,7 @@
 //! The body is checked like a function of its own. Every variable around it is there as a local that
 //! only looks at the value; those the body really uses become part of the closure.
 
+use crate::names::Meaning;
 use crate::program::*;
 use crate::statements::FunctionChecker;
 use crate::types::{FunctionType, Ty};
@@ -103,6 +104,7 @@ impl FunctionChecker<'_, '_> {
         if self.outside.contains(&id) {
             self.used.entry(id).or_insert(span);
         }
+        self.c.note(span, Meaning::Local(self.locals[id].span));
         Value { kind: ValueKind::Local(id), ty: self.locals[id].ty.clone(), span, owned: false }
     }
 
@@ -143,6 +145,7 @@ impl FunctionChecker<'_, '_> {
                     (p.mode, Ty::Error)
                 }
             };
+            self.c.note_parameter(self.module, &p.name, mode, &ty);
             params.push(ParamDef { name: name.clone(), mode, ty, span: p.name.span });
         }
         let written = tree.result.as_ref().map(|ty| self.c.resolve(self.module, &self.generics.clone(), ty));

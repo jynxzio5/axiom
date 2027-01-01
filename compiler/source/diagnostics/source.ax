@@ -1,0 +1,140 @@
+// Source files and positions in them.
+
+// A piece of a source file, in bytes. `end` is not included.
+pub struct Span {
+    pub file: int
+    pub start: int
+    pub end: int
+
+    // The smallest span that covers both.
+    pub fn to(self, other: Span) -> Span {
+        return Span(file: self.file, start: self.start.min(other.start), end: self.end.max(other.end))
+    }
+
+    // The empty place directly before this span.
+    pub fn before(self) -> Span {
+        return Span(file: self.file, start: self.start, end: self.start)
+    }
+
+    // The empty place directly after this span.
+    pub fn after(self) -> Span {
+        return Span(file: self.file, start: self.end, end: self.end)
+    }
+}
+
+pub fn no_span() -> Span {
+    return Span(file: 0, start: 0, end: 0)
+}
+
+// Line and column, both counted from 1. Columns count characters.
+pub struct Position: Show {
+    pub line: int
+    pub column: int
+
+    pub fn show(self) -> str {
+        return "{self.line}:{self.column}"
+    }
+}
+
+// The first and last character of a span.
+pub struct Range: Show {
+    pub first: Position
+    pub last: Position
+
+    pub fn show(self) -> str {
+        if self.first == self.last {
+            return "{self.first}"
+        }
+        return "{self.first}-{self.last}"
+    }
+}
+
+pub struct File {
+    // As shown in messages.
+    pub path: str
+    pub text: str
+    pub bytes: List[u8]
+    line_starts: List[int]
+
+    pub fn position(self, offset: int) -> Position {
+        let at = offset.min(self.bytes.len())
+        // The last line that starts before the offset.
+        var low = 0
+        var high = self.line_starts.len()
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if self.line_starts[middle] <= at {
+                low = middle
+            } else {
+                high = middle
+            }
+        }
+        var column = 1
+        for i in self.line_starts[low]..at {
+            if starts_character(self.bytes[i]) {
+                column += 1
+            }
+        }
+        return Position(line: low + 1, column: column)
+    }
+
+    // The text of a line, counted from 1, without its line break.
+    pub fn line(self, number: int) -> str from self {
+        let start = self.line_starts[number - 1]
+        var end = self.bytes.len()
+        if number < self.line_starts.len() {
+            end = self.line_starts[number]
+        }
+        while end > start and (self.bytes[end - 1] == 10 or self.bytes[end - 1] == 13) {
+            end -= 1
+        }
+        return self.text[start..end]
+    }
+}
+
+// In UTF-8, only the bytes after the first one of a character start with the bits 10.
+pub fn starts_character(byte: u8) -> bool {
+    return (byte & 0xC0) != 0x80
+}
+
+// All source files of one compilation.
+pub struct Files {
+    pub files: List[File]
+
+    // Returns the number of the file.
+    pub fn add(mut self, path: str, own text: str) -> int {
+        let bytes = text.bytes()
+        var starts = [0]
+        for i in 0..bytes.len() {
+            if bytes[i] == 10 {
+                starts.push(i + 1)
+            }
+        }
+        self.files.push(File(path: path.clone(), text: text, bytes: bytes, line_starts: starts))
+        return self.files.len() - 1
+    }
+
+    pub fn text(self, span: Span) -> str from self {
+        return self.files[span.file].text[span.start..span.end]
+    }
+
+    pub fn start_of(self, span: Span) -> Position {
+        return self.files[span.file].position(span.start)
+    }
+
+    pub fn range(self, span: Span) -> Range {
+        let first = self.start_of(span)
+        if span.end <= span.start {
+            return Range(first: first, last: first)
+        }
+        var last = span.end - 1
+        while last > 0 and not starts_character(self.files[span.file].bytes[last]) {
+            last -= 1
+        }
+        return Range(first: first, last: self.files[span.file].position(last))
+    }
+}
+
+pub fn no_files() -> Files {
+    return Files(files: List[File]())
+}

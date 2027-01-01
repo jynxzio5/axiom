@@ -8,5 +8,5 @@ mod render;
 mod source;
 
 pub use diagnostic::{Diagnostic, Edit};
-pub use render::{render_json, render_text};
+pub use render::{json_range, json_string, render_json, render_json_with, render_text};
 pub use source::{FileId, SourceFile, SourceMap, Span};

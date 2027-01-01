@@ -41,6 +41,13 @@ impl Checker<'_> {
     pub fn check_functions(&mut self) {
         for (id, tree) in std::mem::take(&mut self.bodies) {
             if self.syntax_errors.iter().any(|e| e.file == tree.span.file && e.start >= tree.span.start && e.start <= tree.span.end) {
+                if self.names.is_none() {
+                    continue;
+                }
+                // An editor wants to know the names while the text is unfinished, but not what follows from the gap.
+                let errors = self.errors.len();
+                self.check_body(id, &tree);
+                self.errors.truncate(errors);
                 continue;
             }
             let body = self.check_body(id, &tree);
@@ -137,6 +144,7 @@ impl FunctionChecker<'_, '_> {
             let wrong = "`_` can't hold a value";
             self.error(Diagnostic::new("naming", span, wrong, "give the variable a name; to leave out a case, write `_` in a `match`"));
         }
+        self.c.note_variable(self.module, name, span, &ty, kind, word.map(|w| w.1));
         let id = self.locals.len();
         self.locals.push(Local { name: name.to_string(), ty, kind, mutable: word.is_some_and(|w| w.1), moved: false, span, word: word.map(|w| w.0) });
         self.scopes.last_mut().expect("a block is open").push((name.to_string(), id));

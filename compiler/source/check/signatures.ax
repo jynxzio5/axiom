@@ -1,0 +1,193 @@
+// The signatures of functions and methods.
+
+use check.checker
+use check.names
+use check.program
+use check.suggestions
+use check.types
+use check.written
+use diagnostics.source
+use syntax.ast
+
+// What the methods of a type have in common.
+pub struct Owner {
+    pub name: str
+    pub generics: List[types.Generic]
+    // `ANY` for functions outside of types.
+    pub ty: int
+}
+
+pub fn no_owner() -> Owner {
+    return Owner(name: "", generics: List[types.Generic](), ty: types.ANY)
+}
+
+pub fn has_self(f: ast.Function) -> bool {
+    return f.params.len() > 0 and f.params[0].name.text == "self"
+}
+
+pub fn add_function(mut c: checker.Checker, module: int, public: bool, name: str, span: source.Span) -> int {
+    c.program.functions.push(program.Function(
+        name: name.clone(),
+        module: module,
+        public: public,
+        span: span,
+        kind: program.FunctionKind.Axiom,
+        generics: List[types.Generic](),
+        type_generics: 0,
+        params: List[program.Param](),
+        result: types.UNIT,
+        source: -1,
+        body: List[program.Body](),
+    ))
+    return c.program.functions.len() - 1
+}
+
+pub fn generics(mut c: checker.Checker, module: int, trees: List[ast.Generic]) -> List[types.Generic] {
+    var found = List[types.Generic]()
+    for tree in trees {
+        var bounds = List[int]()
+        for bound in tree.bounds {
+            let interface = written.interface(mut c, module, bound)
+            if interface >= 0 {
+                bounds.push(interface)
+            }
+        }
+        found.push(types.Generic(name: tree.name.text.clone(), span: tree.name.span, bounds: bounds))
+    }
+    for generic in found {
+        names.note_generic(mut c, generic)
+    }
+    return found
+}
+
+pub fn check_unique(mut c: checker.Checker, name: ast.Name, others: List[str], what: str) {
+    if others.contains(name.text) {
+        c.change("duplicate-name", name.span, "there are two {what}s called `{name.text}`", name.span, "{name.text}2")
+    }
+}
+
+// Declares the methods of a type. `taken` are the names of its fields.
+pub fn methods(mut c: checker.Checker, module: int, item: int, owner: Owner, trees: List[ast.Method], taken: List[str]) -> List[types.Method] {
+    var found = List[types.Method]()
+    var known = List[str]()
+    for name in taken {
+        known.push(name.clone())
+    }
+    for i in 0..trees.len() {
+        let f = trees[i].function
+        let name = f.name
+        check_unique(mut c, name, known, "member")
+        if name.text == "clone" {
+            c.words("duplicate-name", name.span, "every type already has `clone`", "delete this method, or give it another name")
+        }
+        let id = add_function(mut c, module, trees[i].public, "{owner.name}.{name.text}", name.span)
+        if not has_self(f) {
+            c.words("self", name.span, "`{name.text}` has no `self`, so it can't be called on a value", "make `self` its first parameter, or move the function out of the type")
+        }
+        declare(mut c, checker.Body(function: id, module: module, item: item, method: i), f, owner, program.FunctionKind.Axiom)
+        known.push(name.text.clone())
+        found.push(types.Method(name: name.text.clone(), function: id))
+    }
+    return found
+}
+
+// Resolves a signature. `place` says which function it is, and where its body stands.
+pub fn declare(mut c: checker.Checker, place: checker.Body, f: ast.Function, owner: Owner, own kind: program.FunctionKind) {
+    let module = place.module
+    let id = place.function
+    var all = owner.generics.clone()
+    for generic in generics(mut c, module, f.generics) {
+        all.push(generic.clone())
+    }
+    let for_c = match kind {
+        program.FunctionKind.C(_) => true
+        program.FunctionKind.Callback => true
+        _ => false
+    }
+    if for_c and f.generics.len() > 0 {
+        c.words("c-type", f.generics[0].name.span, "C functions have no type parameters", "write one function per type")
+    }
+    var params = List[program.Param]()
+    var known = List[str]()
+    for i in 0..f.params.len() {
+        let p = f.params[i]
+        check_unique(mut c, p.name, known, "parameter")
+        let ty = param_type(mut c, module, all, p, i, owner, for_c)
+        names.note_parameter(mut c, module, p.name, p.mode, ty)
+        known.push(p.name.text.clone())
+        params.push(program.Param(name: p.name.text.clone(), mode: p.mode, ty: ty, span: p.name.span))
+    }
+    var result = types.UNIT
+    match f.result {
+        some(tree) => result = resolved(mut c, module, all, tree, for_c)
+        none => {}
+    }
+    let from = find_source(mut c, f, params, known)
+    c.program.functions[id].kind = kind
+    if f.body == none and kind_is_axiom(c.program.functions[id].kind) {
+        c.program.functions[id].kind = program.FunctionKind.Builtin
+    }
+    c.program.functions[id].generics = all
+    c.program.functions[id].type_generics = owner.generics.len()
+    c.program.functions[id].params = params
+    c.program.functions[id].result = result
+    c.program.functions[id].source = from
+    if f.body != none {
+        c.bodies.push(place)
+    }
+}
+
+fn kind_is_axiom(kind: program.FunctionKind) -> bool {
+    return kind == program.FunctionKind.Axiom
+}
+
+fn resolved(mut c: checker.Checker, module: int, all: List[types.Generic], tree: ast.Type, for_c: bool) -> int {
+    let ty = written.resolve(mut c, module, all, tree)
+    if for_c {
+        written.check_c_type(mut c, ty, tree.span, false)
+    }
+    return ty
+}
+
+fn param_type(mut c: checker.Checker, module: int, all: List[types.Generic], p: ast.Param, i: int, owner: Owner, for_c: bool) -> int {
+    match p.ty {
+        some(tree) => return resolved(mut c, module, all, tree, for_c)
+        none => {}
+    }
+    if owner.ty != types.ANY and i == 0 {
+        return owner.ty
+    }
+    var wrong = "only functions inside a type have `self`"
+    if owner.ty != types.ANY {
+        wrong = "`self` is always the first parameter"
+    }
+    c.words("self", p.name.span, wrong, "move it, or give the parameter another name and a type")
+    return types.ERROR
+}
+
+// The parameter that the result borrows from, or -1.
+fn find_source(mut c: checker.Checker, f: ast.Function, params: List[program.Param], known: List[str]) -> int {
+    match f.source {
+        some(name) => {
+            for i in 0..params.len() {
+                if params[i].name == name.text {
+                    if params[i].mode == ast.Mode.Own {
+                        let wrong = "`{name.text}` belongs to this function and is freed when it returns"
+                        let fix = "remove `own` from the parameter `{name.text}`, or remove `from {name.text}` and return the value itself"
+                        c.words("borrow", name.span, wrong, fix)
+                        return -1
+                    }
+                    c.note(name.span, names.Meaning.Local(params[i].span))
+                    return i
+                }
+            }
+            var found = suggestions.closest(name.text, known)
+            if found == "" and known.len() == 1 {
+                found = known[0].clone()
+            }
+            c.unknown(name.span, "there is no parameter `{name.text}`", found, "name one of the parameters after `from`")
+        }
+        none => {}
+    }
+    return -1
+}

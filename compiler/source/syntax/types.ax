@@ -1,0 +1,56 @@
+// Types, such as `List[fs.Error]` and `fn(int) -> bool`.
+
+use diagnostics.report
+use syntax.ast
+use syntax.parser
+use syntax.token
+
+pub fn read(mut p: parser.Parser) -> Result[ast.Type, parser.Failed] {
+    let start = p.span()
+    let external = p.accept(token.Kind.Extern)
+    if external or p.peek() == token.Kind.Fn {
+        p.expect(token.Kind.Fn, "for a function type")?
+        if p.peek() != token.Kind.OpenParen {
+            p.expect(token.Kind.OpenParen, "to start the parameter types")?
+        }
+        var function = ast.FunctionType(external: external, modes: List[ast.Mode](), params: List[ast.Type](), result: List[ast.Type]())
+        p.list(token.Kind.CloseParen, mut function, read_parameter)?
+        if p.accept(token.Kind.Arrow) {
+            function.result.push(read(mut p)?)
+        }
+        return ok(ast.Type(kind: ast.TypeKind.Function(function), span: start.to(p.last_span())))
+    }
+    if p.peek() == token.Kind.Ampersand or p.peek() == token.Kind.Star {
+        let sign = p.advance()
+        let wrong = "Axiom has no reference types; every parameter that isn't `mut` or `own` is only read"
+        p.error(report.change("syntax", sign, wrong, sign, ""))
+    }
+    if p.peek() == token.Kind.OpenBracket {
+        return err(p.fail(report.change("syntax", start, "a list type is written `List[T]`", start.before(), "List")))
+    }
+    let path = p.path("a type")?
+    var args = List[ast.Type]()
+    if p.peek() == token.Kind.OpenBracket {
+        p.list(token.Kind.CloseBracket, mut args, read_argument)?
+    } else if p.peek() == token.Kind.Less {
+        return err(p.fail(report.words("syntax", p.span(), "type arguments are written in `[ ]`", "write `[` instead of `<` and `]` instead of `>`")))
+    }
+    if p.peek() == token.Kind.Question {
+        let span = p.advance()
+        let text = "Option[{p.text(start.to(span.before()))}]"
+        p.error(report.change("syntax", span, "a value that may be missing has the type `Option[T]`", start.to(span), text))
+    }
+    return ok(ast.Type(kind: ast.TypeKind.Named(path, args), span: start.to(p.last_span())))
+}
+
+fn read_parameter(mut p: parser.Parser, mut function: ast.FunctionType) -> Result[Unit, parser.Failed] {
+    let mode = p.mode()
+    function.params.push(read(mut p)?)
+    function.modes.push(mode)
+    return ok()
+}
+
+pub fn read_argument(mut p: parser.Parser, mut args: List[ast.Type]) -> Result[Unit, parser.Failed] {
+    args.push(read(mut p)?)
+    return ok()
+}

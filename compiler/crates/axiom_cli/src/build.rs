@@ -19,17 +19,22 @@ impl From<String> for Problem {
     }
 }
 
-fn read(path: &Path) -> Result<String, String> {
+pub fn read(path: &Path) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => format!("{} does not exist", path.display()),
         _ => format!("{} can't be read: {error}", path.display()),
     })?;
     let text = String::from_utf8(bytes).map_err(|_| format!("{} is not UTF-8 text", path.display()))?;
-    Ok(text.trim_start_matches('\u{FEFF}').replace("\r\n", "\n"))
+    Ok(unified(&text))
+}
+
+/// Without what differs between editors: a mark at the start, and how lines end.
+pub fn unified(text: &str) -> String {
+    text.trim_start_matches('\u{FEFF}').replace("\r\n", "\n")
 }
 
 /// Paths in messages always look the same.
-fn shown(path: &Path) -> String {
+pub fn shown(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 

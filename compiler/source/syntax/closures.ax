@@ -1,0 +1,141 @@
+// Closures: functions without a name that stand where a value does.
+
+use diagnostics.report
+use diagnostics.source
+use syntax.ast
+use syntax.expressions
+use syntax.functions
+use syntax.habits
+use syntax.parser
+use syntax.statements
+use syntax.token
+use syntax.types
+
+const HOW = "write it as `fn(n: int) -> int {{ return n + 1 }}`, with the types of its parameters and result"
+
+// Whether the `fn` here starts a closure and not a type such as `fn(int) -> bool`.
+pub fn starts_here(mut p: parser.Parser) -> bool {
+    let start = p.here()
+    let errors = p.errors.len()
+    p.advance()
+    var first = 1
+    if p.peek_at(1) == token.Kind.Mut or p.peek_at(1) == token.Kind.Own {
+        first = 2
+    }
+    let named = p.peek_at(first) == token.Kind.Name and p.peek_at(first + 1) == token.Kind.Colon
+    let found = named or p.peek() == token.Kind.OpenParen and skip_parens(mut p) and starts_body(mut p)
+    p.go_to(start)
+    while p.errors.len() > errors {
+        p.errors.pop()
+    }
+    return found
+}
+
+// Whether a body follows the parameters, perhaps after a result type.
+fn starts_body(mut p: parser.Parser) -> bool {
+    if p.accept(token.Kind.Arrow) {
+        match types.read(mut p) {
+            ok(_) => {}
+            err(_) => return false
+        }
+    }
+    return p.peek() == token.Kind.OpenBrace or p.peek() == token.Kind.FatArrow
+}
+
+// Goes past `( ... )`.
+fn skip_parens(mut p: parser.Parser) -> bool {
+    var depth = 0
+    while true {
+        match p.peek() {
+            token.Kind.OpenParen => depth += 1
+            token.Kind.CloseParen => depth -= 1
+            token.Kind.End => return false
+            _ => {}
+        }
+        p.advance()
+        if depth == 0 {
+            return true
+        }
+    }
+}
+
+// Reads a closure from its `(` on. `start` is the word `fn`.
+pub fn read(mut p: parser.Parser, own_word: Option[source.Span], start: source.Span) -> Result[ast.ExprKind, parser.Failed] {
+    if p.peek() != token.Kind.OpenParen {
+        p.expect(token.Kind.OpenParen, "to start the parameters")?
+    }
+    let params = functions.params(mut p, true)?
+    functions.no_colon_result(mut p)?
+    var result = Option[ast.Type].none
+    if p.accept(token.Kind.Arrow) and not habits.no_empty_result(mut p) {
+        result = some(types.read(mut p)?)
+    }
+    let head = start.to(p.last_span())
+    if p.is_name("from") and p.peek_at(1) == token.Kind.Name {
+        let gap = head.after().to(p.span_at(1))
+        p.advance()
+        p.advance()
+        p.error(report.change("syntax", gap, "a closure always returns a value of its own", gap, ""))
+    }
+    var body = ast.Block(statements: List[ast.Stmt](), span: head)
+    if p.peek() == token.Kind.FatArrow {
+        body = short_body(mut p)?
+    } else {
+        body = statements.block(mut p, "to start the closure's body")?
+    }
+    return ok(ast.ExprKind.Closure([ast.Closure(own_word: own_word, params: params, result: result, body: body, head: head)]))
+}
+
+// `=> x + 1`, which Axiom writes as `{ return x + 1 }`.
+fn short_body(mut p: parser.Parser) -> Result[ast.Block, parser.Failed] {
+    let arrow = p.advance()
+    if p.peek() == token.Kind.OpenBrace {
+        let gap = arrow.to(p.span().before())
+        p.error(report.change("syntax", arrow, "a closure's body follows its signature without `=>`", gap, ""))
+        return statements.block(mut p, "to start the closure's body")
+    }
+    let value = expressions.read(mut p)?
+    let span = value.span
+    let message = report.words("syntax", arrow, "a closure's body stands in braces, and its value is returned with `return`", "")
+    p.error(message.edit(arrow, "{{ return").edit(span.after(), " }}"))
+    return ok(ast.Block(statements: [ast.Stmt(kind: ast.StmtKind.Return(some(value)), span: span)], span: span))
+}
+
+// `|n| n + 1`, `n => n + 1`, `(a, b) => a + b` and `lambda n: n + 1`
+pub fn no_foreign_one(mut p: parser.Parser) -> Result[Unit, parser.Failed] {
+    var found = false
+    match p.peek() {
+        token.Kind.Pipe => found = true
+        token.Kind.Name => {
+            let next = p.peek_at(1)
+            found = next == token.Kind.FatArrow
+            if p.word() == "lambda" {
+                found = next == token.Kind.Name or next == token.Kind.Colon
+            }
+        }
+        token.Kind.OpenParen => {
+            let start = p.here()
+            found = skip_parens(mut p) and p.peek() == token.Kind.FatArrow
+            p.go_to(start)
+        }
+        _ => {}
+    }
+    if found {
+        return err(p.fail(report.words("syntax", p.span(), "a closure is a function without a name", HOW)))
+    }
+    return ok()
+}
+
+// `fn inner(x: int) { ... }` inside a function: a closure in a variable.
+pub fn inner_function(mut p: parser.Parser) -> Result[ast.StmtKind, parser.Failed] {
+    let start = p.advance()
+    let name = p.name("the closure")?
+    let words = start.to(name.span)
+    if p.peek() != token.Kind.OpenParen {
+        return err(p.fail(report.words("syntax", words, "a function can't stand inside another one", "move it out, and pass it what it needs as parameters")))
+    }
+    p.error(report.change("syntax", words, "a function inside another one is a closure in a variable", words, "let {name.text} = fn"))
+    let kind = read(mut p, none, start)?
+    let value = ast.Expr(kind: kind, span: start.to(p.last_span()))
+    return ok(ast.StmtKind.Let(ast.Let(mutable: false, name: name, value: value)))
+}

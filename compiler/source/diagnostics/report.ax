@@ -1,0 +1,40 @@
+// Compiler messages.
+//
+// Every message has the same parts: a code, the exact place, what is wrong and the exact fix. Both functions that
+// make one ask for all of them, so a message without a fix can't be written.
+
+use diagnostics.source
+
+// A change to the source text that is part of a fix. An empty span inserts, an empty text deletes.
+pub struct Edit {
+    pub span: source.Span
+    pub text: str
+}
+
+pub struct Message {
+    // Short stable name of the kind of mistake, such as `type-mismatch`.
+    pub code: str
+    pub span: source.Span
+    pub wrong: str
+    // What to do about it, in words. Edits are described after it automatically.
+    pub fix: str
+    // The fix as exact text changes, when it is one.
+    pub edits: List[Edit]
+
+    // The message with one more text change in its fix.
+    pub fn edit(own self, span: source.Span, own text: str) -> Message {
+        var message = self
+        message.edits.push(Edit(span: span, text: text))
+        return message
+    }
+}
+
+// A message whose fix is described in words.
+pub fn words(own code: str, span: source.Span, own wrong: str, own fix: str) -> Message {
+    return Message(code: code, span: span, wrong: wrong, fix: fix, edits: List[Edit]())
+}
+
+// A message whose fix is one exact text change.
+pub fn change(own code: str, span: source.Span, own wrong: str, at: source.Span, own text: str) -> Message {
+    return Message(code: code, span: span, wrong: wrong, fix: "", edits: [Edit(span: at, text: text)])
+}

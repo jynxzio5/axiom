@@ -119,6 +119,23 @@ It is written in Rust without Rust's standard library (`no_std`), which alone wo
 
 Functions such as `sin` and `pow` come from Microsoft's C library. When a result is infinite or no number, they report it to parts of that library that aren't started; `without_c` in `generator.rs` takes their place. It also switches off the versions for processors with FMA, so that a program without C code gives the same last digit on every computer.
 
+## Editors
+
+`axiom inspect main.ax` is the compiler for editors. It runs the ordinary check, so an editor shows the same messages as `axiom check`, and also writes down what every name means (`names.rs`). The checker notes that at the places where it looks a name up anyway, and only when somebody asked for it. There is no second program that understands Axiom, and nothing stays running: the editor starts the compiler again after a change.
+
+On stdin come the files that are open in the editor, because they may not be saved yet: for each a line with its path, a line with its number of bytes, then its text. The answer is one JSON object:
+
+| Field | Content |
+|---|---|
+| `problems` | the messages, as in `axiom check --json` |
+| `declarations` | everything that is named in the program: kind, declaration as text, type, the comment above it, place |
+| `files` | for each file its names: line, first and last column, number of the declaration |
+| `outline` | what the asked file declares, and the parts of it |
+
+`axiom inspect main.ax 12:5` answers what fits at a place instead. The word there is replaced by a marker, and where the checker meets it, it knows which members, fields, cases, types or names are possible. A line that is half written often isn't a statement yet; then only the value in front of the cursor is checked.
+
+A file without `main` is checked as a module of a program in the topmost folder from which its `use` lines lead to files. Files of the standard library are checked as the library.
+
 ## Tests
 
 | Where | What |
@@ -127,6 +144,9 @@ Functions such as `sin` and `pow` come from Microsoft's C library. When a result
 | `tests/errors/` | wrong programs and their exact messages |
 | `tests/run/` | programs, their output, and that they free all memory |
 | `tests/stops/` | bugs, and that the message names the right line |
+| `axiom_check/tests/names.rs` | every name in every Axiom file of the project has a meaning; editors get the same messages as `axiom check`; unfinished programs are no problem |
+| `axiom_cli/tests/inspect.rs` | what fits at a place, modules, unsaved files |
 | `axiom_codegen/tests/damaged.rs` | randomly damaged programs: the compiler must answer with a message, never crash |
 | `axiom_cli/tests/damaged_runs.rs` | damaged programs the compiler accepts: they must run without memory errors |
+| `editors/vscode/tests/` | the files of the extension, and everything it does in a real editor; `cargo test` doesn't run them |
 | `benchmarks/` | speed compared with Rust; `tools/benchmark` runs them, the tests don't |

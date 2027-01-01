@@ -1,0 +1,275 @@
+// A checked program: every name resolved, every type known, every move decided.
+
+use check.types
+use check.whole
+use diagnostics.source
+use syntax.ast
+
+pub struct Program {
+    pub modules: List[Module]
+    pub interfaces: List[Interface]
+    pub functions: List[Function]
+    pub closures: List[Closure]
+    // The function `main`, or -1.
+    pub main: int
+
+    // Whether the program has windows of its own, and so no console.
+    pub fn is_windowed(self) -> bool {
+        for module in self.modules {
+            if module.library and module.name == "std.ui" {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+pub struct Module {
+    // `net.http`; empty for the program's main file.
+    pub name: str
+    // Part of the standard library.
+    pub library: bool
+}
+
+pub struct Interface {
+    pub name: str
+    pub module: int
+    pub public: bool
+    pub span: source.Span
+    pub methods: List[int]
+}
+
+pub enum FunctionKind {
+    // Written in Axiom.
+    Axiom
+    // Written in Axiom and callable from C.
+    Callback
+    // Done by the compiler or the runtime.
+    Builtin
+    // A C function from this library.
+    C(str)
+    // A method of an interface. Calls go to the method of the actual type.
+    Interface(int)
+}
+
+pub struct Function {
+    // `name` or `Type.name`.
+    pub name: str
+    pub module: int
+    pub public: bool
+    pub span: source.Span
+    pub kind: FunctionKind
+    // The type's parameters first, then the function's own.
+    pub generics: List[types.Generic]
+    // How many of the generics belong to the type.
+    pub type_generics: int
+    pub params: List[Param]
+    pub result: int
+    // The parameter that the result borrows from, or -1.
+    pub source: int
+    // One or none.
+    pub body: List[Body]
+
+    // The name without the type in front.
+    pub fn short_name(self) -> str {
+        return match self.name.find(".") {
+            some(at) => self.name[at + 1..self.name.len()].clone()
+            none => self.name.clone()
+        }
+    }
+
+    // Whether it has C's calling rules.
+    pub fn is_external(self) -> bool {
+        return match self.kind {
+            FunctionKind.C(_) => true
+            FunctionKind.Callback => true
+            _ => false
+        }
+    }
+}
+
+// The function behind a closure. Its type parameters are those of the function around it.
+pub struct Closure {
+    pub params: List[Param]
+    pub result: int
+    // The locals of its body that hold what it uses from outside.
+    pub captures: List[int]
+    pub body: Body
+    // Its signature.
+    pub span: source.Span
+}
+
+pub struct Param {
+    pub name: str
+    pub mode: ast.Mode
+    pub ty: int
+    pub span: source.Span
+}
+
+// The parameters are the first locals.
+pub struct Body {
+    // Nothing is wrong with its names and types.
+    pub sound: bool
+    pub locals: List[Local]
+    pub block: List[Statement]
+}
+
+pub enum LocalKind {
+    // Freed at the end of its block unless it was moved.
+    Owned
+    // Looks at a value that belongs to something else.
+    Borrowed
+    // A `mut` parameter: a place that belongs to the caller.
+    Changed
+}
+
+pub struct Local {
+    pub name: str
+    pub ty: int
+    pub kind: LocalKind
+    // Declared with `var`.
+    pub mutable: bool
+    // Something takes the value over in at least one place.
+    pub moved: bool
+    pub span: source.Span
+    // `let` or `var` in front of the name, when there is one.
+    pub word: Option[source.Span]
+}
+
+pub enum Statement {
+    Let(int, Value)
+    Assign(Assign)
+    Return(Option[Value], source.Span)
+    If(If)
+    // The condition and the body.
+    While(Value, List[Statement])
+    ForRange(ForRange)
+    ForList(ForList)
+    Break(source.Span)
+    Continue(source.Span)
+    Value(Value)
+}
+
+pub struct Assign {
+    pub target: Value
+    pub op: Option[ast.BinaryOp]
+    pub value: Value
+}
+
+pub struct If {
+    pub condition: Value
+    pub then: List[Statement]
+    pub otherwise: List[Statement]
+}
+
+pub struct ForRange {
+    pub local: int
+    pub start: Value
+    pub end: Value
+    pub body: List[Statement]
+}
+
+// Over a list. With `own`, every item is taken out of it.
+pub struct ForList {
+    pub local: int
+    pub items: Value
+    pub taken: bool
+    pub body: List[Statement]
+}
+
+// An expression with its type.
+pub struct Value {
+    pub kind: ValueKind
+    // The values it consists of, in the order in which they are calculated.
+    pub parts: List[Value]
+    // The cases of a `match`.
+    pub arms: List[Arm]
+    pub ty: int
+    pub span: source.Span
+    // Whoever receives the value has to free it. Otherwise it is only borrowed, or a plain copy.
+    pub owned: bool
+}
+
+// What a value is. The comments name its parts.
+pub enum ValueKind {
+    Error
+    Int(whole.Whole)
+    Float(float)
+    Bool(bool)
+    Text(str)
+    Unit
+    Local(int)
+    // Takes the value out of a variable.
+    Move(int)
+    // The struct.
+    Field(int)
+    // The list, map or pool, and the index.
+    Index
+    // The list or text, start and end.
+    Slice
+    // A text with values in it: all pieces.
+    Join
+    // The fields, in the order in which they are written. The list has their places.
+    Struct(List[int])
+    // What the variant holds.
+    Variant(int)
+    // The items of a new list. Also `List[T]()`, `Pool[T]()` and `Map[K, V]()`, without items.
+    List
+    // The arguments. Without a function, the first part is a function in a variable.
+    Call(Call)
+    // A function used as a value, and its type arguments.
+    Function(int, List[int])
+    // An enum variant used as a function.
+    Constructor(int)
+    // The variables that a closure uses: moved if the value is owned, otherwise only looked at.
+    Closure(int)
+    Clone
+    Not
+    Negate
+    // Both sides.
+    Binary(ast.BinaryOp)
+    // A number as another number type.
+    Convert
+    Try
+    // The subject. With `true`, the cases take the parts of it.
+    Match(bool)
+}
+
+pub struct Call {
+    // Or -1.
+    pub function: int
+    pub types: List[int]
+    // One for each argument.
+    pub modes: List[ast.Mode]
+}
+
+pub struct Arm {
+    pub pattern: Pattern
+    pub body: List[Statement]
+    // The value of the case. None when its body never reaches the end, or nobody wants a value.
+    pub value: List[Value]
+}
+
+pub enum Pattern {
+    Any
+    Bind(int)
+    Int(whole.Whole)
+    Bool(bool)
+    Text(str)
+    Variant(int, List[Pattern])
+}
+
+// A value without parts.
+pub fn leaf(own kind: ValueKind, ty: int, span: source.Span) -> Value {
+    return Value(kind: kind, parts: List[Value](), arms: List[Arm](), ty: ty, span: span, owned: true)
+}
+
+// A new value made of others.
+pub fn value(own kind: ValueKind, own parts: List[Value], ty: int, span: source.Span) -> Value {
+    return Value(kind: kind, parts: parts, arms: List[Arm](), ty: ty, span: span, owned: true)
+}
+
+// A value that belongs to something else.
+pub fn borrowed(own kind: ValueKind, own parts: List[Value], ty: int, span: source.Span) -> Value {
+    return Value(kind: kind, parts: parts, arms: List[Arm](), ty: ty, span: span, owned: false)
+}

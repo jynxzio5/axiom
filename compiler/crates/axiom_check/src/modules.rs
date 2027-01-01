@@ -1,6 +1,7 @@
 //! Loads the files of a program, following `use`.
 
 use crate::checker::{Checker, MAIN, Module};
+use crate::names::Meaning;
 use crate::{ModuleLoader, library, suggestions};
 use axiom_ast::ItemKind;
 use axiom_diagnostics::{Diagnostic, FileId, Span};
@@ -8,7 +9,8 @@ use std::collections::HashMap;
 
 impl Checker<'_> {
     pub fn load_modules(&mut self, main: FileId, load: &mut ModuleLoader) {
-        let prelude = self.sources.add("std/prelude.ax", library::PRELUDE);
+        let text = self.library_text(library::PRELUDE_PATH, library::PRELUDE);
+        let prelude = self.sources.add(library::PRELUDE_PATH, text);
         self.add_module("std.prelude".to_string(), prelude, true);
         self.add_module(String::new(), main, false);
         let mut known: HashMap<String, Option<usize>> = HashMap::new();
@@ -31,6 +33,10 @@ impl Checker<'_> {
                     }
                 };
                 let Some(target) = target else { continue };
+                self.note(used.path[0].span.to(used.path.last().expect("a path has a name").span), Meaning::Module(target));
+                if let Some(alias) = &used.alias {
+                    self.note(alias.span, Meaning::Module(target));
+                }
                 let short = used.alias.as_ref().or(used.path.last()).expect("a path has a name").clone();
                 let same_name = self.modules[next].uses.get(&short.text).copied();
                 if let Some((other, _)) = same_name {
@@ -59,6 +65,10 @@ impl Checker<'_> {
     }
 
     fn load_module(&mut self, name: &str, span: Span, library: bool, load: &mut ModuleLoader) -> Option<usize> {
+        if self.at_cursor(name.rsplit('.').next().unwrap_or(name)) {
+            self.fit_library(name);
+            return None;
+        }
         if let Some(part) = name.strip_prefix("std.") {
             // The parts of a package are its own business.
             let Some((path, text)) = library::module(part).filter(|_| library || !part.contains('.')) else {
@@ -70,6 +80,7 @@ impl Checker<'_> {
                 self.error(error);
                 return None;
             };
+            let text = self.library_text(path, text);
             let file = self.sources.add(path, text);
             return Some(self.add_module(name.to_string(), file, true));
         }
@@ -90,7 +101,7 @@ impl Checker<'_> {
         let (tree, errors) = axiom_parser::parse(self.sources, file, library);
         self.syntax_errors.extend(errors.iter().map(|e| e.span));
         self.errors.extend(errors);
-        self.modules.push(Module { name, library, tree, ..Module::default() });
+        self.modules.push(Module { name, library, file, tree, ..Module::default() });
         self.modules.len() - 1
     }
 }

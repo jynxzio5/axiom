@@ -1,0 +1,6 @@
+error[syntax] open_block.ax:7:1
+
+^
+wrong: the file ends before the `}` to end the function body
+fix: add the missing `}`
+

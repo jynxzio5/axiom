@@ -68,7 +68,7 @@ impl TokenKind {
         match self {
             TokenKind::Name(name) => format!("`{name}`"),
             TokenKind::Int(value) => format!("`{value}`"),
-            TokenKind::Float(value) => format!("`{value}`"),
+            TokenKind::Float(value) => format!("`{value:?}`"),
             TokenKind::Text(_) => "a text".to_string(),
             TokenKind::Newline => "the end of the line".to_string(),
             TokenKind::End => "the end of the file".to_string(),

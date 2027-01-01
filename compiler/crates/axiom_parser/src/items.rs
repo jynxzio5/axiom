@@ -27,10 +27,12 @@ impl Parser<'_> {
     }
 
     fn item(&mut self) -> Parsed<Item> {
+        let start = self.span();
         let public = self.accept(&TokenKind::Pub);
         let kind = self.item_kind()?;
+        let span = start.to(self.last_span());
         self.end_of_line("this declaration")?;
-        Ok(Item { public, kind })
+        Ok(Item { public, kind, span })
     }
 
     fn item_kind(&mut self) -> Parsed<ItemKind> {

@@ -1,0 +1,118 @@
+// Broken lines of every kind: each gets its own message, and the lines after it are still read.
+
+use std.fs as
+use std.env as 5
+
+type Age = int
+typedef Name = str
+impl Point {
+}
+from std use fs
+
+struct Point {
+    x: int, y: int
+    public z: int
+    w: 5
+}
+
+enum Shape {
+    Circle(float), Square(float)
+    5
+}
+
+fn references(a: &int, b: *int) {
+}
+
+fn arguments(x: List<int>) {
+}
+
+fn no_type(x) {
+}
+
+fn late_mode(x: mut List[int]) {
+}
+
+fn optional(x: int?) -> [int] {
+}
+
+fn open() -> bool {
+    return 1 < 2
+}
+
+fn main() {
+    let = 5
+    foo(1 2)
+    let y = 2 3
+    let if = 3
+    let chain = a < b < c
+    let bits = a & 1 == 0
+    let shifted = a << 2 + b | c
+    let pair = (1, 2)
+    let empty = xs[]
+    let open = xs[1..]
+    for i in 0..=5 {
+    }
+    if a {
+    }
+    else {
+    }
+    else {
+    }
+    match a {
+        else => 1
+        1 | 2 => 3
+        "a{b}" => 3
+        x if x > 3 => 4
+        + => 5
+        -1 -> 6
+        2: 7
+        3 => 8,
+    }
+    do {
+        x++
+    }
+    defer close()
+    throw Error("no")
+    raise Error("no")
+    try {
+    }
+    catch {
+    }
+    loop {
+    }
+    elif a {
+    }
+    switch a {
+    }
+    del xs
+    for i, x in xs {
+    }
+    for (i, x) in xs {
+    }
+    for (i) in xs {
+    }
+    while let some(x) = f() {
+    }
+    if let some(x) = f() {
+    }
+    while var x = f() {
+    }
+    let u = User {
+        name: a,
+        age: 3
+    }
+    let v = User { name: a, age: 3 }
+    let w = new User(name: a)
+    let choice = a ? 1 : 2
+    let long = xs
+        .len()
+    let value = if a { 1 } else { 2 }
+    let map = {"a": 1}
+    let other = ["a": 1]
+    f(own x)
+    let s = "{x:.2}"
+    let pointer = &x
+    x = x + 1
+    let xs: List[int] = []
+    let z: List[int] = [1]
+}

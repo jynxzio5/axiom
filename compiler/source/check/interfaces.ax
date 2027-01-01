@@ -1,0 +1,252 @@
+// Which types support which interfaces, and the methods of every type.
+
+use check.checker
+use check.program
+use check.scope
+use check.types
+
+// Two list methods ask something of the items, which `builtin List[T]` has no way to say. Empty for all others.
+pub fn needed_of_items(method: str) -> str {
+    return match method {
+        "List.sort" => "Order"
+        "List.join" => "Show"
+        "Map.show" => "Show"
+        _ => ""
+    }
+}
+
+// Whether a type supports an interface. `generics` are the parameters in scope.
+pub fn satisfies(mut c: checker.Checker, ty: int, interface: int, generics: List[types.Generic]) -> bool {
+    if ty == types.ERROR or ty == types.NEVER {
+        return true
+    }
+    match c.types.kinds[ty] {
+        types.Kind.Param(i, _) => return i < generics.len() and generics[i].bounds.contains(interface)
+        _ => {}
+    }
+    if interface == c.interface("Hash") {
+        var inside = List[int]()
+        return hashable(mut c, ty, generics, mut inside)
+    }
+    if c.types.is_map(ty) {
+        let key = c.types.key(ty)
+        let value = c.types.value(ty)
+        if not satisfies(mut c, key, interface, generics) or not satisfies(mut c, value, interface, generics) {
+            return false
+        }
+    }
+    let id = c.types.def(ty)
+    if id >= 0 {
+        for supported in c.types.defs[id].interfaces {
+            if supported.interface == interface {
+                return true
+            }
+        }
+        return false
+    }
+    let item = c.types.item(ty)
+    if item != types.ANY and not satisfies(mut c, item, interface, generics) {
+        return false
+    }
+    return match c.builtins.get(builtin_name(c, ty)) {
+        some(builtin) => builtin.interfaces.contains(interface)
+        none => false
+    }
+}
+
+// Whether a type can be the key of a `Map`: everything made of whole numbers, `bool` and texts.
+fn hashable(mut c: checker.Checker, ty: int, generics: List[types.Generic], mut inside: List[int]) -> bool {
+    match c.types.kinds[ty] {
+        types.Kind.Basic(_) => return not types.is_float(ty)
+        types.Kind.Of(types.Holder.Id, _) => return true
+        types.Kind.Of(types.Holder.List, item) => return hashable(mut c, item, generics, mut inside)
+        types.Kind.Of(_, _) => return false
+        types.Kind.Param(i, _) => return i < generics.len() and generics[i].bounds.contains(c.interface("Hash"))
+        types.Kind.Function(_) => return false
+        types.Kind.Named(id, _) => {
+            if c.types.is_map(ty) {
+                return false
+            }
+            if inside.contains(id) {
+                return true
+            }
+            inside.push(id)
+        }
+    }
+    for part in c.types.contents(ty) {
+        if not hashable(mut c, part, generics, mut inside) {
+            return false
+        }
+    }
+    return true
+}
+
+// Whether `==` means something for a type: functions have no content to compare, and what threads share can change
+// at any time.
+pub fn is_comparable(c: checker.Checker, ty: int) -> bool {
+    var inside = List[int]()
+    return comparable(c, ty, mut inside)
+}
+
+fn comparable(c: checker.Checker, ty: int, mut inside: List[int]) -> bool {
+    match c.types.kinds[ty] {
+        types.Kind.Function(f) => return f.external
+        types.Kind.Of(types.Holder.Cell, _) => return false
+        types.Kind.Of(types.Holder.List, item) => return comparable(c, item, mut inside)
+        types.Kind.Of(types.Holder.Pool, item) => return comparable(c, item, mut inside)
+        types.Kind.Named(id, args) => {
+            for arg in args {
+                if not comparable(c, arg, mut inside) {
+                    return false
+                }
+            }
+            if inside.contains(id) {
+                return true
+            }
+            inside.push(id)
+            for field in c.types.defs[id].fields {
+                if not comparable(c, field.ty, mut inside) {
+                    return false
+                }
+            }
+            for variant in c.types.defs[id].variants {
+                for part in variant.fields {
+                    if not comparable(c, part, mut inside) {
+                        return false
+                    }
+                }
+            }
+            return true
+        }
+        _ => return true
+    }
+}
+
+pub struct Advice {
+    pub wrong: str
+    pub fix: str
+}
+
+// What is wrong with comparing values of a type that isn't comparable, and what to do instead.
+pub fn why_not_comparable(c: checker.Checker, ty: int, with: str) -> Advice {
+    let shown = types.with_article(c.types.show(ty))
+    match c.types.kinds[ty] {
+        types.Kind.Function(_) => return Advice(wrong: "functions have no content that {with} could compare", fix: "compare a name or number that you keep next to the function")
+        _ => {}
+    }
+    if c.types.is_library(ty, "std.thread", "Shared") {
+        return Advice(wrong: "other threads can change {shown} at any time, so {with} can't compare it", fix: "compare copies of the values with `.get()`")
+    }
+    return Advice(wrong: "{shown} holds something that {with} can't compare, such as a function", fix: "compare a part of it, such as a name or a number")
+}
+
+// How a type gets an interface it doesn't support.
+pub fn how_to_support(c: checker.Checker, ty: int, interface: str) -> str {
+    let id = c.types.def(ty)
+    match c.types.kinds[ty] {
+        types.Kind.Param(_, name) => return "ask for it where `{name}` is declared: `[{name}: {interface}]`"
+        types.Kind.Function(_) => {
+            if interface == "Show" {
+                return "call it, such as `f(...)`, and show the result"
+            }
+        }
+        _ => {}
+    }
+    if interface == "Show" and c.types.is_map(ty) {
+        return "go over it with `for entry in ...` and write out what can be shown"
+    }
+    if interface == "Hash" {
+        return "use a key made of whole numbers, `bool` and texts; a `float` can be written into a text: `\"{{x}}\"`"
+    }
+    if c.types.inside_option(ty) != types.ANY or c.types.inside_result(ty) != types.ANY {
+        return "take the value out first with `match`, `?` or `.unwrap_or(...)`"
+    }
+    if id >= 0 and interface == "Show" {
+        if c.types.defs[id].library {
+            return "show a part of it, or what one of its methods returns"
+        }
+        return "declare `{c.types.show(ty)}: Show` and give it `fn show(self) -> str {{ ... }}`"
+    }
+    if id >= 0 and interface != "Order" {
+        return "declare `{c.types.show(ty)}: {interface}` and give it the interface's methods"
+    }
+    return "use a type that supports `{interface}`"
+}
+
+// The name under which a built-in type's methods are declared, or an empty text.
+fn builtin_name(c: checker.Checker, ty: int) -> str {
+    match c.types.kinds[ty] {
+        types.Kind.Basic(name) => return name.clone()
+        types.Kind.Of(holder, _) => return types.holder_name(holder)
+        _ => return ""
+    }
+}
+
+// The function behind a method of a type, or -1.
+pub fn find_method(c: checker.Checker, ty: int, name: str, generics: List[types.Generic]) -> int {
+    let id = c.types.def(ty)
+    if id >= 0 {
+        return c.types.defs[id].method(name)
+    }
+    for method in methods_of(c, ty, generics) {
+        if method.name == name {
+            return method.function
+        }
+    }
+    return -1
+}
+
+pub fn methods_of(c: checker.Checker, ty: int, generics: List[types.Generic]) -> List[types.Method] {
+    match c.types.kinds[ty] {
+        types.Kind.Named(id, _) => return c.types.defs[id].methods.clone()
+        types.Kind.Param(i, _) => {
+            var found = List[types.Method]()
+            if i < generics.len() {
+                for bound in generics[i].bounds {
+                    for function in c.program.interfaces[bound].methods {
+                        found.push(types.Method(name: c.program.functions[function].short_name(), function: function))
+                    }
+                }
+            }
+            return found
+        }
+        _ => {}
+    }
+    return match c.builtins.get(builtin_name(c, ty)) {
+        some(builtin) => builtin.methods.clone()
+        none => List[types.Method]()
+    }
+}
+
+// The methods that the code here may use.
+pub fn visible_methods(c: checker.Checker, f: scope.Scope, ty: int) -> List[types.Method] {
+    var found = List[types.Method]()
+    for method in methods_of(c, ty, f.generics) {
+        let function = c.program.functions[method.function]
+        if function.public or c.same_module(f.module, function.module) {
+            found.push(method.clone())
+        }
+    }
+    return found
+}
+
+// The type arguments that the methods of a type get from it.
+pub fn method_arguments(c: checker.Checker, ty: int) -> List[int] {
+    return match c.types.kinds[ty] {
+        types.Kind.Named(_, args) => args.clone()
+        types.Kind.Param(_, _) => [ty]
+        types.Kind.Of(_, item) => [item]
+        _ => List[int]()
+    }
+}
+
+// What a program can use of a library type.
+pub fn public_members(c: checker.Checker, f: scope.Scope, ty: int) -> str {
+    var found = List[str]()
+    for method in methods_of(c, ty, f.generics) {
+        if c.program.functions[method.function].public {
+            found.push(method.name.clone())
+        }
+    }
+    return "use one of its methods: {found.join(", ")}"
+}

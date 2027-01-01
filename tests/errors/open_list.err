@@ -1,0 +1,6 @@
+error[syntax] open_list.ax:3:10
+fn open( {
+         ^
+wrong: expected the name of a parameter, found `{`
+fix: write a name here for a parameter
+

@@ -1,0 +1,5 @@
+use shapes
+
+pub fn unit() -> shapes.Shape {
+    return shapes.Shape.Square(1.0)
+}

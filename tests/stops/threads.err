@@ -11,10 +11,10 @@
 6: panic at threads.ax:61:60: index 3 is outside the list, which has 3 items
 7: panic at threads.ax:68:21: the result of this thread was already taken through a copy
 8: panic at threads.ax:71:79: division by zero
-9: panic at threads.ax:89:17: every thread waits for another one, so the program stands still
-  threads.ax:89:17 waits for a `Shared` value that another thread is using
-  threads.ax:83:21 waits for a `Shared` value that another thread is using
+9: panic at threads.ax:95:17: every thread waits for another one, so the program stands still
+  threads.ax:95:17 waits for a `Shared` value that another thread is using
+  threads.ax:88:21 waits for a `Shared` value that another thread is using
 10: panic: the stack is full; a function probably calls itself without an end
-11: panic at threads.ax:108:21: every thread waits for another one, so the program stands still
-  threads.ax:108:21 waits for a message, but nobody is left who could send one or call `close()`
-12: panic at threads.ax:113:30: 5000 threads run at the same time; use `thread.map`, or a few threads that take their work from a channel
+11: panic at threads.ax:114:21: every thread waits for another one, so the program stands still
+  threads.ax:114:21 waits for a message, but nobody is left who could send one or call `close()`
+12: panic at threads.ax:119:30: 5000 threads run at the same time; use `thread.map`, or a few threads that take their work from a channel

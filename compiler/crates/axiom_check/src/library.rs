@@ -1,5 +1,6 @@
 //! The source text of everything that comes with Axiom, built into the compiler.
 
+pub const PRELUDE_PATH: &str = "std/prelude.ax";
 pub const PRELUDE: &str = include_str!("../../../../std/prelude.ax");
 
 macro_rules! modules {
@@ -13,6 +14,11 @@ macro_rules! modules {
         }
 
         const ALL: &[&str] = &[$($name),*];
+
+        /// The module in a file of the library: `json` for `std/json.ax`.
+        pub fn module_at(path: &str) -> Option<&'static str> {
+            match path { PRELUDE_PATH => Some("prelude"), $($path => Some($name),)* _ => None }
+        }
     };
 }
 
@@ -42,6 +48,11 @@ modules! {
     "ui.paint": "packages/ui/paint.ax",
     "ui.edit": "packages/ui/edit.ax",
     "ui.screen": "packages/ui/screen.ax",
+}
+
+/// The text of a module of the library, also of its private ones: `json`, `prelude`, `ui.window`.
+pub fn source(name: &str) -> Option<&'static str> {
+    if name == "prelude" { Some(PRELUDE) } else { module(name).map(|(_, text)| text) }
 }
 
 /// The modules programs may use. Those with a point in their name are parts of a package.

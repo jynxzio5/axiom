@@ -1,0 +1,272 @@
+// Everything that stands outside functions: `use`, types, constants, functions and C libraries.
+
+use diagnostics.report
+use diagnostics.source
+use syntax.ast
+use syntax.expressions
+use syntax.functions
+use syntax.habits
+use syntax.parser
+use syntax.statements
+use syntax.token
+use syntax.types
+
+pub fn read(mut p: parser.Parser) -> List[ast.Item] {
+    var items = List[ast.Item]()
+    while true {
+        p.skip_newlines()
+        if p.peek() == token.Kind.End {
+            return items
+        }
+        let before = p.here()
+        match  read_item(mut p) {
+            ok(item) => items.push(item)
+            err(_) => {
+                p.skip_line()
+                // A `}` left over from the broken item.
+                p.accept(token.Kind.CloseBrace)
+            }
+        }
+        if p.here() == before {
+            p.advance()
+        }
+    }
+}
+
+fn read_item(mut p: parser.Parser) -> Result[ast.Item, parser.Failed] {
+    let start = p.span()
+    let public = p.accept(token.Kind.Pub)
+    let kind = read_kind(mut p)?
+    let span = start.to(p.last_span())
+    p.end_of_line("this declaration")?
+    return ok(ast.Item(public: public, kind: kind, span: span))
+}
+
+fn read_kind(mut p: parser.Parser) -> Result[ast.ItemKind, parser.Failed] {
+    let start = p.span()
+    if p.library and p.is_name("builtin") {
+        return read_builtin(mut p)
+    }
+    match p.peek() {
+        token.Kind.Use => {
+            p.advance()
+            let path = p.path("a module")?
+            var alias = Option[ast.Name].none
+            if p.accept(token.Kind.As) {
+                alias = some(p.name("the module here")?)
+            }
+            return ok(ast.ItemKind.Use(ast.Use(path: path, alias: alias, span: start.to(p.last_span()))))
+        }
+        token.Kind.Const => {
+            p.advance()
+            let name = p.name("the constant")?
+            match written_type(mut p)? {
+                some(ty) => no_type_here(mut p, name, ty.span)
+                none => {}
+            }
+            p.expect(token.Kind.Equal, "before the constant's value")?
+            return ok(ast.ItemKind.Const(ast.Const(name: name, value: expressions.read(mut p)?)))
+        }
+        token.Kind.Struct => return read_struct(mut p, false)
+        token.Kind.Enum => return read_enum(mut p)
+        token.Kind.Interface => {
+            p.advance()
+            let name = p.name("the interface")?
+            var methods = List[ast.Function]()
+            p.lines("to start the interface", mut methods, read_signature)?
+            return ok(ast.ItemKind.Interface(ast.Interface(name: name, methods: methods)))
+        }
+        token.Kind.Fn => return ok(ast.ItemKind.Function(functions.read(mut p)?))
+        token.Kind.Extern => return read_extern(mut p, start)
+        token.Kind.Let => return err(no_variable(mut p))
+        token.Kind.Var => return err(no_variable(mut p))
+        token.Kind.Name => {
+            if habits.foreign_item(mut p) {
+                return err(parser.Failed.Reported)
+            }
+        }
+        _ => {}
+    }
+    let fix = "move it into a function such as `fn main() {{ ... }}`; only `use`, `const`, `extern`, `struct`, `enum`, `interface` and `fn` stand outside"
+    return err(p.fail(report.words("syntax", p.span(), "{p.found()} can't stand outside a function", fix)))
+}
+
+fn no_variable(mut p: parser.Parser) -> parser.Failed {
+    return p.fail(report.words("syntax", p.span(), "a variable can't stand outside a function", "make it a `const`, or move it into a function"))
+}
+
+// Everything after `builtin`. A function without a body is written in the runtime.
+fn read_builtin(mut p: parser.Parser) -> Result[ast.ItemKind, parser.Failed] {
+    p.advance()
+    if p.peek() == token.Kind.Fn {
+        return ok(ast.ItemKind.Function(functions.signature(mut p, false)?))
+    }
+    let name = p.name("a built-in type")?
+    let generics = functions.generics(mut p)?
+    let interfaces = read_interfaces(mut p)?
+    var methods = List[ast.Method]()
+    p.lines("to start the methods", mut methods, read_builtin_method)?
+    return ok(ast.ItemKind.Builtin(ast.Builtin(name: name, generics: generics, interfaces: interfaces, methods: methods)))
+}
+
+fn read_builtin_method(mut p: parser.Parser, mut methods: List[ast.Method]) -> Result[Unit, parser.Failed] {
+    let public = p.accept(token.Kind.Pub)
+    var function = functions.signature(mut p, false)?
+    if p.peek() == token.Kind.OpenBrace {
+        function.body = some(statements.block(mut p, "to start the function body")?)
+    }
+    methods.push(ast.Method(public: public, function: function))
+    return p.end_of_line("this method")
+}
+
+fn read_signature(mut p: parser.Parser, mut methods: List[ast.Function]) -> Result[Unit, parser.Failed] {
+    methods.push(functions.signature(mut p, false)?)
+    return p.end_of_line("this method")
+}
+
+fn read_extern(mut p: parser.Parser, start: source.Span) -> Result[ast.ItemKind, parser.Failed] {
+    match p.peek_at(1) {
+        token.Kind.Struct => {
+            p.advance()
+            return read_struct(mut p, true)
+        }
+        token.Kind.Fn => {
+            p.advance()
+            var function = functions.read(mut p)?
+            function.external = true
+            return ok(ast.ItemKind.Function(function))
+        }
+        token.Kind.Text => {
+            p.advance()
+            let library = match p.content() {
+                token.Content.Text(parts) => plain_text(parts)
+                _ => none
+            }
+            p.advance()
+            match library {
+                some(name) => {
+                    var found = List[ast.Method]()
+                    p.lines("to start the list of C functions", mut found, read_c_function)?
+                    return ok(ast.ItemKind.Extern(ast.ExternBlock(library: name.clone(), functions: found)))
+                }
+                none => return err(p.fail(report.words("syntax", p.last_span(), "this is not the name of a C library", "write the plain library name, such as `\"user32\"`")))
+            }
+        }
+        _ => {
+            let wrong = "`extern` must be followed by a C library's name in quotes, `struct` or `fn`"
+            return err(p.fail(report.words("syntax", start, wrong, "write `extern \"library\" {{ ... }}`, `extern struct` or `extern fn`")))
+        }
+    }
+}
+
+fn plain_text(parts: List[token.Part]) -> Option[str] {
+    if parts.len() != 1 {
+        return none
+    }
+    return match parts[0] {
+        token.Part.Text(text) => some(text.clone())
+        token.Part.Value(_) => none
+    }
+}
+
+fn read_c_function(mut p: parser.Parser, mut found: List[ast.Method]) -> Result[Unit, parser.Failed] {
+    let public = p.accept(token.Kind.Pub)
+    found.push(ast.Method(public: public, function: functions.signature(mut p, true)?))
+    return p.end_of_line("this function")
+}
+
+// Reads the type in `let x: int = 1`, whose span then goes from the `:` on. Axiom never writes it.
+pub fn written_type(mut p: parser.Parser) -> Result[Option[ast.Type], parser.Failed] {
+    if p.peek() != token.Kind.Colon {
+        return ok(none)
+    }
+    let start = p.advance()
+    var ty = types.read(mut p)?
+    ty.span = start.to(p.last_span())
+    return ok(some(ty))
+}
+
+pub fn no_type_here(mut p: parser.Parser, name: ast.Name, span: source.Span) {
+    p.error(report.change("syntax", span, "the type of `{name.text}` is not written, it comes from the value", span, ""))
+}
+
+fn read_interfaces(mut p: parser.Parser) -> Result[List[ast.Type], parser.Failed] {
+    var interfaces = List[ast.Type]()
+    if p.accept(token.Kind.Colon) {
+        interfaces.push(types.read(mut p)?)
+        while p.accept(token.Kind.Comma) {
+            interfaces.push(types.read(mut p)?)
+        }
+    }
+    return ok(interfaces)
+}
+
+// Reports a `,` at the end of a field or variant, where a line break is enough.
+fn no_comma(mut p: parser.Parser, what: str) {
+    if p.peek() != token.Kind.Comma {
+        return
+    }
+    let span = p.advance()
+    if p.peek() == token.Kind.Newline {
+        p.error(report.change("syntax", span, "a {what} ends with the line, without `,`", span, ""))
+        return
+    }
+    p.error(report.words("syntax", span, "each {what} stands on its own line", "start a new line instead of the `,`"))
+    p.end_line_before()
+}
+
+fn read_method(mut p: parser.Parser, public: bool) -> Result[ast.Method, parser.Failed] {
+    let function = functions.read(mut p)?
+    p.end_of_line("this method")?
+    return ok(ast.Method(public: public, function: function))
+}
+
+fn read_struct(mut p: parser.Parser, external: bool) -> Result[ast.ItemKind, parser.Failed] {
+    p.advance()
+    let name = p.name("the struct")?
+    let generics = functions.generics(mut p)?
+    let interfaces = read_interfaces(mut p)?
+    var found = ast.Struct(name: name, external: external, generics: generics, interfaces: interfaces, fields: List[ast.Field](), methods: List[ast.Method]())
+    p.lines("to start the struct", mut found, read_field)?
+    return ok(ast.ItemKind.Struct(found))
+}
+
+fn read_field(mut p: parser.Parser, mut found: ast.Struct) -> Result[Unit, parser.Failed] {
+    let public = p.accept(token.Kind.Pub)
+    if p.peek() == token.Kind.Fn {
+        found.methods.push(read_method(mut p, public)?)
+        return ok()
+    }
+    let name = p.name("a field")?
+    p.expect(token.Kind.Colon, "between the field's name and type")?
+    found.fields.push(ast.Field(public: public, name: name, ty: types.read(mut p)?))
+    habits.no_default(mut p)?
+    no_comma(mut p, "field")
+    return p.end_of_line("this field")
+}
+
+fn read_enum(mut p: parser.Parser) -> Result[ast.ItemKind, parser.Failed] {
+    p.advance()
+    let name = p.name("the enum")?
+    let generics = functions.generics(mut p)?
+    let interfaces = read_interfaces(mut p)?
+    var found = ast.Enum(name: name, generics: generics, interfaces: interfaces, variants: List[ast.Variant](), methods: List[ast.Method]())
+    p.lines("to start the enum", mut found, read_variant)?
+    return ok(ast.ItemKind.Enum(found))
+}
+
+fn read_variant(mut p: parser.Parser, mut found: ast.Enum) -> Result[Unit, parser.Failed] {
+    let public = p.accept(token.Kind.Pub)
+    if p.peek() == token.Kind.Fn {
+        found.methods.push(read_method(mut p, public)?)
+        return ok()
+    }
+    let name = p.name("a variant")?
+    var fields = List[ast.Type]()
+    if p.peek() == token.Kind.OpenParen {
+        p.list(token.Kind.CloseParen, mut fields, types.read_argument)?
+    }
+    found.variants.push(ast.Variant(name: name, fields: fields))
+    no_comma(mut p, "variant")
+    return p.end_of_line("this variant")
+}

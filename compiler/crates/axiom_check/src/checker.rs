@@ -1,7 +1,8 @@
+use crate::names::{Meaning, Names};
 use crate::program::*;
 use crate::types::{FunctionId, InterfaceId, Ty, TypeId};
 use axiom_ast as ast;
-use axiom_diagnostics::{Diagnostic, SourceMap, Span};
+use axiom_diagnostics::{Diagnostic, FileId, SourceMap, Span};
 use std::collections::HashMap;
 
 /// What a name outside functions stands for.
@@ -18,6 +19,7 @@ pub struct Module {
     /// `net.http`; empty for the program's own file.
     pub name: String,
     pub library: bool,
+    pub file: FileId,
     pub tree: ast::File,
     pub names: HashMap<String, (Definition, bool, Span)>,
     /// Modules by the name they have here.
@@ -56,6 +58,8 @@ pub struct Checker<'a> {
     pub declared: bool,
     /// Type arguments that have to support `Hash`, which depends on the contents of types.
     pub keys: Vec<(Ty, GenericDef, Vec<GenericDef>, Span)>,
+    /// What every name stands for, when an editor asks for it.
+    pub names: Option<Names>,
 }
 
 /// Two list methods ask something of the items, which `builtin List[T]` has no way to say.
@@ -84,6 +88,7 @@ impl<'a> Checker<'a> {
             bodies: Vec::new(),
             declared: false,
             keys: Vec::new(),
+            names: None,
         }
     }
 
@@ -158,14 +163,19 @@ impl<'a> Checker<'a> {
 
     /// Looks up `module.name` and reports it when it is missing or private.
     pub fn lookup_in(&mut self, from: usize, target: usize, name: &ast::Name) -> Option<Definition> {
+        if self.at_cursor(&name.text) {
+            self.fit_module(from, target);
+        }
         let module = &self.modules[target];
-        match module.names.get(&name.text) {
-            Some((definition, true, _)) => Some(*definition),
+        match module.names.get(&name.text).copied() {
             // The modules of the standard library may use each other's private parts.
-            Some((definition, ..)) if module.library && self.modules[from].library => Some(*definition),
+            Some((definition, public, _)) if public || module.library && self.modules[from].library => {
+                self.note(name.span, Meaning::of(definition));
+                Some(definition)
+            }
             // What the library keeps to itself is nobody's business.
             Some((_, false, declared)) if !module.library => {
-                let (declared, place) = (*declared, module.name.clone());
+                let place = module.name.clone();
                 let wrong = format!("`{}` is private to the module `{place}`", name.text);
                 let fix = format!("write `pub` before its declaration in {}", self.sources.get(declared.file).path);
                 self.error(Diagnostic::new("private", name.span, wrong, fix));

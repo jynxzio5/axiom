@@ -1,0 +1,21 @@
+use std.env
+use shapes
+use figures.square
+
+// How many shapes there are at most.
+const LIMIT = 3
+
+fn total(list: List[shapes.Shape]) -> float {
+    var sum = 0.0
+    for shape in list {
+        sum += shape.area()
+    }
+    return sum
+}
+
+fn main() {
+    let list = [shapes.circle(1.0), square.unit()]
+    let text = "😀😀 {total(list).fixed(2)}"
+    print("{text} {LIMIT}")
+    print("words: {env.args().join("-")}")
+}

@@ -1,0 +1,8 @@
+// Nobody can tell where this text ends, so there is one message and nothing after it.
+
+fn main() {
+    let page = "<html>
+<a href="x">
+</html>"
+    let b = ;
+}

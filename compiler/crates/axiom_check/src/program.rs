@@ -23,6 +23,7 @@ pub struct ModuleInfo {
 #[derive(Clone, Debug)]
 pub struct GenericDef {
     pub name: String,
+    pub span: Span,
     pub bounds: Vec<InterfaceId>,
 }
 

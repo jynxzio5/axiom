@@ -1,0 +1,123 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Axiom",
+  "scopeName": "source.axiom",
+  "patterns": [{ "include": "#code" }],
+  "repository": {
+    "code": {
+      "patterns": [
+        { "include": "#comment" },
+        { "include": "#text" },
+        { "include": "#number" },
+        { "include": "#declaration" },
+        { "include": "#word" },
+        { "include": "#type" },
+        { "include": "#name" },
+        { "include": "#sign" }
+      ]
+    },
+    "comment": {
+      "name": "comment.line.double-slash.axiom",
+      "begin": "//",
+      "beginCaptures": { "0": { "name": "punctuation.definition.comment.axiom" } },
+      "end": "$"
+    },
+    "text": {
+      "name": "string.quoted.double.axiom",
+      "begin": "\"",
+      "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.axiom" } },
+      "end": "(\")|$",
+      "endCaptures": { "1": { "name": "punctuation.definition.string.end.axiom" } },
+      "patterns": [
+        { "name": "constant.character.escape.axiom", "match": "\\\\([ntr0\"\\\\]|u\\{[0-9A-Fa-f]{1,6}\\})|\\{\\{|\\}\\}" },
+        { "name": "invalid.illegal.escape.axiom", "match": "\\\\." },
+        {
+          "name": "meta.interpolation.axiom",
+          "begin": "\\{",
+          "beginCaptures": { "0": { "name": "punctuation.section.embedded.begin.axiom" } },
+          "end": "(\\})|$",
+          "endCaptures": { "1": { "name": "punctuation.section.embedded.end.axiom" } },
+          "contentName": "meta.embedded.value.axiom",
+          "patterns": [{ "include": "#code" }]
+        }
+      ]
+    },
+    "number": {
+      "patterns": [
+        { "name": "constant.numeric.hex.axiom", "match": "\\b0x[0-9A-Fa-f_]+\\b" },
+        { "name": "constant.numeric.binary.axiom", "match": "\\b0b[01_]+\\b" },
+        { "name": "constant.numeric.axiom", "match": "\\b[0-9][0-9_]*(\\.[0-9][0-9_]*)?([eE][+-]?[0-9]+)?\\b" }
+      ]
+    },
+    "declaration": {
+      "patterns": [
+        {
+          "match": "^\\s*(use)\\s+([\\p{L}_][\\p{L}\\p{N}_.]*)(?:\\s+(as)\\s+([\\p{L}_][\\p{L}\\p{N}_]*))?",
+          "captures": {
+            "1": { "name": "keyword.control.import.axiom" },
+            "2": { "name": "entity.name.namespace.axiom" },
+            "3": { "name": "keyword.control.import.axiom" },
+            "4": { "name": "entity.name.namespace.axiom" }
+          }
+        },
+        {
+          "match": "\\b(fn)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "captures": { "1": { "name": "storage.type.function.axiom" }, "2": { "name": "entity.name.function.axiom" } }
+        },
+        {
+          "match": "\\b(struct|enum|interface)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "captures": { "1": { "name": "storage.type.axiom" }, "2": { "name": "entity.name.type.axiom" } }
+        },
+        {
+          "match": "\\b(const)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "captures": { "1": { "name": "storage.type.axiom" }, "2": { "name": "variable.other.constant.axiom" } }
+        }
+      ]
+    },
+    "word": {
+      "patterns": [
+        { "name": "keyword.control.axiom", "match": "(?<![.\\p{L}\\p{N}_])(break|continue|else|for|if|in|match|return|while)(?![\\p{L}\\p{N}_])" },
+        { "name": "keyword.operator.wordlike.axiom", "match": "(?<![.\\p{L}\\p{N}_])(and|not|or)(?![\\p{L}\\p{N}_])" },
+        { "name": "storage.type.axiom", "match": "(?<![.\\p{L}\\p{N}_])(as|const|enum|extern|fn|interface|let|pub|struct|use|var)(?![\\p{L}\\p{N}_])" },
+        { "name": "storage.modifier.axiom", "match": "(?<![.\\p{L}\\p{N}_])(mut|own|unsafe)(?![\\p{L}\\p{N}_])" },
+        { "name": "storage.modifier.axiom", "match": "(?<=[\\])\\p{L}\\p{N}_] )from(?= [\\p{L}_])" },
+        { "name": "storage.type.axiom", "match": "^(pub )?builtin(?= )" },
+        { "name": "constant.language.axiom", "match": "(?<![.\\p{L}\\p{N}_])(true|false|none)(?![\\p{L}\\p{N}_])" },
+        { "name": "variable.language.self.axiom", "match": "(?<![.\\p{L}\\p{N}_])self(?![\\p{L}\\p{N}_])" }
+      ]
+    },
+    "type": {
+      "patterns": [
+        { "name": "support.type.primitive.axiom", "match": "(?<![.\\p{L}\\p{N}_])(int|float|bool|str|i8|i16|i32|u8|u16|u32|u64|f32|Unit|Never)(?![\\p{L}\\p{N}_])" },
+        {
+          "match": "(?<![\\p{L}\\p{N}_])(\\p{Lu}[\\p{L}\\p{N}_]*)(\\.)(\\p{Lu}[\\p{L}\\p{N}_]*)",
+          "captures": {
+            "1": { "name": "entity.name.type.axiom" },
+            "2": { "name": "punctuation.accessor.axiom" },
+            "3": { "name": "variable.other.enummember.axiom" }
+          }
+        },
+        { "name": "variable.other.constant.axiom", "match": "(?<![\\p{L}\\p{N}_])_*\\p{Lu}[\\p{Lu}\\p{N}_]+(?![\\p{L}\\p{N}_\\[(])" },
+        { "name": "entity.name.type.axiom", "match": "(?<![\\p{L}\\p{N}_])_*\\p{Lu}[\\p{L}\\p{N}_]*" }
+      ]
+    },
+    "name": {
+      "patterns": [
+        { "name": "support.function.axiom", "match": "(?<![.\\p{L}\\p{N}_])(some|ok|err)(?=\\()" },
+        { "name": "entity.name.function.axiom", "match": "[\\p{L}_][\\p{L}\\p{N}_]*(?=\\()" },
+        { "name": "variable.other.property.axiom", "match": "(?<=\\.)[\\p{L}_][\\p{L}\\p{N}_]*" },
+        { "name": "variable.other.axiom", "match": "[\\p{L}_][\\p{L}\\p{N}_]*" }
+      ]
+    },
+    "sign": {
+      "patterns": [
+        { "name": "keyword.operator.arrow.axiom", "match": "->|=>" },
+        { "name": "keyword.operator.comparison.axiom", "match": "==|!=|<=|>=" },
+        { "name": "keyword.operator.assignment.axiom", "match": "[-+*/%]=|=" },
+        { "name": "keyword.operator.axiom", "match": "<<|>>|\\.\\.|[-+*/%&|^<>?]" },
+        { "name": "punctuation.accessor.axiom", "match": "\\." },
+        { "name": "punctuation.separator.axiom", "match": "[,:]" }
+      ]
+    }
+  }
+}

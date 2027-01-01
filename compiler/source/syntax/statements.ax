@@ -1,0 +1,198 @@
+// Statements, blocks and the cases of a `match`.
+
+use diagnostics.report
+use diagnostics.source
+use syntax.ast
+use syntax.expressions
+use syntax.habits
+use syntax.items
+use syntax.parser
+use syntax.patterns
+use syntax.token
+
+pub fn block(mut p: parser.Parser, what: str) -> Result[ast.Block, parser.Failed] {
+    let start = p.span()
+    var statements = List[ast.Stmt]()
+    let end = p.lines(what, mut statements, read_line)?
+    return ok(ast.Block(statements: statements, span: start.to(end)))
+}
+
+fn read_line(mut p: parser.Parser, mut statements: List[ast.Stmt]) -> Result[Unit, parser.Failed] {
+    statements.push(read(mut p)?)
+    return p.end_of_line("this statement")
+}
+
+pub fn read(mut p: parser.Parser) -> Result[ast.Stmt, parser.Failed] {
+    let start = p.span()
+    let kind = read_kind(mut p, start)?
+    return ok(ast.Stmt(kind: kind, span: start.to(p.last_span())))
+}
+
+fn read_kind(mut p: parser.Parser, start: source.Span) -> Result[ast.StmtKind, parser.Failed] {
+    match p.peek() {
+        token.Kind.Let => return read_variable(mut p, false, start)
+        token.Kind.Var => return read_variable(mut p, true, start)
+        token.Kind.Return => {
+            p.advance()
+            if p.peek() == token.Kind.Newline or p.peek() == token.Kind.CloseBrace or p.peek() == token.Kind.End {
+                return ok(ast.StmtKind.Return(none))
+            }
+            return ok(ast.StmtKind.Return(some(expressions.read(mut p)?)))
+        }
+        token.Kind.If => return read_if(mut p)
+        token.Kind.While => {
+            p.advance()
+            habits.no_let_condition(mut p, "while")?
+            let condition = expressions.read(mut p)?
+            return ok(ast.StmtKind.While(condition, block(mut p, "to start the loop body")?))
+        }
+        token.Kind.For => {
+            p.advance()
+            habits.foreign_loop(mut p)?
+            let name = p.name("the loop variable")?
+            p.expect(token.Kind.In, "after the loop variable")?
+            let own_word = read_own(mut p)
+            let first = expressions.read(mut p)?
+            let items = expressions.range_after(mut p, first)?
+            let body = block(mut p, "to start the loop body")?
+            return ok(ast.StmtKind.For(ast.For(name: name, own_word: own_word, items: items, body: body)))
+        }
+        token.Kind.Match => return ok(ast.StmtKind.Match(match_cases(mut p)?))
+        token.Kind.Break => {
+            p.advance()
+            return ok(ast.StmtKind.Break)
+        }
+        token.Kind.Continue => {
+            p.advance()
+            return ok(ast.StmtKind.Continue)
+        }
+        token.Kind.Else => return err(p.fail(report.words("syntax", start, "this `else` has no `if`", "put `else` on the same line as the `}}` of its `if`")))
+        _ => {}
+    }
+    match  habits.foreign_statement(mut p, start) {
+        some(result) => return result
+        none => return read_expression(mut p)
+    }
+}
+
+fn read_variable(mut p: parser.Parser, mutable: bool, start: source.Span) -> Result[ast.StmtKind, parser.Failed] {
+    p.advance()
+    if p.peek() == token.Kind.Mut {
+        let span = start.to(p.advance())
+        p.error(report.change("syntax", span, "a variable that can change is declared with `var`", span, "var"))
+    }
+    let name = p.name("the variable")?
+    let written = items.written_type(mut p)?
+    p.expect(token.Kind.Equal, "before the variable's value")?
+    var value = expressions.read(mut p)?
+    match written {
+        some(ty) => {
+            if not habits.typed_empty_list(mut p, ty, mut value) {
+                items.no_type_here(mut p, name, ty.span)
+            }
+        }
+        none => {}
+    }
+    return ok(ast.StmtKind.Let(ast.Let(mutable: mutable, name: name, value: value)))
+}
+
+fn read_expression(mut p: parser.Parser) -> Result[ast.StmtKind, parser.Failed] {
+    let target = expressions.read(mut p)?
+    if habits.is_step(p) {
+        return ok(habits.step(mut p, target))
+    }
+    var op = Option[ast.BinaryOp].none
+    match p.peek() {
+        token.Kind.Equal => {}
+        token.Kind.PlusEqual => op = some(ast.BinaryOp.Add)
+        token.Kind.MinusEqual => op = some(ast.BinaryOp.Subtract)
+        token.Kind.StarEqual => op = some(ast.BinaryOp.Multiply)
+        token.Kind.SlashEqual => op = some(ast.BinaryOp.Divide)
+        token.Kind.PercentEqual => op = some(ast.BinaryOp.Remainder)
+        _ => return ok(ast.StmtKind.Expr(target))
+    }
+    p.advance()
+    let value = expressions.read(mut p)?
+    if op == none {
+        check_repeated(mut p, target.span, value)
+    }
+    return ok(ast.StmtKind.Assign(ast.Assign(target: target, op: op, value: value)))
+}
+
+// `x = x + 1`
+fn check_repeated(mut p: parser.Parser, target: source.Span, value: ast.Expr) {
+    match value.kind {
+        ast.ExprKind.Binary(op, sides) => {
+            let name = p.text(target).clone()
+            if ["+", "-", "*", "/", "%"].contains(op.sign()) and p.text(sides[0].span) == name {
+                let span = target.to(value.span)
+                let text = "{name} {op.sign()}= {p.text(sides[1].span)}"
+                p.error(report.change("one-form", span, "`{name}` is repeated; changing a value has one form", span, text))
+            }
+        }
+        _ => {}
+    }
+}
+
+fn read_if(mut p: parser.Parser) -> Result[ast.StmtKind, parser.Failed] {
+    p.advance()
+    habits.no_let_condition(mut p, "if")?
+    let condition = expressions.read(mut p)?
+    let then = block(mut p, "to start the `if` body")?
+    if p.peek() == token.Kind.Newline and p.peek_at(1) == token.Kind.Else {
+        let gap = then.span.after().to(p.span_at(1).before())
+        p.error(report.change("syntax", p.span_at(1), "`else` stands on the same line as the `}}` before it", gap, " "))
+        p.advance()
+    }
+    var otherwise = ast.Else.Nothing
+    if p.accept(token.Kind.Else) {
+        if p.peek() == token.Kind.If {
+            otherwise = ast.Else.If([read(mut p)?])
+        } else {
+            otherwise = ast.Else.Block(block(mut p, "to start the `else` body")?)
+        }
+    }
+    return ok(ast.StmtKind.If(ast.If(condition: condition, then: then, otherwise: otherwise)))
+}
+
+fn read_own(mut p: parser.Parser) -> Option[source.Span] {
+    if p.peek() == token.Kind.Own {
+        return some(p.advance())
+    }
+    return none
+}
+
+pub fn match_cases(mut p: parser.Parser) -> Result[ast.Match, parser.Failed] {
+    let start = p.advance()
+    let own_word = read_own(mut p)
+    let subject = expressions.read(mut p)?
+    let head = start.to(p.last_span())
+    var arms = List[ast.Arm]()
+    let end = p.lines("to start the cases", mut arms, read_case)?
+    return ok(ast.Match(own_word: own_word, subject: subject, arms: arms, head: head, end: end))
+}
+
+fn read_case(mut p: parser.Parser, mut arms: List[ast.Arm]) -> Result[Unit, parser.Failed] {
+    let pattern = patterns.read(mut p)?
+    habits.case_arrow(mut p)?
+    arms.push(ast.Arm(pattern: pattern, body: case_body(mut p)?))
+    if p.peek() == token.Kind.Comma {
+        let span = p.advance()
+        p.error(report.change("syntax", span, "a case ends with the line, without `,`", span, ""))
+    }
+    return p.end_of_line("this case")
+}
+
+fn case_body(mut p: parser.Parser) -> Result[ast.ArmBody, parser.Failed] {
+    if p.peek() == token.Kind.OpenBrace {
+        return ok(ast.ArmBody.Block(block(mut p, "to start the case")?))
+    }
+    let start = p.span()
+    let kind = read_kind(mut p, start)?
+    let span = start.to(p.last_span())
+    match own kind {
+        ast.StmtKind.Expr(value) => return ok(ast.ArmBody.Value(value))
+        ast.StmtKind.Match(inner) => return ok(ast.ArmBody.Value(ast.Expr(kind: ast.ExprKind.Match([inner]), span: span)))
+        other => return ok(ast.ArmBody.Block(ast.Block(statements: [ast.Stmt(kind: other, span: span)], span: span)))
+    }
+}

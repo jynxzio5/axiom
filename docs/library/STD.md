@@ -28,7 +28,7 @@ Everything the alpha has. The source is in `std/`, and that of the larger parts 
 |---|---|
 | `use std.env` | `env.args() -> List[str]` (without the program's name), `env.exit(code)` |
 | `use std.fs` | `fs.read_text(path) -> Result[str, fs.Error]`, `fs.write_text(path, text)`, `fs.append_text(path, text)`, both `-> Result[Unit, fs.Error]`, `fs.exists(path) -> bool`; for files that aren't text `fs.read_bytes(path) -> Result[List[u8], fs.Error]`, `fs.write_bytes(path, bytes)` |
-| `use std.unicode` | `unicode.decode(bytes: List[u8]) -> Option[str]`, `unicode.decode16(units: List[u16]) -> str`, `unicode.codes(text) -> List[u32]` (the number of every character), `unicode.repair(bytes) -> str` (like `decode`, but what isn't a character becomes `U+FFFD`) |
+| `use std.unicode` | `unicode.decode(bytes: List[u8]) -> Option[str]`, `unicode.decode16(units: List[u16]) -> str`, `unicode.codes(text) -> List[u32]` (the number of every character), `unicode.repair(bytes) -> str` (like `decode`, but what isn't a character becomes `U+FFFD`), `unicode.is_letter(code: u32) -> bool` and `unicode.is_number(code: u32) -> bool` in every script |
 | `use std.thread` | `thread.start(own fn() -> T {...}) -> Thread[T]` with `.wait() -> T`; `thread.map(items, fn(x: T) -> R {...}) -> List[R]` on all processor cores; `thread.sleep(milliseconds)` |
 | | `thread.Channel[T]()`: `.send(x)`, `.receive() -> Option[T]` (waits; `none` when closed and empty), `.close()`, `for x in channel` |
 | | `thread.Shared(value)`: `.change(fn(mut x: T) -> R {...}) -> R`, `.get() -> T` (a copy) |

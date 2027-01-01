@@ -1,0 +1,154 @@
+// Loads the files of a program, following `use`.
+
+use check.checker
+use check.library
+use check.names
+use check.suggestions
+use diagnostics.source
+use syntax.ast
+use syntax.items
+use syntax.lexer
+use syntax.parser
+
+// Returns the syntax trees of all modules. `load` finds the file of a module of the program: `net.http` to its path for
+// messages and its text.
+pub fn load(mut c: checker.Checker, main: int, load_file: fn(str) -> Option[library.Text]) -> List[List[ast.Item]] {
+    var trees = List[List[ast.Item]]()
+    let prelude = c.files.add(library.PRELUDE_PATH, c.library.read(library.PRELUDE_PATH).expect("the standard library is missing"))
+    trees.push(add_module(mut c, "std.prelude", prelude, true))
+    trees.push(add_module(mut c, "", main, false))
+    var known = Map[str, int]()
+    var next = checker.MAIN
+    while next < trees.len() {
+        for used in uses_of(trees[next]) {
+            var words = List[str]()
+            for part in used.path {
+                words.push(part.text.clone())
+            }
+            let name = words.join(".")
+            if not known.contains(name) {
+                let is_library = c.modules[next].library
+                match load_module(mut c, name, used.span, is_library, load_file) {
+                    some(text) => {
+                        known.set(name.clone(), trees.len())
+                        let file = c.files.add(text.path, text.text)
+                        trees.push(add_module(mut c, name, file, name.starts_with("std.")))
+                    }
+                    none => known.set(name.clone(), -1)
+                }
+            }
+            let target = known[name]
+            if target >= 0 {
+                add_use(mut c, next, used, name, target, same_ending(trees[next], used))
+            }
+        }
+        next += 1
+    }
+    return trees
+}
+
+fn uses_of(items_here: List[ast.Item]) -> List[ast.Use] {
+    var found = List[ast.Use]()
+    for item in items_here {
+        match item.kind {
+            ast.ItemKind.Use(used) => found.push(used.clone())
+            _ => {}
+        }
+    }
+    return found
+}
+
+// Whether another `use` ends in the same name.
+fn same_ending(items_here: List[ast.Item], used: ast.Use) -> bool {
+    for item in items_here {
+        match item.kind {
+            ast.ItemKind.Use(other) => {
+                if other.span != used.span and last(other.path).text == last(used.path).text {
+                    return true
+                }
+            }
+            _ => {}
+        }
+    }
+    return false
+}
+
+pub fn last(path: List[ast.Name]) -> ast.Name from path {
+    return path[path.len() - 1]
+}
+
+fn add_use(mut c: checker.Checker, here: int, used: ast.Use, name: str, target: int, needs_alias: bool) {
+    let end = last(used.path).span
+    c.note(used.path[0].span.to(end), names.Meaning.Module(target))
+    var short = last(used.path).text.clone()
+    match used.alias {
+        some(alias) => {
+            c.note(alias.span, names.Meaning.Module(target))
+            short = alias.text.clone()
+        }
+        none => {}
+    }
+    let other = c.module_used(here, short)
+    if other == target {
+        c.change("duplicate-name", used.span, "`{name}` is already used above", used.span, "")
+        return
+    }
+    if other >= 0 {
+        c.change("duplicate-name", used.span, "another module is already called `{short}` here", used.span.after(), " as {name.replace(".", "_")}")
+        return
+    }
+    match used.alias {
+        some(alias) => {
+            if not needs_alias {
+                c.change("one-form", alias.span, "`as` is only for two modules with the same name", end.after().to(alias.span), "")
+            }
+        }
+        none => {}
+    }
+    c.modules[here].uses.set(short, checker.Used(module: target, span: used.span))
+}
+
+fn load_module(mut c: checker.Checker, name: str, span: source.Span, is_library: bool, load_file: fn(str) -> Option[library.Text]) -> Option[library.Text] {
+    if c.names.wanted and name.ends_with(names.CURSOR) {
+        names.fit_library(mut c, name)
+        return none
+    }
+    if name.starts_with("std.") {
+        let part = name[4..name.len()]
+        // The parts of a package are its own business.
+        if is_library or not part.contains(".") {
+            let text = c.library.module(part)
+            if text != none {
+                return text
+            }
+        }
+        let wrong = "the standard library has no module `{part}`"
+        let found = suggestions.closest(part, library.public_modules())
+        if found != "" {
+            c.change("unknown-module", span, wrong, span, "use std.{found}")
+            return none
+        }
+        c.words("unknown-module", span, wrong, "use one of these: std.{library.public_modules().join(", std.")}")
+        return none
+    }
+    let text = load_file(name)
+    if text == none {
+        var fix = "create the file; its path starts in the folder of the program's main file"
+        if c.library.module(name) != none {
+            fix = "write `use std.{name}` for the standard library's module"
+        }
+        c.words("unknown-module", span, "there is no file {name.replace(".", "/")}.ax", fix)
+    }
+    return text
+}
+
+fn add_module(mut c: checker.Checker, name: str, file: int, is_library: bool) -> List[ast.Item] {
+    var p = parser.start(lexer.read(c.files, file), is_library)
+    let tree = items.read(mut p)
+    for message in parser.messages(p) {
+        c.syntax_errors.push(message.span)
+        c.errors.push(message.clone())
+    }
+    c.modules.push(checker.Module(name: name.clone(), library: is_library, file: file, names: Map[str, checker.Declared](), uses: Map[str, checker.Used]()))
+    return tree
+}

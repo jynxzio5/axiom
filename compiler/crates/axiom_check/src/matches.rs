@@ -1,6 +1,7 @@
 //! Checks `match`: patterns, and that the cases cover everything exactly once.
 
 use crate::checker::Definition;
+use crate::names::Meaning;
 use crate::program::*;
 use crate::statements::FunctionChecker;
 use crate::suggestions;
@@ -97,6 +98,10 @@ impl FunctionChecker<'_, '_> {
         let shown = self.a(ty);
         match &tree.kind {
             PatternKind::Any => Pattern::Any,
+            PatternKind::Bind(name) if self.c.at_cursor(name) => {
+                self.fit_patterns(ty);
+                Pattern::Any
+            }
             PatternKind::Bind(name) => {
                 // A variant's name without its enum would silently match everything.
                 if let Some((_, path)) = self.variant_path(ty, name) {
@@ -157,6 +162,8 @@ impl FunctionChecker<'_, '_> {
             && self.variant_path(ty, &name.text).is_none()
             && let Some(index) = self.named_constant(path)
         {
+            self.c.note(name.span, Meaning::Constant(index));
+            self.note_module_of(path);
             return self.constant_pattern(index, path_span, ty);
         }
         let known = match ty {
@@ -183,6 +190,10 @@ impl FunctionChecker<'_, '_> {
             }
             return any(self);
         };
+        if self.c.at_cursor(&name.text) {
+            self.c.fit_variants(id, "");
+            return any(self);
+        }
         let written = self.c.sources.text(path_span).to_string();
         let Some((i, full)) = self.variant_path(ty, &name.text) else {
             let shown = self.show(ty);
@@ -194,6 +205,11 @@ impl FunctionChecker<'_, '_> {
             self.error(error);
             return any(self);
         };
+        self.c.note(name.span, Meaning::Variant(id, i));
+        if let [.., owner, _] = path {
+            self.c.note(owner.span, Meaning::Type(id));
+            self.note_module_of(&path[..path.len() - 1]);
+        }
         if written != full {
             let wrong = format!("the variant is written `{full}`");
             self.error(Diagnostic::with_edit("pattern", path_span, wrong, path_span, full.clone()));

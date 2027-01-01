@@ -1,0 +1,62 @@
+{
+  "name": "axiom",
+  "displayName": "Axiom",
+  "description": "The Axiom language: colours, mistakes with their exact fix while you type, explanations, and running programs.",
+  "version": "0.1.0",
+  "publisher": "jynxzio5",
+  "icon": "icons/axiom.png",
+  "repository": { "type": "git", "url": "https://github.com/jynxzio5/axiom.git", "directory": "editors/vscode" },
+  "homepage": "https://github.com/jynxzio5/axiom/tree/main/docs",
+  "bugs": "https://github.com/jynxzio5/axiom/issues",
+  "categories": ["Programming Languages", "Linters"],
+  "engines": { "vscode": "^1.90.0" },
+  "main": "source/extension.js",
+  "activationEvents": ["onLanguage:axiom"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": "limited", "description": "In a folder that isn't trusted, a compiler inside that folder is never started." },
+    "virtualWorkspaces": { "supported": "limited", "description": "Programs can only be checked and started on this computer." }
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "axiom",
+        "aliases": ["Axiom"],
+        "extensions": [".ax"],
+        "configuration": "syntaxes/language.json",
+        "icon": { "light": "icons/axiom.svg", "dark": "icons/axiom.svg" }
+      }
+    ],
+    "grammars": [{ "language": "axiom", "scopeName": "source.axiom", "path": "syntaxes/axiom.tmLanguage.json", "embeddedLanguages": { "meta.embedded.value.axiom": "axiom" } }],
+    "configuration": {
+      "title": "Axiom",
+      "properties": {
+        "axiom.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Where axiom.exe is. Empty: it is looked for in PATH, and in the open folder if that is Axiom's own source code."
+        },
+        "axiom.typeHints": { "type": "boolean", "default": true, "description": "Show the types that the compiler found for variables." }
+      }
+    },
+    "commands": [
+      { "command": "axiom.run", "title": "Run Program", "category": "Axiom", "icon": "$(play)" },
+      { "command": "axiom.runWithArguments", "title": "Run Program with Arguments...", "category": "Axiom" },
+      { "command": "axiom.build", "title": "Build Program", "category": "Axiom", "icon": "$(package)" },
+      { "command": "axiom.choosePath", "title": "Choose axiom.exe...", "category": "Axiom" }
+    ],
+    "menus": {
+      "editor/title/run": [
+        { "command": "axiom.run", "when": "resourceLangId == axiom && resourceScheme == file", "group": "navigation@1" },
+        { "command": "axiom.runWithArguments", "when": "resourceLangId == axiom && resourceScheme == file", "group": "navigation@2" },
+        { "command": "axiom.build", "when": "resourceLangId == axiom && resourceScheme == file", "group": "navigation@3" }
+      ],
+      "commandPalette": [
+        { "command": "axiom.run", "when": "editorLangId == axiom" },
+        { "command": "axiom.runWithArguments", "when": "editorLangId == axiom" },
+        { "command": "axiom.build", "when": "editorLangId == axiom" }
+      ]
+    },
+    "configurationDefaults": { "[axiom]": { "editor.tabSize": 4, "editor.insertSpaces": true } }
+  }
+}

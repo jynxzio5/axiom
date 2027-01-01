@@ -13,6 +13,7 @@ pub interface Order {
 pub interface Hash {
 }
 
+// A value that may be missing.
 pub enum Option[T] {
     some(T)
     none
@@ -33,6 +34,7 @@ pub enum Option[T] {
         }
     }
 
+    // The value as `ok`, or `error` when there is none.
     pub fn ok_or[E](own self, own error: E) -> Result[T, E] {
         match own self {
             some(value) => return ok(value)
@@ -41,10 +43,12 @@ pub enum Option[T] {
     }
 }
 
+// The value of something that can fail, or the error.
 pub enum Result[T, E] {
     ok(T)
     err(E)
 
+    // The value, or `fallback` after an error.
     pub fn unwrap_or(own self, own fallback: T) -> T {
         match own self {
             ok(value) => return value
@@ -92,8 +96,11 @@ pub enum ParseError: Show {
     }
 }
 
+// Writes a line.
 pub builtin fn print(text: str)
+// Writes a line to the error output.
 pub builtin fn eprint(text: str)
+// Stops the program as a bug, with this message.
 pub builtin fn panic(message: str) -> Never
 // A colon and the error as text, or nothing when its type has no `show`.
 builtin fn reason[E](error: E) -> str
@@ -109,6 +116,7 @@ fn parse_error(code: int, text: str) -> ParseError {
     }
 }
 
+// A text in UTF-8. `"{x}"` puts a value into it.
 builtin str: Show, Order {
     // Length in bytes, the same positions as in `text[0..3]`.
     pub fn len(self) -> int
@@ -116,16 +124,27 @@ builtin str: Show, Order {
     pub fn starts_with(self, part: str) -> bool
     pub fn ends_with(self, part: str) -> bool
     fn position(self, part: str) -> int
+    // The text without the spaces and line breaks at both ends.
     pub fn trim(self) -> str from self
+    // The text in capitals.
     pub fn to_upper(self) -> str
+    // The text in small letters.
     pub fn to_lower(self) -> str
+    // The text with `new` everywhere `old` stands.
     pub fn replace(self, old: str, new: str) -> str
+    // The text this many times in a row.
     pub fn repeat(self, times: int) -> str
+    // The parts between the separators.
     pub fn split(self, separator: str) -> List[str]
+    // The lines without their line breaks.
     pub fn lines(self) -> List[str]
+    // Every character as a text of its own.
     pub fn chars(self) -> List[str]
+    // The numbers of the text in UTF-8.
     pub fn bytes(self) -> List[u8]
+    // The text for C functions: UTF-8 with a 0 at the end. Pass it with `.ptr()`.
     pub fn to_c(self) -> List[u8]
+    // The text for Windows functions that end in W: UTF-16 with a 0 at the end. Pass it with `.ptr()`.
     pub fn to_c16(self) -> List[u16]
 
     // Where `part` starts for the first time.
@@ -137,6 +156,7 @@ builtin str: Show, Order {
         return some(at)
     }
 
+    // The whole number in the text; spaces around it are fine.
     pub fn parse_int(self) -> Result[int, ParseError] {
         var value = 0
         let code = read_int(self, mut value)
@@ -146,6 +166,7 @@ builtin str: Show, Order {
         return ok(value)
     }
 
+    // The number in the text; spaces around it are fine.
     pub fn parse_float(self) -> Result[float, ParseError] {
         var value = 0.0
         let code = read_float(self, mut value)
@@ -156,10 +177,13 @@ builtin str: Show, Order {
     }
 }
 
+// `true` or `false`.
 builtin bool: Show {
 }
 
+// A whole number with 64 bits. A result that doesn't fit stops the program.
 builtin int: Show, Order {
+    // The number without its sign.
     pub fn abs(self) -> int {
         if self < 0 {
             return -self
@@ -167,6 +191,7 @@ builtin int: Show, Order {
         return self
     }
 
+    // The smaller of the two.
     pub fn min(self, other: int) -> int {
         if other < self {
             return other
@@ -174,6 +199,7 @@ builtin int: Show, Order {
         return self
     }
 
+    // The larger of the two.
     pub fn max(self, other: int) -> int {
         if other > self {
             return other
@@ -181,6 +207,7 @@ builtin int: Show, Order {
         return self
     }
 
+    // The number multiplied with itself this many times. For a negative exponent use `float`.
     pub fn pow(self, exponent: int) -> int {
         if exponent < 0 {
             panic("the exponent {exponent} is negative; use float for that")
@@ -193,22 +220,36 @@ builtin int: Show, Order {
     }
 }
 
+// A number with a point, 64 bits.
 builtin float: Show, Order {
+    // The square root.
     pub fn sqrt(self) -> float
+    // The next whole number below.
     pub fn floor(self) -> float
+    // The next whole number above.
     pub fn ceil(self) -> float
+    // The nearest whole number; a half goes away from zero.
     pub fn round(self) -> float
+    // This number to the power of `exponent`.
     pub fn pow(self, exponent: float) -> float
+    // e to the power of this number.
     pub fn exp(self) -> float
+    // The natural logarithm.
     pub fn ln(self) -> float
+    // The sine of an angle in radians.
     pub fn sin(self) -> float
+    // The cosine of an angle in radians.
     pub fn cos(self) -> float
+    // The tangent of an angle in radians.
     pub fn tan(self) -> float
+    // The angle in radians of the point (`x`, this number).
     pub fn atan2(self, x: float) -> float
+    // Whether this is the result of something impossible, such as `0.0 / 0.0`.
     pub fn is_nan(self) -> bool
     // The number with this many digits after the point.
     pub fn fixed(self, digits: int) -> str
 
+    // The number without its sign.
     pub fn abs(self) -> float {
         if self < 0.0 {
             return -self
@@ -216,6 +257,7 @@ builtin float: Show, Order {
         return self
     }
 
+    // The smaller of the two.
     pub fn min(self, other: float) -> float {
         if other < self {
             return other
@@ -223,6 +265,7 @@ builtin float: Show, Order {
         return self
     }
 
+    // The larger of the two.
     pub fn max(self, other: float) -> float {
         if other > self {
             return other
@@ -231,31 +274,48 @@ builtin float: Show, Order {
     }
 }
 
+// A whole number from -128 to 127.
 builtin i8: Show, Order {
 }
+// A whole number from -32768 to 32767.
 builtin i16: Show, Order {
 }
+// A whole number with 32 bits.
 builtin i32: Show, Order {
 }
+// A whole number from 0 to 255, such as a byte.
 builtin u8: Show, Order {
 }
+// A whole number from 0 to 65535.
 builtin u16: Show, Order {
 }
+// A whole number from 0 up, with 32 bits.
 builtin u32: Show, Order {
 }
+// A whole number from 0 up, with 64 bits.
 builtin u64: Show, Order {
 }
+// A number with a point, 32 bits.
 builtin f32: Show, Order {
 }
 
+// Values in a row: `[1, 2, 3]` or `List[int]()`. `xs[0]` is the first one and `xs[0..2]` the first two.
 builtin List[T]: Show {
+    // How many items there are.
     pub fn len(self) -> int
+    // Adds an item at the end.
     pub fn push(mut self, own item: T)
+    // Takes out the last item; `none` when the list is empty.
     pub fn pop(mut self) -> Option[T]
+    // Puts an item at `index` and moves the others back.
     pub fn insert(mut self, index: int, own item: T)
+    // Takes out the item at `index` and returns it.
     pub fn remove(mut self, index: int) -> T
+    // Takes out everything.
     pub fn clear(mut self)
+    // Exchanges the items at two places.
     pub fn swap(mut self, a: int, b: int)
+    // The address of the first item, for C functions.
     pub fn ptr(self) -> Ptr[T]
     // Smallest first; equal items keep their order. Floats that are no number come last.
     pub fn sort(mut self)
@@ -269,6 +329,7 @@ builtin List[T]: Show {
         return some(self[index])
     }
 
+    // Whether one of the items equals this one.
     pub fn contains(self, item: T) -> bool {
         for x in self {
             if x == item {
@@ -278,6 +339,7 @@ builtin List[T]: Show {
         return false
     }
 
+    // Turns the order around.
     pub fn reverse(mut self) {
         let last = self.len() - 1
         for i in 0..self.len() / 2 {
@@ -308,10 +370,15 @@ builtin fn join_texts(parts: List[str], separator: str) -> str
 
 // Values that link to each other live in a pool; an `Id` stays valid until its value is removed.
 builtin Pool[T] {
+    // How many values there are.
     pub fn len(self) -> int
+    // Takes a value in and returns its `Id`.
     pub fn add(mut self, own item: T) -> Id[T]
+    // Whether the value of this `Id` is still there.
     pub fn contains(self, id: Id[T]) -> bool
+    // Takes the value out and returns it. Its `Id` is no longer valid.
     pub fn remove(mut self, id: Id[T]) -> T
+    // The `Id` of every value.
     pub fn ids(self) -> List[Id[T]]
 }
 
@@ -344,10 +411,12 @@ pub struct Map[K: Hash, V]: Show {
     slots: List[MapSlot]
     count: int
 
+    // How many keys there are.
     pub fn len(self) -> int {
         return self.count
     }
 
+    // Whether the map has this key.
     pub fn contains(self, key: K) -> bool {
         return self.position(key) >= 0
     }
@@ -401,6 +470,7 @@ pub struct Map[K: Hash, V]: Show {
         }
     }
 
+    // Takes out everything.
     pub fn clear(mut self) {
         self.places.clear()
         self.slots.clear()
@@ -529,10 +599,14 @@ pub struct Map[K: Hash, V]: Show {
     }
 }
 
+// An address in memory, for C functions.
 builtin Ptr[T] {
+    // The value at this address. Only plain data, and only with `unsafe`.
     pub fn read(self) -> T
+    // Puts a value at this address. Only plain data, and only with `unsafe`.
     pub fn write(self, own value: T)
     // The pointer this many items further on.
     pub fn offset(self, items: int) -> Ptr[T]
+    // The address as a number.
     pub fn address(self) -> u64
 }

@@ -1,0 +1,18 @@
+// Shapes and their sizes.
+
+pub enum Shape {
+    Circle(float)
+    Square(float)
+
+    // The size of the surface.
+    pub fn area(self) -> float {
+        match self {
+            Shape.Circle(radius) => return 3.14 * radius * radius
+            Shape.Square(side) => return side * side
+        }
+    }
+}
+
+pub fn circle(radius: float) -> Shape {
+    return Shape.Circle(radius)
+}

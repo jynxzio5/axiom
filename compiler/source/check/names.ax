@@ -1,0 +1,307 @@
+// What the names in a program stand for, for editors: explanations, the way to declarations, and what fits at the
+// cursor. The checker notes it on the way, but only when somebody asks.
+
+use check.checker
+use check.interfaces
+use check.library
+use check.matches
+use check.program
+use check.scope
+use check.types
+use diagnostics.source
+use syntax.ast
+
+// Stands in the text instead of the name at the cursor when the question is what fits there.
+pub const CURSOR = "axiom_cursor"
+
+const STATEMENT_WORDS = "and break continue else false fn for if in let match mut not or own return true unsafe var while"
+
+pub enum Meaning {
+    Module(int)
+    Type(int)
+    // `int`, `List`, ...
+    Builtin(str)
+    Interface(int)
+    Function(int)
+    // The method that every type has.
+    Clone
+    Constant(int)
+    // The type and the place in it.
+    Field(int, int)
+    Variant(int, int)
+    // A variable, parameter or type parameter, by the place of its declaration.
+    Local(source.Span)
+}
+
+pub struct Use {
+    pub span: source.Span
+    pub meaning: Meaning
+}
+
+pub struct Local {
+    pub kind: str
+    pub name: str
+    pub text: str
+    pub ty: str
+    pub comment: str
+}
+
+pub struct Fitting {
+    pub text: str
+    // Missing for keywords.
+    pub meaning: Option[Meaning]
+}
+
+pub struct Names {
+    // Whether somebody asks.
+    pub wanted: bool
+    pub uses: List[Use]
+    pub locals: Map[source.Span, Local]
+    // What fits at the cursor.
+    pub fitting: List[Fitting]
+}
+
+pub fn no_names() -> Names {
+    return Names(wanted: false, uses: List[Use](), locals: Map[source.Span, Local](), fitting: List[Fitting]())
+}
+
+pub fn of(definition: checker.Definition) -> Meaning {
+    return match definition {
+        checker.Definition.Type(id) => Meaning.Type(id)
+        checker.Definition.Interface(id) => Meaning.Interface(id)
+        checker.Definition.Function(id) => Meaning.Function(id)
+        checker.Definition.Constant(index) => Meaning.Constant(index)
+    }
+}
+
+pub fn note_parameter(mut c: checker.Checker, module: int, name: ast.Name, mode: ast.Mode, ty: int) {
+    if not c.names.wanted {
+        return
+    }
+    let shown = c.written(module, ty)
+    let text = "{types.mode_word(mode)}{name.text}: {shown}"
+    note_local(mut c, name.span, Local(kind: "parameter", name: name.text.clone(), text: text, ty: shown, comment: ""))
+}
+
+// `word` is `let ` or `var `, if the variable was declared with one of them.
+pub fn note_variable(mut c: checker.Checker, module: int, name: str, span: source.Span, ty: int, kind: program.LocalKind, word: str) {
+    if not c.names.wanted {
+        return
+    }
+    let shown = c.written(module, ty)
+    let text = "{word}{name}: {shown}"
+    var comment = ""
+    if kind == program.LocalKind.Borrowed {
+        comment = "Borrowed: the value belongs to something else."
+    }
+    note_local(mut c, span, Local(kind: "variable", name: name.clone(), text: text, ty: shown, comment: comment))
+}
+
+pub fn note_generic(mut c: checker.Checker, generic: types.Generic) {
+    if c.names.wanted {
+        let text = generic_text(c, generic)
+        note_local(mut c, generic.span, Local(kind: "type parameter", name: generic.name.clone(), text: text, ty: "", comment: ""))
+    }
+}
+
+fn note_local(mut c: checker.Checker, span: source.Span, own local: Local) {
+    c.names.locals.set(span, local)
+    c.note(span, Meaning.Local(span))
+}
+
+pub fn generic_text(c: checker.Checker, generic: types.Generic) -> str {
+    var bounds = List[str]()
+    for bound in generic.bounds {
+        bounds.push(c.program.interfaces[bound].name.clone())
+    }
+    if bounds.len() == 0 {
+        return generic.name.clone()
+    }
+    return "{generic.name}: {bounds.join(" + ")}"
+}
+
+// In an interface its own name stands for the type that has it.
+pub fn meaning_of_generic(c: checker.Checker, generic: types.Generic) -> Meaning {
+    for i in 0..c.program.interfaces.len() {
+        if c.program.interfaces[i].span == generic.span {
+            return Meaning.Interface(i)
+        }
+    }
+    return Meaning.Local(generic.span)
+}
+
+// Notes the module in front of a path such as `shapes.LIMIT`.
+pub fn note_module_of(mut c: checker.Checker, module: int, path: List[ast.Name]) {
+    if path.len() == 2 {
+        let target = c.module_used(module, path[0].text)
+        if target >= 0 {
+            c.note(path[0].span, Meaning.Module(target))
+        }
+    }
+}
+
+fn fits(mut c: checker.Checker, text: str, own meaning: Meaning) {
+    c.names.fitting.push(Fitting(text: text.clone(), meaning: some(meaning)))
+}
+
+fn word_fits(mut c: checker.Checker, word: str) {
+    c.names.fitting.push(Fitting(text: word.clone(), meaning: none))
+}
+
+// The names of `target` that `from` may use.
+pub fn fit_module(mut c: checker.Checker, from: int, target: int) {
+    let all = from == target or c.modules[from].library and c.modules[target].library
+    for entry in c.modules[target].names {
+        if all or entry.value.public {
+            c.names.fitting.push(Fitting(text: entry.key.clone(), meaning: some(of(entry.value.definition))))
+        }
+    }
+}
+
+fn fit_used_modules(mut c: checker.Checker, module: int) {
+    for entry in c.modules[module].uses {
+        c.names.fitting.push(Fitting(text: entry.key.clone(), meaning: some(Meaning.Module(entry.value.module))))
+    }
+}
+
+pub fn fit_interfaces(mut c: checker.Checker, module: int) {
+    for i in 0..c.program.interfaces.len() {
+        let def = c.program.interfaces[i]
+        if def.module == module or def.module == checker.PRELUDE and def.public {
+            c.names.fitting.push(Fitting(text: def.name.clone(), meaning: some(Meaning.Interface(i))))
+        }
+    }
+}
+
+fn fit_builtins(mut c: checker.Checker) {
+    for name in types.BUILTIN.split(" ") {
+        fits(mut c, name, Meaning.Builtin(name.clone()))
+    }
+}
+
+pub fn fit_types(mut c: checker.Checker, module: int, generics: List[types.Generic]) {
+    fit_builtins(mut c)
+    for generic in generics {
+        let meaning = meaning_of_generic(c, generic)
+        fits(mut c, generic.name, meaning)
+    }
+    for i in 0..c.types.defs.len() {
+        let def = c.types.defs[i]
+        if def.module == module or def.module == checker.PRELUDE and def.public {
+            c.names.fitting.push(Fitting(text: def.name.clone(), meaning: some(Meaning.Type(i))))
+        }
+    }
+    fit_used_modules(mut c, module)
+    word_fits(mut c, "fn")
+}
+
+// Modules of the standard library after `use std.`
+pub fn fit_library(mut c: checker.Checker, name: str) {
+    if name == CURSOR {
+        word_fits(mut c, "std")
+    } else if name == "std.{CURSOR}" {
+        for module in library.public_modules() {
+            word_fits(mut c, module)
+        }
+    }
+}
+
+pub fn fit_variants(mut c: checker.Checker, id: int) {
+    for i in 0..c.types.defs[id].variants.len() {
+        let name = c.types.defs[id].variants[i].name.clone()
+        fits(mut c, name, Meaning.Variant(id, i))
+    }
+}
+
+// The fields that still have to be given when a struct is created.
+pub fn fit_fields(mut c: checker.Checker, id: int, given: List[str]) {
+    for i in 0..c.types.defs[id].fields.len() {
+        let name = c.types.defs[id].fields[i].name.clone()
+        if not given.contains(name) {
+            fits(mut c, "{name}: ", Meaning.Field(id, i))
+        }
+    }
+}
+
+// Everything a value or statement can start with.
+pub fn fit_scope(mut c: checker.Checker, f: scope.Scope, want: int) {
+    fit_variants_of(mut c, f, want)
+    for names in f.scopes {
+        for visible in names {
+            if visible.name != "_" {
+                fits(mut c, visible.name, Meaning.Local(f.locals[visible.id].span))
+            }
+        }
+    }
+    let option = c.types.option
+    let outcome = c.types.outcome
+    fits(mut c, "some", Meaning.Variant(option, 0))
+    fits(mut c, "none", Meaning.Variant(option, 1))
+    fits(mut c, "ok", Meaning.Variant(outcome, 0))
+    fits(mut c, "err", Meaning.Variant(outcome, 1))
+    fit_module(mut c, f.module, f.module)
+    if f.module != checker.PRELUDE {
+        fit_module(mut c, f.module, checker.PRELUDE)
+    }
+    fit_used_modules(mut c, f.module)
+    fit_builtins(mut c)
+    for word in STATEMENT_WORDS.split(" ") {
+        word_fits(mut c, word)
+    }
+    var i = 0
+    while i < c.names.fitting.len() {
+        if is_interface(c.names.fitting[i]) {
+            c.names.fitting.remove(i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+fn is_interface(fitting: Fitting) -> bool {
+    return match fitting.meaning {
+        some(Meaning.Interface(_)) => true
+        _ => false
+    }
+}
+
+pub fn fit_patterns(mut c: checker.Checker, f: scope.Scope, ty: int) {
+    fit_variants_of(mut c, f, ty)
+    if ty == types.BOOL {
+        word_fits(mut c, "true")
+        word_fits(mut c, "false")
+    }
+    word_fits(mut c, "_")
+}
+
+// The variants of an enum as they have to be written here.
+fn fit_variants_of(mut c: checker.Checker, f: scope.Scope, ty: int) {
+    let id = c.types.def(ty)
+    if id < 0 {
+        return
+    }
+    for i in 0..c.types.defs[id].variants.len() {
+        let path = matches.variant_text(c, f.module, id, i)
+        fits(mut c, path, Meaning.Variant(id, i))
+    }
+}
+
+// What can stand after `value.`
+pub fn fit_members(mut c: checker.Checker, f: scope.Scope, ty: int) {
+    if c.types.has_error(ty) {
+        return
+    }
+    let id = c.types.def(ty)
+    if id >= 0 {
+        for i in 0..c.types.defs[id].fields.len() {
+            if c.types.defs[id].fields[i].public or c.same_module(f.module, c.types.defs[id].module) {
+                let name = c.types.defs[id].fields[i].name.clone()
+                fits(mut c, name, Meaning.Field(id, i))
+            }
+        }
+    }
+    for method in interfaces.visible_methods(c, f, ty) {
+        fits(mut c, method.name, Meaning.Function(method.function))
+    }
+    fits(mut c, "clone", Meaning.Clone)
+}

@@ -1,0 +1,617 @@
+// The types of a checked program.
+//
+// A type is a number: its place in the table of all types. Equal types have the same number, so `==` compares them.
+
+use diagnostics.source
+use syntax.ast
+
+// Nothing is known or needed.
+pub const ANY = 0
+// Stands for anything after a mistake, so that one mistake is reported once.
+pub const ERROR = 1
+// The result of something that never comes back, such as `panic`.
+pub const NEVER = 2
+// What a function without a result returns.
+pub const UNIT = 3
+pub const BOOL = 4
+pub const STR = 5
+pub const FLOAT = 6
+pub const F32 = 7
+pub const I8 = 8
+pub const I16 = 9
+pub const I32 = 10
+pub const INT = 11
+pub const U8 = 12
+pub const U16 = 13
+pub const U32 = 14
+pub const U64 = 15
+
+const BASIC = "? ? Never Unit bool str float f32 i8 i16 i32 int u8 u16 u32 u64"
+
+// The types a program can name without declaring them.
+pub const BUILTIN = "int float bool str i8 i16 i32 u8 u16 u32 u64 f32 List Pool Id Ptr"
+
+// What holds values of another type.
+pub enum Holder {
+    List
+    Pool
+    // Memory several values refer to, with a lock. Only the standard library uses it.
+    Cell
+    Id
+    Ptr
+}
+
+pub enum Kind {
+    Basic(str)
+    Of(Holder, int)
+    // A struct or enum with its type arguments.
+    Named(int, List[int])
+    // A type parameter by its position. Methods count the parameters of their type first.
+    Param(int, str)
+    Function(Function)
+}
+
+pub struct Function {
+    // With C's calling rules.
+    pub external: bool
+    pub modes: List[ast.Mode]
+    pub params: List[int]
+    pub result: int
+}
+
+// `T: Show`
+pub struct Generic {
+    pub name: str
+    pub span: source.Span
+    // The numbers of interfaces.
+    pub bounds: List[int]
+}
+
+pub struct Field {
+    pub name: str
+    pub public: bool
+    pub ty: int
+    pub span: source.Span
+}
+
+pub struct Variant {
+    pub name: str
+    pub fields: List[int]
+    pub span: source.Span
+}
+
+pub struct Method {
+    pub name: str
+    pub function: int
+}
+
+pub struct Supported {
+    pub interface: int
+    pub span: source.Span
+}
+
+// A declared struct or enum.
+pub struct TypeDef {
+    pub name: str
+    pub module: int
+    // The name of its module, such as `std.json`.
+    pub home: str
+    pub library: bool
+    pub public: bool
+    pub span: source.Span
+    // C's memory layout.
+    pub external: bool
+    pub generics: List[Generic]
+    pub interfaces: List[Supported]
+    pub is_enum: bool
+    // Those of a struct.
+    pub fields: List[Field]
+    // Those of an enum.
+    pub variants: List[Variant]
+    pub methods: List[Method]
+
+    // The place of a field, or -1.
+    pub fn field(self, name: str) -> int {
+        for i in 0..self.fields.len() {
+            if self.fields[i].name == name {
+                return i
+            }
+        }
+        return -1
+    }
+
+    // The place of a variant, or -1.
+    pub fn variant(self, name: str) -> int {
+        for i in 0..self.variants.len() {
+            if self.variants[i].name == name {
+                return i
+            }
+        }
+        return -1
+    }
+
+    // The function behind a method, or -1.
+    pub fn method(self, name: str) -> int {
+        for method in self.methods {
+            if method.name == name {
+                return method.function
+            }
+        }
+        return -1
+    }
+}
+
+enum Answer {
+    Unknown
+    Yes
+    No
+}
+
+pub struct Types {
+    pub kinds: List[Kind]
+    numbers: Map[Kind, int]
+    // Whether a type has a mistake or a type parameter somewhere in it.
+    wrong: List[bool]
+    open: List[bool]
+    copied: List[Answer]
+    pub defs: List[TypeDef]
+    // Types of the prelude.
+    pub option: int
+    pub outcome: int
+    pub map: int
+    pub entry: int
+
+    // The number of a type.
+    pub fn add(mut self, own kind: Kind) -> int {
+        match self.numbers.get(kind) {
+            some(number) => return number
+            none => {}
+        }
+        let number = self.kinds.len()
+        self.wrong.push(self.any_part(kind, self.wrong))
+        self.open.push(is_param(kind) or self.any_part(kind, self.open))
+        self.copied.push(Answer.Unknown)
+        self.numbers.set(kind.clone(), number)
+        self.kinds.push(kind)
+        return number
+    }
+
+    fn any_part(self, kind: Kind, flags: List[bool]) -> bool {
+        match kind {
+            Kind.Of(_, of) => return flags[of]
+            Kind.Named(_, args) => return any_of(args, flags)
+            Kind.Function(f) => return flags[f.result] or any_of(f.params, flags)
+            _ => return false
+        }
+    }
+
+    pub fn of(mut self, holder: Holder, item: int) -> int {
+        return self.add(Kind.Of(holder, item))
+    }
+
+    pub fn list(mut self, item: int) -> int {
+        return self.add(Kind.Of(Holder.List, item))
+    }
+
+    pub fn named(mut self, id: int, own args: List[int]) -> int {
+        return self.add(Kind.Named(id, args))
+    }
+
+    // A struct or enum with its own type parameters as arguments.
+    pub fn named_itself(mut self, id: int) -> int {
+        var args = List[int]()
+        for i in 0..self.defs[id].generics.len() {
+            args.push(self.add(Kind.Param(i, self.defs[id].generics[i].name.clone())))
+        }
+        return self.named(id, args)
+    }
+
+    pub fn has_error(self, ty: int) -> bool {
+        return self.wrong[ty]
+    }
+
+    // The type with its parameters replaced, or `ANY` while one of them isn't known.
+    pub fn fill(mut self, ty: int, args: List[int]) -> int {
+        if not self.open[ty] {
+            return ty
+        }
+        match self.kinds[ty].clone() {
+            Kind.Param(i, _) => {
+                if i < args.len() {
+                    return args[i]
+                }
+                return ANY
+            }
+            Kind.Of(holder, of) => {
+                let item = self.fill(of, args)
+                if item == ANY {
+                    return ANY
+                }
+                return self.of(holder, item)
+            }
+            Kind.Named(id, old) => {
+                let parts = self.fill_all(old, args)
+                if parts.contains(ANY) {
+                    return ANY
+                }
+                return self.named(id, parts)
+            }
+            Kind.Function(f) => {
+                let params = self.fill_all(f.params, args)
+                let result = self.fill(f.result, args)
+                if params.contains(ANY) or result == ANY {
+                    return ANY
+                }
+                return self.add(Kind.Function(Function(external: f.external, modes: f.modes.clone(), params: params, result: result)))
+            }
+            Kind.Basic(_) => return ty
+        }
+    }
+
+    pub fn fill_all(mut self, all: List[int], args: List[int]) -> List[int] {
+        var filled = List[int]()
+        for ty in all {
+            filled.push(self.fill(ty, args))
+        }
+        return filled
+    }
+
+    // The same when all parameters have to be known.
+    pub fn replace(mut self, ty: int, args: List[int]) -> int {
+        let filled = self.fill(ty, args)
+        if filled == ANY {
+            return ERROR
+        }
+        return filled
+    }
+
+    // Whether a value of type `found` can stand where `want` is needed. Never converts anything.
+    pub fn fits(self, want: int, found: int) -> bool {
+        return want == found or found == NEVER or self.wrong[want] or self.wrong[found]
+    }
+
+    // Fills `slots`, the type parameters of `pattern`, so that it becomes `actual`. Open slots are `ANY`.
+    pub fn unify(self, pattern: int, mut slots: List[int], actual: int) -> bool {
+        if actual == ERROR or actual == NEVER {
+            return true
+        }
+        match self.kinds[pattern] {
+            Kind.Param(i, _) => {
+                if i < slots.len() {
+                    if slots[i] == ANY {
+                        slots[i] = actual
+                        return true
+                    }
+                    return self.fits(slots[i], actual)
+                }
+            }
+            Kind.Of(holder, item) => {
+                match self.kinds[actual] {
+                    Kind.Of(other, found) => {
+                        if holder == other {
+                            return self.unify(item, mut slots, found)
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Kind.Named(id, args) => {
+                match self.kinds[actual] {
+                    Kind.Named(other, found) => return id == other and self.unify_all(args, mut slots, found)
+                    _ => {}
+                }
+            }
+            Kind.Function(f) => {
+                match self.kinds[actual] {
+                    Kind.Function(other) => {
+                        return f.external == other.external and f.modes == other.modes and self.unify_all(f.params, mut slots, other.params) and self.unify(f.result, mut slots, other.result)
+                    }
+                    _ => {}
+                }
+            }
+            Kind.Basic(_) => {}
+        }
+        return self.fits(pattern, actual)
+    }
+
+    fn unify_all(self, patterns: List[int], mut slots: List[int], actual: List[int]) -> bool {
+        for i in 0..patterns.len() {
+            if not self.unify(patterns[i], mut slots, actual[i]) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // The struct or enum behind a type, or -1.
+    pub fn def(self, ty: int) -> int {
+        return match self.kinds[ty] {
+            Kind.Named(id, _) => id
+            _ => -1
+        }
+    }
+
+    // What a list holds, or `ANY` when this is no list.
+    pub fn item(self, ty: int) -> int {
+        return match self.kinds[ty] {
+            Kind.Of(Holder.List, item) => item
+            _ => ANY
+        }
+    }
+
+    // The type arguments of a struct or enum.
+    pub fn arguments(self, ty: int) -> List[int] {
+        return match self.kinds[ty] {
+            Kind.Named(_, args) => args.clone()
+            _ => List[int]()
+        }
+    }
+
+    // One type argument of a certain struct or enum, or `ANY` when this is another type.
+    fn argument(self, ty: int, id: int, i: int) -> int {
+        match self.kinds[ty] {
+            Kind.Named(found, args) => {
+                if found == id {
+                    return args[i]
+                }
+            }
+            _ => {}
+        }
+        return ANY
+    }
+
+    // What an `Option` holds, or `ANY`.
+    pub fn inside_option(self, ty: int) -> int {
+        return self.argument(ty, self.option, 0)
+    }
+
+    // What a `Result` holds when all went well, or `ANY`.
+    pub fn inside_result(self, ty: int) -> int {
+        return self.argument(ty, self.outcome, 0)
+    }
+
+    // What a `Result` holds after a failure, or `ANY`.
+    pub fn failure(self, ty: int) -> int {
+        return self.argument(ty, self.outcome, 1)
+    }
+
+    // The types of a map's keys and values, or `ANY`.
+    pub fn key(self, ty: int) -> int {
+        return self.argument(ty, self.map, 0)
+    }
+
+    pub fn value(self, ty: int) -> int {
+        return self.argument(ty, self.map, 1)
+    }
+
+    pub fn is_map(self, ty: int) -> bool {
+        return self.def(ty) == self.map and self.map >= 0
+    }
+
+    // Whether a type is this one of the standard library.
+    pub fn is_library(self, ty: int, module: str, name: str) -> bool {
+        let id = self.def(ty)
+        return id >= 0 and self.defs[id].library and self.defs[id].name == name and self.defs[id].home == module
+    }
+
+    // The types of a struct's fields, or of what a variant of an enum holds.
+    pub fn fields(mut self, ty: int, variant: int) -> List[int] {
+        let args = self.arguments(ty)
+        let id = self.def(ty)
+        var found = List[int]()
+        if self.defs[id].is_enum {
+            for i in 0..self.defs[id].variants[variant].fields.len() {
+                found.push(self.replace(self.defs[id].variants[variant].fields[i], args))
+            }
+            return found
+        }
+        for i in 0..self.defs[id].fields.len() {
+            found.push(self.replace(self.defs[id].fields[i].ty, args))
+        }
+        return found
+    }
+
+    // The types of everything a struct or enum can hold.
+    pub fn contents(mut self, ty: int) -> List[int] {
+        let id = self.def(ty)
+        if not self.defs[id].is_enum {
+            return self.fields(ty, 0)
+        }
+        var found = List[int]()
+        for i in 0..self.defs[id].variants.len() {
+            for part in self.fields(ty, i) {
+                found.push(part)
+            }
+        }
+        return found
+    }
+
+    // Whether a type of the standard library has a method `free`, which runs before its fields are freed.
+    pub fn has_free(self, id: int) -> bool {
+        return self.defs[id].library and self.defs[id].method("free") >= 0
+    }
+
+    // Whether values are copied instead of moved: numbers and what consists only of them.
+    pub fn is_copy(mut self, ty: int) -> bool {
+        if self.copied[ty] == Answer.Unknown {
+            let answer = self.find_copy(ty)
+            self.copied[ty] = match answer {
+                true => Answer.Yes
+                false => Answer.No
+            }
+        }
+        return self.copied[ty] == Answer.Yes
+    }
+
+    fn find_copy(mut self, ty: int) -> bool {
+        match self.kinds[ty] {
+            Kind.Basic(_) => return ty != STR
+            Kind.Of(holder, _) => return holder == Holder.Id or holder == Holder.Ptr
+            Kind.Param(_, _) => return false
+            // A closure may own what it uses. C's functions are just addresses.
+            Kind.Function(f) => return f.external
+            Kind.Named(id, _) => {
+                // Two copies would both free what the numbers in it stand for.
+                if self.has_free(id) {
+                    return false
+                }
+            }
+        }
+        for part in self.contents(ty) {
+            if not self.is_copy(part) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // A type as it is written in Axiom.
+    pub fn show(self, ty: int) -> str {
+        return self.show_with(ty, fn(id: int) -> str { return self.defs[id].name.clone() })
+    }
+
+    // The same with other names for structs and enums, such as with the module in front.
+    pub fn show_with(self, ty: int, name: fn(int) -> str) -> str {
+        match self.kinds[ty] {
+            Kind.Basic(word) => return word.clone()
+            Kind.Of(holder, item) => return "{holder_name(holder)}[{self.show_with(item, name)}]"
+            Kind.Param(_, param) => return param.clone()
+            Kind.Named(id, args) => {
+                if args.len() == 0 {
+                    return name(id)
+                }
+                var shown = List[str]()
+                for arg in args {
+                    shown.push(self.show_with(arg, name))
+                }
+                return "{name(id)}[{shown.join(", ")}]"
+            }
+            Kind.Function(f) => {
+                var params = List[str]()
+                for i in 0..f.params.len() {
+                    params.push("{mode_word(f.modes[i])}{self.show_with(f.params[i], name)}")
+                }
+                var result = ""
+                if f.result != UNIT {
+                    result = " -> {self.show_with(f.result, name)}"
+                }
+                var external = ""
+                if f.external {
+                    external = "extern "
+                }
+                return "{external}fn({params.join(", ")}){result}"
+            }
+        }
+    }
+}
+
+pub fn new_types() -> Types {
+    var types = Types(kinds: List[Kind](), numbers: Map[Kind, int](), wrong: List[bool](), open: List[bool](), copied: List[Answer](), defs: List[TypeDef](), option: -1, outcome: -1, map: -1, entry: -1)
+    for name in BASIC.split(" ") {
+        let ty = types.kinds.len()
+        types.kinds.push(Kind.Basic(name.clone()))
+        types.wrong.push(ty == ERROR)
+        types.open.push(false)
+        types.copied.push(Answer.Unknown)
+    }
+    return types
+}
+
+fn is_param(kind: Kind) -> bool {
+    return match kind {
+        Kind.Param(_, _) => true
+        _ => false
+    }
+}
+
+fn any_of(all: List[int], flags: List[bool]) -> bool {
+    for ty in all {
+        if flags[ty] {
+            return true
+        }
+    }
+    return false
+}
+
+// The slots for this many type parameters, all open.
+pub fn open_slots(count: int) -> List[int] {
+    var slots = List[int]()
+    for _ in 0..count {
+        slots.push(ANY)
+    }
+    return slots
+}
+
+// A type without parts by its name, or `ANY`.
+pub fn basic(name: str) -> int {
+    let names = BASIC.split(" ")
+    for ty in NEVER..names.len() {
+        if names[ty] == name {
+            return ty
+        }
+    }
+    return ANY
+}
+
+pub fn is_builtin(name: str) -> bool {
+    return BUILTIN.split(" ").contains(name)
+}
+
+pub fn holder_name(holder: Holder) -> str {
+    return match holder {
+        Holder.List => "List"
+        Holder.Pool => "Pool"
+        Holder.Cell => "Cell"
+        Holder.Id => "Id"
+        Holder.Ptr => "Ptr"
+    }
+}
+
+pub fn holder(name: str) -> Option[Holder] {
+    return match name {
+        "List" => some(Holder.List)
+        "Pool" => some(Holder.Pool)
+        "Cell" => some(Holder.Cell)
+        "Id" => some(Holder.Id)
+        "Ptr" => some(Holder.Ptr)
+        _ => none
+    }
+}
+
+pub fn is_int(ty: int) -> bool {
+    return ty >= I8 and ty <= U64
+}
+
+pub fn is_float(ty: int) -> bool {
+    return ty == FLOAT or ty == F32
+}
+
+pub fn is_number(ty: int) -> bool {
+    return ty >= FLOAT and ty <= U64
+}
+
+// Whether a type of whole numbers has negative ones.
+pub fn is_signed(ty: int) -> bool {
+    return ty >= I8 and ty <= INT
+}
+
+pub fn bits(ty: int) -> int {
+    return 8 << ((ty - I8) & 3)
+}
+
+pub fn mode_word(mode: ast.Mode) -> str {
+    return match mode {
+        ast.Mode.Read => ""
+        ast.Mode.Mut => "mut "
+        ast.Mode.Own => "own "
+    }
+}
+
+// "an `int`", "a `str`"
+pub fn with_article(name: str) -> str {
+    let first = name[0..1]
+    if "aeioAEIO".contains(first) or name == "f32" or name.starts_with("http") {
+        return "an `{name}`"
+    }
+    return "a `{name}`"
+}

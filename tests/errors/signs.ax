@@ -1,0 +1,31 @@
+// Signs, numbers and texts that can't be read.
+
+/* A comment
+   over two lines */
+
+fn main() {
+    let big = 99999999999999999999999
+    let hex = 0xfffffffffffffffff
+    let wide = 0b12
+    let word = 5abc
+    let float = 1.5.2
+    let code = "\u{110000}"
+    let empty = "\u{}"
+    let open = "\u41"
+    let escape = "\q"
+    let single = 'x'
+    let brace = "}"
+    let nothing = "{}"
+    let quotes = `a ${x}`
+    let prefix = f"{x}"
+    let semicolon = 5;
+    let both = a && b || !c
+    let macro = panic!("no")
+    let money = $5
+    let at = @x
+    let question = a ?? b
+    let maze = "#..
+.#.
+..#"
+    let after = 1 +
+}

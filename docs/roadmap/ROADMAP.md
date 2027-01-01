@@ -24,8 +24,8 @@ In this order. A step is finished when the spec describes it and its tests pass.
 | **UI library** (`packages/ui/`), see below | done for Windows |
 | **Networking** (`packages/net/`, `packages/http/`, `std/json.ax`), see below | done for Windows |
 | **Speed pass**, see below | done |
-| **VS Code extension** with the logo as the `.ax` file icon (`editors/vscode/`) | next |
-| **Self-hosting**: the compiler rewritten in Axiom itself, see below | once the language is mature enough |
+| **VS Code extension** with the logo as the `.ax` file icon (`editors/vscode/`) | done |
+| **Self-hosting**: the compiler rewritten in Axiom itself, see below | in progress |
 | **Licence** for the public repository | last |
 
 ## UI library
@@ -104,6 +104,7 @@ What was tried and brought nothing measurable, so it isn't there: LLVM's stronge
 
 Goal: the Axiom compiler is written in Axiom and no longer depends on Rust.
 
-- It starts once the language is mature enough to write a program of that size in it.
+- It started once the language was mature enough to write a program of that size in it.
+- It is built in `compiler/source/`, part by part. Each part has to give exactly the same messages and the same LLVM code as the Rust compiler before the next one starts. Reading source text is finished; the checker is being written.
 - The runtime (`runtime/`) is written in Rust too, so it has to move as well. LLVM stays.
 - The Rust compiler builds the first Axiom version of the compiler, which then builds itself. Rust is dropped when the new one passes every test in `tests/` and building itself again gives the same program.

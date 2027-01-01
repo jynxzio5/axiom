@@ -3,6 +3,7 @@
 use crate::checker::Definition;
 use crate::declarations::snake_case;
 use crate::expressions::{filled, unify};
+use crate::names::Meaning;
 use crate::program::*;
 use crate::statements::FunctionChecker;
 use crate::suggestions;
@@ -19,6 +20,7 @@ impl FunctionChecker<'_, '_> {
                 _ => None,
             };
             if let Some((target, _)) = module {
+                self.c.note(of.span, Meaning::Module(target));
                 return match self.c.lookup_in(self.module, target, name) {
                     Some(definition) => self.call_definition(definition, callee, args, want, span),
                     None => self.skip_arguments(args, span),
@@ -34,11 +36,17 @@ impl FunctionChecker<'_, '_> {
         }
         if let ExprKind::Name(name) = &callee.kind {
             if self.find(name).is_none() {
+                if self.c.at_cursor(name) {
+                    self.fit_scope(want);
+                    return self.skip_arguments(args, span);
+                }
                 if let Some(i) = ["some", "none", "ok", "err"].iter().position(|n| n == name) {
                     let id = self.c.prelude_type(if i < 2 { "Option" } else { "Result" });
+                    self.c.note(callee.span, Meaning::Variant(id, i % 2));
                     return self.variant(id, None, i % 2, Some(args), want, span);
                 }
                 if let Some(definition) = self.c.lookup(self.module, name) {
+                    self.c.note(callee.span, Meaning::of(definition));
                     return self.call_definition(definition, callee, args, want, span);
                 }
                 if !self.is_type_name(callee) {
@@ -284,10 +292,15 @@ impl FunctionChecker<'_, '_> {
     fn method_call(&mut self, of: &ast::Expr, name: &ast::Name, args: &[ast::Arg], want: Option<&Ty>, span: Span) -> Value {
         let hint = want.filter(|ty| self.keeps_type(ty, &name.text));
         let receiver = self.value(of, hint);
+        if self.c.at_cursor(&name.text) {
+            self.fit_members(&receiver.ty);
+            return self.skip_arguments(args, span);
+        }
         if receiver.ty.has_error() {
             return self.skip_arguments(args, span);
         }
         if name.text == "clone" {
+            self.c.note(name.span, Meaning::Clone);
             if !args.is_empty() {
                 self.error(Diagnostic::new("arguments", span, "`clone` takes no arguments", "write `.clone()`"));
             }
@@ -307,6 +320,7 @@ impl FunctionChecker<'_, '_> {
             self.no_method(&receiver, name, &methods, span);
             return self.skip_arguments(args, span);
         };
+        self.c.note(name.span, Meaning::Function(id));
         let f = self.c.program.function(id);
         let (mode, module, public, generics) = (f.params.first().map_or(Mode::Read, |p| p.mode), f.module, f.public, f.generics.len());
         if !public && !self.same_module(module) {
@@ -558,6 +572,12 @@ impl FunctionChecker<'_, '_> {
         }
         let mut values: Vec<(usize, Value)> = Vec::new();
         for (i, arg) in args.iter().enumerate() {
+            let word = arg.name.as_ref().map(|n| &n.text).or(if let ExprKind::Name(n) = &arg.value.kind { Some(n) } else { None });
+            if word.is_some_and(|w| self.c.at_cursor(w)) && arg.name.is_none() {
+                let given: Vec<&str> = args.iter().filter_map(|a| a.name.as_ref()).map(|n| n.text.as_str()).collect();
+                self.c.fit_fields(id, &given);
+                continue;
+            }
             let Some(field_name) = &arg.name else {
                 let guess = match &arg.value.kind {
                     ExprKind::Name(n) if fields.iter().any(|f| f.0 == *n) => Some(n.clone()),
@@ -582,6 +602,7 @@ impl FunctionChecker<'_, '_> {
                 self.value(&arg.value, None);
                 continue;
             };
+            self.c.note(field_name.span, Meaning::Field(id, at));
             if values.iter().any(|(other, _)| *other == at) {
                 let wrong = format!("the field `{}` is given twice", field_name.text);
                 self.error(Diagnostic::new("duplicate-name", field_name.span, wrong, "delete one of the two"));

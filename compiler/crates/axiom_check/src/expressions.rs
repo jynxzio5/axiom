@@ -2,6 +2,7 @@
 
 use crate::checker::{Checker, Constant, Definition};
 use crate::declarations::{BUILTIN_TYPES, builtin_type};
+use crate::names::Meaning;
 use crate::program::*;
 use crate::statements::FunctionChecker;
 use crate::suggestions;
@@ -311,12 +312,20 @@ impl FunctionChecker<'_, '_> {
         if let Some(id) = self.find(name) {
             return self.local(id, span);
         }
+        if self.c.at_cursor(name) {
+            self.fit_scope(want);
+            return self.failed(span);
+        }
         match self.c.lookup(self.module, name) {
-            Some(definition) => self.definition(definition, name, want, span),
+            Some(definition) => {
+                self.c.note(span, Meaning::of(definition));
+                self.definition(definition, name, want, span)
+            }
             None => {
                 let prelude = ["some", "none", "ok", "err"].iter().position(|n| *n == name);
                 if let Some(i) = prelude {
                     let id = self.c.prelude_type(if i < 2 { "Option" } else { "Result" });
+                    self.c.note(span, Meaning::Variant(id, i % 2));
                     return self.variant(id, None, i % 2, None, want, span);
                 }
                 if !self.reports_short_variant(name, want, span) {
@@ -522,10 +531,11 @@ impl FunctionChecker<'_, '_> {
             };
         }
         let definition = match &tree.kind {
-            ExprKind::Name(name) => self.c.lookup(self.module, name),
+            ExprKind::Name(name) => self.c.lookup(self.module, name).inspect(|found| self.c.note(tree.span, Meaning::of(*found))),
             ExprKind::Member(of, name) => match &of.kind {
                 ExprKind::Name(module) => {
                     let target = self.c.modules[self.module].uses.get(module)?.0;
+                    self.c.note(of.span, Meaning::Module(target));
                     self.c.lookup_in(self.module, target, name)
                 }
                 _ => None,
@@ -543,6 +553,7 @@ impl FunctionChecker<'_, '_> {
             && self.find(module).is_none()
             && let Some((target, _)) = self.c.modules[self.module].uses.get(module).copied()
         {
+            self.c.note(of.span, Meaning::Module(target));
             return match self.c.lookup_in(self.module, target, name) {
                 Some(definition) => self.definition(definition, &name.text, want, span),
                 None => self.failed(span),
@@ -584,11 +595,18 @@ impl FunctionChecker<'_, '_> {
             self.error(Diagnostic::new("unknown-name", name.span, wrong, "call methods on a value of the type, not on the type itself"));
             return self.failed(span);
         };
+        if self.c.at_cursor(&name.text) {
+            self.c.fit_variants(id, "");
+            return self.failed(span);
+        }
         let def = self.c.program.type_def(id);
         let type_name = def.name.clone();
         match &def.shape {
             Shape::Enum(variants) => match variants.iter().position(|v| v.name == name.text) {
-                Some(i) => self.variant(id, type_args, i, args, want, span),
+                Some(i) => {
+                    self.c.note(name.span, Meaning::Variant(id, i));
+                    self.variant(id, type_args, i, args, want, span)
+                }
                 None => {
                     let names: Vec<&str> = variants.iter().map(|v| v.name.as_str()).collect();
                     let wrong = format!("the enum `{type_name}` has no variant `{}`", name.text);
@@ -662,6 +680,10 @@ impl FunctionChecker<'_, '_> {
     }
 
     pub fn field(&mut self, value: Value, name: &ast::Name, span: Span) -> Value {
+        if self.c.at_cursor(&name.text) {
+            self.fit_members(&value.ty);
+            return self.failed(span);
+        }
         if value.ty.has_error() {
             return self.failed(span);
         }
@@ -671,6 +693,9 @@ impl FunctionChecker<'_, '_> {
             if let Shape::Struct(fields) = &def.shape {
                 if let Some(i) = fields.iter().position(|f| f.name == name.text) {
                     let ty = fields[i].ty.substitute(args);
+                    if let Some(names) = &mut self.c.names {
+                        names.uses.push((name.span, Meaning::Field(*id, i)));
+                    }
                     if !fields[i].public && !self.same_module(def.module) {
                         let wrong = format!("the field `{}` of `{}` is private to its module", name.text, def.name);
                         if self.c.modules[def.module].library {

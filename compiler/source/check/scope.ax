@@ -1,0 +1,144 @@
+// What the checker knows about the function or closure it is in.
+
+use check.checker
+use check.declarations
+use check.names
+use check.program
+use check.types
+use diagnostics.source
+use syntax.ast
+
+// A name and the number of its variable.
+pub struct Visible {
+    pub name: str
+    pub id: int
+}
+
+pub struct Scope {
+    pub module: int
+    pub generics: List[types.Generic]
+    pub result: int
+    pub result_span: source.Span
+    // The parameter that the result borrows from, or -1.
+    pub source: int
+    pub parameters: int
+    pub locals: List[program.Local]
+    // The names of each open block.
+    pub scopes: List[List[Visible]]
+    pub loops: int
+    // The calls that the `unsafe` around them covers, and whether one of them needs it.
+    pub marked: List[source.Span]
+    pub mark_used: bool
+    // The variable that is being declared, for a closure that wants to call itself. Empty when there is none.
+    pub declaring: str
+    // The signature, when this is a closure.
+    pub closure: Option[source.Span]
+    // The locals that stand for the variables around a closure: from the first one to before the last one.
+    pub outside: int
+    pub outside_end: int
+    // Those that are used, and where first.
+    pub used: Map[int, source.Span]
+    // The arguments that are being checked go to a function that starts threads.
+    pub to_threads: bool
+    // The body belongs to a closure that runs on another thread.
+    pub on_thread: bool
+
+    // The variable with this name, or -1.
+    pub fn find(self, name: str) -> int {
+        var i = self.scopes.len() - 1
+        while i >= 0 {
+            var j = self.scopes[i].len() - 1
+            while j >= 0 {
+                if self.scopes[i][j].name == name {
+                    return self.scopes[i][j].id
+                }
+                j -= 1
+            }
+            i -= 1
+        }
+        return -1
+    }
+
+    pub fn open(mut self) {
+        self.scopes.push(List[Visible]())
+    }
+
+    pub fn close(mut self) {
+        self.scopes.pop()
+    }
+
+    pub fn is_outside(self, id: int) -> bool {
+        return id >= self.outside and id < self.outside_end
+    }
+}
+
+pub fn new_scope(module: int, own generics: List[types.Generic], result: int, result_span: source.Span) -> Scope {
+    return Scope(
+        module: module,
+        generics: generics,
+        result: result,
+        result_span: result_span,
+        source: -1,
+        parameters: 0,
+        locals: List[program.Local](),
+        scopes: [List[Visible]()],
+        loops: 0,
+        marked: List[source.Span](),
+        mark_used: false,
+        declaring: "",
+        closure: none,
+        outside: 0,
+        outside_end: 0,
+        used: Map[int, source.Span](),
+        to_threads: false,
+        on_thread: false,
+    )
+}
+
+// The variable of a parameter.
+pub fn parameter(p: program.Param) -> program.Local {
+    let kind = match p.mode {
+        ast.Mode.Read => program.LocalKind.Borrowed
+        ast.Mode.Mut => program.LocalKind.Changed
+        ast.Mode.Own => program.LocalKind.Owned
+    }
+    return program.Local(name: p.name.clone(), ty: p.ty, kind: kind, mutable: false, moved: false, span: p.span, word: none)
+}
+
+// Adds a variable to the current block and returns its number.
+pub fn add_local(mut c: checker.Checker, mut f: Scope, name: str, span: source.Span, ty: int, kind: program.LocalKind) -> int {
+    return add(mut c, mut f, name, span, ty, kind, none, false)
+}
+
+// The same with `let` or `var` in front of the name.
+pub fn declare(mut c: checker.Checker, mut f: Scope, name: str, span: source.Span, ty: int, kind: program.LocalKind, word: source.Span, mutable: bool) -> int {
+    if name == "_" {
+        c.words("naming", span, "`_` can't hold a value", "give the variable a name; to leave out a case, write `_` in a `match`")
+    }
+    return add(mut c, mut f, name, span, ty, kind, some(word), mutable)
+}
+
+fn add(mut c: checker.Checker, mut f: Scope, name: str, span: source.Span, ty: int, kind: program.LocalKind, word: Option[source.Span], mutable: bool) -> int {
+    if name != "_" {
+        let other = f.find(name)
+        if other >= 0 {
+            let wrong = "`{name}` is already declared at {c.files.start_of(f.locals[other].span)}, and one name means one value"
+            c.words("duplicate-name", span, wrong, "choose another name, such as `{name}2`, here and where this value is used")
+        } else if ast.starts_large(name) {
+            c.change("naming", span, "a variable's name is written in small letters", span, declarations.snake_case(name))
+        }
+    }
+    if c.names.wanted {
+        var written = ""
+        if mutable {
+            written = "var "
+        } else if word != none {
+            written = "let "
+        }
+        names.note_variable(mut c, f.module, name, span, ty, kind, written)
+    }
+    let id = f.locals.len()
+    f.locals.push(program.Local(name: name.clone(), ty: ty, kind: kind, mutable: mutable, moved: false, span: span, word: word))
+    f.scopes[f.scopes.len() - 1].push(Visible(name: name.clone(), id: id))
+    return id
+}

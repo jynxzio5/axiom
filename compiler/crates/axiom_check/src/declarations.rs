@@ -1,6 +1,7 @@
 //! Collects everything that stands outside functions and resolves its types.
 
 use crate::checker::{BuiltinType, Checker, Constant, Definition, MAIN, PRELUDE};
+use crate::names::Meaning;
 use crate::program::*;
 use crate::suggestions;
 use crate::types::{FunctionId, FunctionType, IntType, InterfaceId, Ty, TypeId};
@@ -166,7 +167,9 @@ impl Checker<'_> {
 
     fn generics(&mut self, module: usize, generics: &[ast::Generic]) -> Vec<GenericDef> {
         let bounds = |checker: &mut Self, g: &ast::Generic| g.bounds.iter().filter_map(|b| checker.interface(module, b)).collect();
-        generics.iter().map(|g| GenericDef { name: g.name.text.clone(), bounds: bounds(self, g) }).collect()
+        let found: Vec<GenericDef> = generics.iter().map(|g| GenericDef { name: g.name.text.clone(), span: g.name.span, bounds: bounds(self, g) }).collect();
+        found.iter().for_each(|g| self.note_generic(g));
+        found
     }
 
     fn interface(&mut self, module: usize, ty: &ast::Type) -> Option<InterfaceId> {
@@ -174,10 +177,18 @@ impl Checker<'_> {
             self.error(Diagnostic::new("unknown-name", ty.span, "this is not an interface", "write the name of an interface, such as `Show`"));
             return None;
         };
+        if let [name] = &path[..]
+            && self.at_cursor(&name.text)
+        {
+            self.fit_interfaces(module);
+        }
         let definition = match &path[..] {
-            [name] => self.lookup(module, &name.text),
+            [name] => self.lookup(module, &name.text).inspect(|found| self.note(name.span, Meaning::of(*found))),
             [of, name] => match self.modules[module].uses.get(&of.text).copied() {
-                Some((target, _)) => Some(self.lookup_in(module, target, name)?),
+                Some((target, _)) => {
+                    self.note(of.span, Meaning::Module(target));
+                    Some(self.lookup_in(module, target, name)?)
+                }
                 None => None,
             },
             _ => None,
@@ -241,7 +252,7 @@ impl Checker<'_> {
                 if span != i.name.span {
                     return;
                 }
-                let owner = Owner { name: i.name.text.clone(), generics: vec![GenericDef { name: i.name.text.clone(), bounds: vec![id] }], self_type: Ty::Param(0, i.name.text.as_str().into()) };
+                let owner = Owner { name: i.name.text.clone(), generics: vec![GenericDef { name: i.name.text.clone(), span: i.name.span, bounds: vec![id] }], self_type: Ty::Param(0, i.name.text.as_str().into()) };
                 for f in &i.methods {
                     let function = self.add_function(module, true, &format!("{}.{}", i.name.text, f.name.text), f.name.span);
                     self.signature(module, function, f, Some(&owner), FunctionKind::Interface(id));
@@ -347,6 +358,7 @@ impl Checker<'_> {
                     Ty::Error
                 }
             };
+            self.note_parameter(module, &p.name, p.mode, &ty);
             params.push(ParamDef { name: p.name.text.clone(), mode: p.mode, ty, span: p.name.span });
         }
         let result = match &f.result {
@@ -367,7 +379,10 @@ impl Checker<'_> {
                     let fix = format!("remove `own` from the parameter `{}`, or remove `from {}` and return the value itself", name.text, name.text);
                     self.error(Diagnostic::new("borrow", name.span, wrong, fix));
                 }
-                Some(i) => from = Some(i),
+                Some(i) => {
+                    from = Some(i);
+                    self.note(name.span, Meaning::Local(params[i].span));
+                }
                 None => {
                     let wrong = format!("there is no parameter `{}`", name.text);
                     let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
@@ -431,9 +446,16 @@ impl Checker<'_> {
         let name = path.last().expect("a path has a name");
         let definition = match &path[..] {
             [_] => {
+                if self.at_cursor(&name.text) {
+                    self.fit_types(module, generics);
+                }
                 if let Some(i) = generics.iter().position(|g| g.name == name.text) {
+                    self.note(name.span, self.meaning_of_generic(&generics[i]));
                     self.count_arguments(ty, &name.text, 0, &resolved);
                     return Ty::Param(i as u32, name.text.as_str().into());
+                }
+                if BUILTIN_TYPES.contains(&name.text.as_str()) || matches!(name.text.as_str(), "Unit" | "Never" | "Cell") {
+                    self.note(name.span, Meaning::Builtin(name.text.clone()));
                 }
                 if let Some(ty_found) = builtin_type(&name.text) {
                     self.count_arguments(ty, &name.text, 0, &resolved);
@@ -452,13 +474,16 @@ impl Checker<'_> {
                         _ => Ty::Ptr(of),
                     };
                 }
-                self.lookup(module, &name.text)
+                self.lookup(module, &name.text).inspect(|found| self.note(name.span, Meaning::of(*found)))
             }
             [of, name] => match self.modules[module].uses.get(&of.text).copied() {
-                Some((target, _)) => match self.lookup_in(module, target, name) {
-                    Some(found) => Some(found),
-                    None => return Ty::Error,
-                },
+                Some((target, _)) => {
+                    self.note(of.span, Meaning::Module(target));
+                    match self.lookup_in(module, target, name) {
+                        Some(found) => Some(found),
+                        None => return Ty::Error,
+                    }
+                }
                 None => {
                     self.unknown_module(module, of);
                     return Ty::Error;

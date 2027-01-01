@@ -1,0 +1,133 @@
+// Whole numbers as they are written in a program: from the lowest `int` to the highest `u64`.
+
+use check.types
+use syntax.ast
+
+pub struct Whole: Show {
+    // Never for 0.
+    pub negative: bool
+    pub size: u64
+
+    pub fn show(self) -> str {
+        if self.negative {
+            return "-{self.size}"
+        }
+        return "{self.size}"
+    }
+
+    pub fn negated(self) -> Whole {
+        return Whole(negative: not self.negative and self.size != 0, size: self.size)
+    }
+
+    // The same number as an `int`. It has to fit.
+    pub fn to_int(self) -> int {
+        if self.negative {
+            return -1 - int(self.size - 1)
+        }
+        return int(self.size)
+    }
+
+    // Whether a type of whole numbers has this number.
+    pub fn fits(self, ty: int) -> bool {
+        if self.negative {
+            return self.size <= lowest(ty).size
+        }
+        return self.size <= highest(ty).size
+    }
+}
+
+pub fn of(size: u64) -> Whole {
+    return Whole(negative: false, size: size)
+}
+
+pub fn of_int(number: int) -> Whole {
+    if number < 0 {
+        return Whole(negative: true, size: u64(-1 - number) + 1)
+    }
+    return of(u64(number))
+}
+
+pub fn lowest(ty: int) -> Whole {
+    if types.is_signed(ty) {
+        return Whole(negative: true, size: u64(1) << u64(types.bits(ty) - 1))
+    }
+    return of(0)
+}
+
+pub fn highest(ty: int) -> Whole {
+    let half = u64(1) << u64(types.bits(ty) - 1)
+    if types.is_signed(ty) {
+        return of(half - 1)
+    }
+    return of(half - 1 + half)
+}
+
+// The result of a calculation with two numbers of the same type, or `none` when there is none.
+pub fn calculate(op: ast.BinaryOp, a: Whole, b: Whole, ty: int) -> Option[Whole] {
+    let result = match op {
+        ast.BinaryOp.Add => add(a, b)?
+        ast.BinaryOp.Subtract => add(a, b.negated())?
+        ast.BinaryOp.Multiply => multiply(a, b)?
+        ast.BinaryOp.Divide => {
+            if b.size == 0 {
+                return none
+            }
+            return sized(a.negative != b.negative, a.size / b.size, ty)
+        }
+        ast.BinaryOp.Remainder => {
+            if b.size == 0 {
+                return none
+            }
+            return sized(a.negative, a.size % b.size, ty)
+        }
+        ast.BinaryOp.BitAnd => bitwise(op, a, b, ty)
+        ast.BinaryOp.BitOr => bitwise(op, a, b, ty)
+        ast.BinaryOp.BitXor => bitwise(op, a, b, ty)
+        _ => return none
+    }
+    return sized(result.negative, result.size, ty)
+}
+
+fn sized(negative: bool, size: u64, ty: int) -> Option[Whole] {
+    let result = Whole(negative: negative and size != 0, size: size)
+    if not result.fits(ty) {
+        return none
+    }
+    return some(result)
+}
+
+fn add(a: Whole, b: Whole) -> Option[Whole] {
+    if a.negative == b.negative {
+        if a.size > 18446744073709551615 - b.size {
+            return none
+        }
+        return some(Whole(negative: a.negative, size: a.size + b.size))
+    }
+    if a.size >= b.size {
+        return some(Whole(negative: a.negative and a.size != b.size, size: a.size - b.size))
+    }
+    return some(Whole(negative: b.negative, size: b.size - a.size))
+}
+
+fn multiply(a: Whole, b: Whole) -> Option[Whole] {
+    if a.size != 0 and b.size > 18446744073709551615 / a.size {
+        return none
+    }
+    let size = a.size * b.size
+    return some(Whole(negative: a.negative != b.negative and size != 0, size: size))
+}
+
+fn bitwise(op: ast.BinaryOp, a: Whole, b: Whole, ty: int) -> Whole {
+    if not types.is_signed(ty) {
+        return match op {
+            ast.BinaryOp.BitAnd => of(a.size & b.size)
+            ast.BinaryOp.BitOr => of(a.size | b.size)
+            _ => of(a.size ^ b.size)
+        }
+    }
+    return match op {
+        ast.BinaryOp.BitAnd => of_int(a.to_int() & b.to_int())
+        ast.BinaryOp.BitOr => of_int(a.to_int() | b.to_int())
+        _ => of_int(a.to_int() ^ b.to_int())
+    }
+}

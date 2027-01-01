@@ -72,20 +72,26 @@ fn main() {
             print("{numbers}")
         }
         "9" => {
-            // Two values, locked in the opposite order.
+            // Two values, locked in the opposite order. Each thread goes on once the other one has its first value.
             let a = thread.Shared(1)
             let b = thread.Shared(2)
             let a2 = a.clone()
             let b2 = b.clone()
+            let has_a = thread.Channel[bool]()
+            let has_b = thread.Channel[bool]()
+            let has_a2 = has_a.clone()
+            let has_b2 = has_b.clone()
             let worker = thread.start(own fn() {
                 a2.change(fn(mut x: int) {
-                    thread.sleep(50)
+                    has_a2.send(true)
+                    has_b2.receive()
                     b2.change(fn(mut y: int) { y += 1 })
                     x += 1
                 })
             })
             b.change(fn(mut y: int) {
-                thread.sleep(50)
+                has_b.send(true)
+                has_a.receive()
                 a.change(fn(mut x: int) { x += 1 })
                 y += 1
             })

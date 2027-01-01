@@ -1,0 +1,14 @@
+a letter: true, number: false
+Z letter: true, number: false
+_ letter: false, number: false
+9 letter: false, number: true
+- letter: false, number: false
+ß letter: true, number: false
+Ж letter: true, number: false
+中 letter: true, number: false
+あ letter: true, number: false
+½ letter: false, number: true
+٣ letter: false, number: true
+€ letter: false, number: false
+😀 letter: false, number: false
+false false false

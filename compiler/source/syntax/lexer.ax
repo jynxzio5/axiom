@@ -1,0 +1,658 @@
+// Turns source text into tokens.
+
+use diagnostics.report
+use diagnostics.source
+use std.unicode
+use syntax.token
+
+const TAB = 9
+const LINE_BREAK = 10
+const RETURN = 13
+const SPACE = 32
+const QUOTE = 34
+const BACKSLASH = 92
+const OPEN_BRACE = 123
+const CLOSE_BRACE = 125
+// What `code_at` returns behind the last character.
+const NO_CODE = -1
+
+pub struct Lexer {
+    pub text: str
+    bytes: List[u8]
+    pub file: int
+    at: int
+    // Where reading stops. When the rest of a file can't be read in a sensible way, that is before its end.
+    end: int
+    // The tokens of the file, and after them those of every `{value}` in a text. Each one ends with `End`.
+    pub streams: List[List[token.Token]]
+    pub errors: List[report.Message]
+
+    // Whether the whole file was read.
+    pub fn is_complete(self) -> bool {
+        return self.end == self.bytes.len()
+    }
+
+    // The number of the character at a place.
+    fn code_at(self, at: int) -> int {
+        if at >= self.end {
+            return NO_CODE
+        }
+        let first = int(self.bytes[at])
+        if first < 0x80 {
+            return first
+        }
+        let codes = unicode.codes(self.text[at..at + self.length_at(at)])
+        return int(codes[0])
+    }
+
+    // The number of bytes of the character at a place.
+    fn length_at(self, at: int) -> int {
+        var length = 1
+        while at + length < self.end and not source.starts_character(self.bytes[at + length]) {
+            length += 1
+        }
+        return length
+    }
+
+    fn peek(self) -> int {
+        return self.code_at(self.at)
+    }
+
+    fn starts_with(self, word: str) -> bool {
+        return self.at + word.len() <= self.end and self.has_end(self.at + word.len()) and self.text[self.at..self.at + word.len()] == word
+    }
+
+    // Whether a character ends at this place, so that the text can be cut there.
+    fn has_end(self, at: int) -> bool {
+        return at >= self.end or source.starts_character(self.bytes[at])
+    }
+
+    fn span(self, start: int) -> source.Span {
+        return source.Span(file: self.file, start: start, end: self.at)
+    }
+
+    fn error(mut self, own message: report.Message) {
+        self.errors.push(message)
+    }
+
+    fn skip_while(mut self, keep: fn(int) -> bool) {
+        while self.at < self.end and keep(self.peek()) {
+            self.at += self.length_at(self.at)
+        }
+    }
+
+    fn skip_line(mut self) {
+        while self.at < self.end and int(self.bytes[self.at]) != LINE_BREAK {
+            self.at += 1
+        }
+    }
+
+    // Where the line at a place ends.
+    fn line_end(self, start: int) -> int {
+        var at = start
+        while at < self.end and int(self.bytes[at]) != LINE_BREAK {
+            at += 1
+        }
+        return at
+    }
+
+    // Reads tokens to the end of the file, or with `inside_text` to the `}` that closes a `{value}`.
+    fn tokens(mut self, inside_text: bool) -> List[token.Token] {
+        var tokens = List[token.Token]()
+        // The brackets that are open here.
+        var open = List[token.Kind]()
+        while self.at < self.end {
+            let start = self.at
+            let code = self.peek()
+            if code == SPACE or code == TAB or code == RETURN {
+                self.at += 1
+                continue
+            }
+            if code == LINE_BREAK {
+                if inside_text {
+                    break
+                }
+                self.at += 1
+                let ignored = open.len() > 0 and open[open.len() - 1] != token.Kind.OpenBrace
+                if ignored or tokens.len() == 0 or tokens[tokens.len() - 1].kind == token.Kind.Newline {
+                    continue
+                }
+                tokens.push(token.Token(kind: token.Kind.Newline, span: self.span(start), content: token.Content.Nothing))
+                continue
+            }
+            if self.starts_with("//") {
+                self.skip_line()
+                continue
+            }
+            if self.starts_with("/*") {
+                while self.at < self.end and not self.starts_with("*/") {
+                    self.at += 1
+                }
+                self.at = (self.at + 2).min(self.end)
+                self.error(report.words("comment", self.span(start), "Axiom has no `/* */` comments", "start every comment line with `//`"))
+                continue
+            }
+            if code == CLOSE_BRACE and inside_text and open.len() == 0 {
+                break
+            }
+            var content = token.Content.Nothing
+            var kind = token.Kind.Name
+            if code == QUOTE {
+                kind = token.Kind.Text
+                content = token.Content.Text(self.text_literal())
+            } else if code >= 48 and code <= 57 {
+                content = self.number()
+                kind = match content {
+                    token.Content.Float(_) => token.Kind.Float
+                    _ => token.Kind.Int
+                }
+            } else if starts_name(code) {
+                self.skip_while(continues_name)
+                match token.keyword(self.text[start..self.at]) {
+                    some(word) => kind = word
+                    none => {}
+                }
+            } else {
+                match self.sign(mut content) {
+                    some(found) => kind = found
+                    none => continue
+                }
+            }
+            match kind {
+                token.Kind.OpenParen => open.push(kind)
+                token.Kind.OpenBracket => open.push(kind)
+                token.Kind.OpenBrace => open.push(kind)
+                token.Kind.CloseParen => open.pop()
+                token.Kind.CloseBracket => open.pop()
+                token.Kind.CloseBrace => open.pop()
+                _ => {}
+            }
+            tokens.push(token.Token(kind: kind, span: self.span(start), content: content))
+        }
+        return tokens
+    }
+
+    fn sign(mut self, mut content: token.Content) -> Option[token.Kind] {
+        let start = self.at
+        if self.at + 2 <= self.end and self.has_end(self.at + 1) and self.has_end(self.at + 2) {
+            let two = self.text[self.at..self.at + 2].clone()
+            match sign_of_two(two) {
+                some(kind) => {
+                    self.at += 2
+                    return some(kind)
+                }
+                none => {}
+            }
+            // `--` and `++` are fine as two signs, `a - -b`; these can't mean anything else.
+            let word = match two {
+                "&&" => "and"
+                "||" => "or"
+                "::" => "."
+                _ => ""
+            }
+            if word != "" {
+                self.at += 2
+                let span = self.span(start)
+                self.error(report.change("unknown-sign", span, "Axiom has no `{two}`; it is written `{word}`", span, word.clone()))
+                return some(match two {
+                    "&&" => token.Kind.And
+                    "||" => token.Kind.Or
+                    _ => token.Kind.Dot
+                })
+            }
+        }
+        let character = self.text[self.at..self.at + self.length_at(self.at)].clone()
+        self.at += character.len()
+        let span = self.span(start)
+        match sign_of_one(character) {
+            some(kind) => return some(kind)
+            none => {}
+        }
+        match character {
+            "!" => {
+                // `panic!(...)`
+                let next = self.peek()
+                if self.follows_word(start) and (next == 40 or next == 91) {
+                    self.error(report.change("unknown-sign", span, "Axiom has no macros, this is a plain call", span, ""))
+                    return none
+                }
+                self.error(report.change("unknown-sign", span, "Axiom has no `!`; it is written `not`", span, "not "))
+                return some(token.Kind.Not)
+            }
+            ";" => self.error(report.change("unknown-sign", span, "Axiom has no `;`; a line break ends a statement", span, ""))
+            "#" => {
+                self.error(report.change("comment", span, "a comment starts with `//`", span, "//"))
+                self.skip_line()
+            }
+            "'" => return some(self.foreign_text(start, character, mut content))
+            "`" => return some(self.foreign_text(start, character, mut content))
+            _ => self.error(report.change("unknown-sign", span, "`{character}` has no meaning in Axiom", span, ""))
+        }
+        return none
+    }
+
+    fn follows_word(self, at: int) -> bool {
+        var before = at - 1
+        while before > 0 and not source.starts_character(self.bytes[before]) {
+            before -= 1
+        }
+        return before >= 0 and is_word(self.code_at(before))
+    }
+
+    // A text in quotes that Axiom doesn't have, seen after the first one.
+    fn foreign_text(mut self, start: int, quote: str, mut content: token.Content) -> token.Kind {
+        let line = self.line_end(self.at)
+        let end = self.at + self.text[self.at..line].find(quote).unwrap_or(line - self.at)
+        let inside = self.text[self.at..end].clone()
+        self.at = (end + 1).min(self.end)
+        let span = self.span(start)
+        let changed = inside.replace("\"", "\\\"").replace("${{", "{{")
+        self.error(report.change("unknown-sign", span, "text is written with double quotes", span, "\"{changed}\""))
+        var parts = List[token.Part]()
+        if inside != "" {
+            parts.push(token.Part.Text(inside))
+        }
+        content = token.Content.Text(parts)
+        return token.Kind.Text
+    }
+
+    fn number(mut self) -> token.Content {
+        let start = self.at
+        for prefix in ["0x", "0b"] {
+            if self.starts_with(prefix) {
+                let base = match prefix {
+                    "0x" => 16
+                    _ => 2
+                }
+                self.at += 2
+                self.skip_while(is_plain_word)
+                match whole_number(self.text[start + 2..self.at].replace("_", ""), u64(base)) {
+                    some(number) => return token.Content.Int(number)
+                    none => {
+                        let wrong = "`{self.text[start..self.at]}` is not a whole number that fits into 64 bits"
+                        self.error(report.words("number", self.span(start), wrong, "write digits of base {base} only, at most 64 bits"))
+                        return token.Content.Int(0)
+                    }
+                }
+            }
+        }
+        self.skip_while(is_digit)
+        var float = false
+        if self.code_at(self.at) == 46 and is_decimal(self.code_at(self.at + 1)) {
+            float = true
+            self.at += 1
+            self.skip_while(is_digit)
+        }
+        let letter = self.code_at(self.at)
+        if letter == 101 or letter == 69 {
+            let next = self.code_at(self.at + 1)
+            if is_decimal(next) or (next == 43 or next == 45) and is_decimal(self.code_at(self.at + 2)) {
+                float = true
+                self.at += 2
+                self.skip_while(is_digit)
+            }
+        }
+        let digits = self.text[start..self.at].replace("_", "")
+        let end = self.at
+        self.skip_while(continues_name)
+        if self.at > end {
+            let wrong = "`{self.text[end..self.at]}` can't follow a number directly"
+            self.error(report.words("number", self.span(end), wrong, "delete it; to choose a number type, convert: `u8(5)`"))
+        }
+        if float {
+            return token.Content.Float(digits.parse_float().unwrap_or(0.0))
+        }
+        match whole_number(digits, 10) {
+            some(number) => return token.Content.Int(number)
+            none => {
+                let span = source.Span(file: self.file, start: start, end: end)
+                self.error(report.words("number", span, "this number does not fit into 64 bits", "use a smaller number, or a float such as `1e30`"))
+                return token.Content.Int(0)
+            }
+        }
+    }
+
+    // Whether a text without an end on this line was meant to go over several lines: the next line with a `"` has an odd
+    // number of them. Those inside of `{ }` or after a backslash don't count.
+    fn closes_later(self) -> bool {
+        var at = self.line_end(self.at) + 1
+        while at < self.end {
+            var count = 0
+            var depth = 0
+            var escaped = false
+            while at < self.end and int(self.bytes[at]) != LINE_BREAK {
+                let code = int(self.bytes[at])
+                if escaped {
+                    escaped = false
+                } else if code == BACKSLASH {
+                    escaped = true
+                } else if code == OPEN_BRACE {
+                    depth += 1
+                } else if code == CLOSE_BRACE {
+                    depth = (depth - 1).max(0)
+                } else if code == QUOTE and depth == 0 {
+                    count += 1
+                }
+                at += 1
+            }
+            if count > 0 {
+                return count % 2 == 1
+            }
+            at += 1
+        }
+        return false
+    }
+
+    // Whether the next line starts like no line of a program, so that it must belong to a text.
+    fn text_follows(self) -> bool {
+        let lines = self.text[self.at..self.end].lines()
+        for i in 1..lines.len() {
+            let line = lines[i].trim()
+            if line != "" {
+                return "<>\\#*|$%@;:,?".contains(line.chars()[0])
+            }
+        }
+        return false
+    }
+
+    fn text_literal(mut self) -> List[token.Part] {
+        let start = self.at
+        self.at += 1
+        var parts = List[token.Part]()
+        // The plain text since the last value.
+        var pieces = List[str]()
+        var several_lines = false
+        let triple = self.starts_with("\"\"")
+        while true {
+            let at = self.at
+            let code = self.peek()
+            if code == LINE_BREAK and (several_lines or self.closes_later()) {
+                several_lines = true
+                self.at += 1
+                pieces.push("\n")
+                continue
+            }
+            if code == LINE_BREAK or code == NO_CODE {
+                let span = self.span(start)
+                if triple or self.text_follows() {
+                    // Nobody can tell where it ends, so everything after it would only cause messages without sense.
+                    let fix = "put the lines into a list: `[\"first\", \"second\"].join(\"\\n\")`; a quote inside a text is written `\\\"`, and `{{` is written `{{{{`"
+                    self.error(report.words("text", span, "a text stays on one line", fix))
+                    self.end = self.at
+                    break
+                }
+                let fix = "close the text on this line (a line break inside a text is written `\\n`)"
+                self.error(report.words("text", span, "this text has no closing `\"` on its line", fix).edit(span.after(), "\""))
+                break
+            }
+            if code != QUOTE and code != BACKSLASH and code != OPEN_BRACE and code != CLOSE_BRACE {
+                // Everything up to the next sign with a meaning.
+                while self.at < self.end and is_plain(self.bytes[self.at]) {
+                    self.at += 1
+                }
+                pieces.push(self.text[at..self.at].clone())
+                continue
+            }
+            self.at += 1
+            if code == QUOTE {
+                if several_lines {
+                    let span = self.span(start)
+                    let one_line = self.text[start..self.at].replace("\n", "\\n")
+                    self.error(report.change("text", span, "a text stays on one line; a line break inside it is written `\\n`", span, one_line))
+                }
+                break
+            }
+            if code == BACKSLASH {
+                pieces.push(self.escape(at))
+            } else if code == OPEN_BRACE and self.peek() == OPEN_BRACE {
+                self.at += 1
+                pieces.push("{{")
+            } else if code == CLOSE_BRACE {
+                if self.peek() == CLOSE_BRACE {
+                    self.at += 1
+                } else {
+                    let span = self.span(at)
+                    self.error(report.change("text", span, "a plain `}}` in a text is written `}}}}`", span, "}}}}"))
+                }
+                pieces.push("}}")
+            } else {
+                let tokens = self.tokens(true)
+                let closed = self.peek() == CLOSE_BRACE
+                if closed {
+                    self.at += 1
+                }
+                let span = self.span(at)
+                if not closed {
+                    self.error(report.words("text", span, "this `{{` is never closed", "add the missing `}}` after the value; a plain `{{` is written `{{{{`"))
+                } else if tokens.len() == 0 {
+                    self.error(report.change("text", span, "there is no value between `{{` and `}}`; a plain `{{}}` is written `{{{{}}}}`", span, "{{{{}}}}"))
+                    continue
+                }
+                add_text(mut parts, mut pieces)
+                parts.push(token.Part.Value(self.add_stream(tokens)))
+            }
+        }
+        add_text(mut parts, mut pieces)
+        return parts
+    }
+
+    // Keeps the tokens of a `{value}` and returns their number.
+    fn add_stream(mut self, own tokens: List[token.Token]) -> int {
+        var stream = tokens
+        if stream.len() > 0 {
+            let last = stream[stream.len() - 1].span.after()
+            stream.push(token.Token(kind: token.Kind.End, span: last, content: token.Content.Nothing))
+        }
+        self.streams.push(stream)
+        return self.streams.len() - 1
+    }
+
+    // What stands for a backslash and the sign after it. `start` is the place of the backslash.
+    fn escape(mut self, start: int) -> str {
+        let code = self.peek()
+        if code == LINE_BREAK or code == NO_CODE {
+            return ""
+        }
+        let sign = self.text[self.at..self.at + self.length_at(self.at)].clone()
+        self.at += sign.len()
+        let simple = match sign {
+            "n" => "\n"
+            "t" => "\t"
+            "r" => "\r"
+            "0" => "\0"
+            "\"" => "\""
+            "\\" => "\\"
+            _ => ""
+        }
+        if simple != "" {
+            return simple
+        }
+        if sign == "u" and self.peek() == OPEN_BRACE {
+            self.at += 1
+            let digits = self.at
+            self.skip_while(is_hexadecimal)
+            let number = whole_number(self.text[digits..self.at], 16)
+            let closed = self.peek() == CLOSE_BRACE
+            if closed {
+                self.at += 1
+            }
+            match character(number.unwrap_or(0xD800)) {
+                some(found) => {
+                    if closed {
+                        return found
+                    }
+                }
+                none => {}
+            }
+            self.error(report.words("text", self.span(start), "this is not a character", "write the character's hexadecimal number, such as `\\u{{1F600}}`"))
+            return ""
+        }
+        let span = self.span(start)
+        let wrong = "`\\{sign}` has no meaning in a text"
+        if sign == "{{" or sign == "}}" {
+            self.error(report.change("text", span, wrong, span, "{sign}{sign}"))
+        } else if sign == "'" {
+            self.error(report.change("text", span, wrong, span, "'"))
+        } else {
+            self.error(report.words("text", span, wrong, "use one of `\\n \\t \\r \\0 \\\" \\\\ \\u{{1F600}}`; a plain backslash is written `\\\\`"))
+        }
+        return ""
+    }
+}
+
+fn add_text(mut parts: List[token.Part], mut pieces: List[str]) {
+    let text = pieces.join("")
+    if text != "" {
+        parts.push(token.Part.Text(text))
+    }
+    pieces.clear()
+}
+
+// Whether this byte of a text stands for itself.
+fn is_plain(byte: u8) -> bool {
+    let code = int(byte)
+    return code != LINE_BREAK and code != QUOTE and code != BACKSLASH and code != OPEN_BRACE and code != CLOSE_BRACE
+}
+
+fn is_decimal(code: int) -> bool {
+    return code >= 48 and code <= 57
+}
+
+fn is_digit(code: int) -> bool {
+    return is_decimal(code) or code == 95
+}
+
+fn is_hexadecimal(code: int) -> bool {
+    return is_decimal(code) or code >= 65 and code <= 70 or code >= 97 and code <= 102
+}
+
+// The letters A to Z, digits and `_`.
+fn is_plain_word(code: int) -> bool {
+    return is_digit(code) or code >= 65 and code <= 90 or code >= 97 and code <= 122
+}
+
+fn starts_name(code: int) -> bool {
+    if code < 128 {
+        return is_plain_word(code) and not is_decimal(code)
+    }
+    return unicode.is_letter(u32(code))
+}
+
+fn continues_name(code: int) -> bool {
+    return code == 95 or is_word(code)
+}
+
+fn is_word(code: int) -> bool {
+    if code < 128 {
+        return is_plain_word(code) and code != 95
+    }
+    return unicode.is_letter(u32(code)) or unicode.is_number(u32(code))
+}
+
+// The character with this number, when there is one.
+fn character(code: u64) -> Option[str] {
+    if code >= 0xD800 and code < 0xE000 or code > 0x10FFFF {
+        return none
+    }
+    let rest = u8(code & 63)
+    if code < 0x80 {
+        return unicode.decode([u8(code)])
+    }
+    if code < 0x800 {
+        return unicode.decode([u8(0xC0 + code / 64), 0x80 + rest])
+    }
+    let second = u8((code / 64) & 63)
+    if code < 0x10000 {
+        return unicode.decode([u8(0xE0 + code / 4096), 0x80 + second, 0x80 + rest])
+    }
+    return unicode.decode([u8(0xF0 + code / 262144), u8(0x80 + ((code / 4096) & 63)), 0x80 + second, 0x80 + rest])
+}
+
+// The number that these digits stand for, unless it needs more than 64 bits.
+fn whole_number(digits: str, base: u64) -> Option[u64] {
+    if digits == "" {
+        return none
+    }
+    var number = u64(0)
+    for byte in digits.bytes() {
+        var digit = u64(byte)
+        if byte >= 97 {
+            digit -= 87
+        } else if byte >= 65 {
+            digit -= 55
+        } else {
+            digit -= 48
+        }
+        if digit >= base or number > (18446744073709551615 - digit) / base {
+            return none
+        }
+        number = number * base + digit
+    }
+    return some(number)
+}
+
+fn sign_of_two(text: str) -> Option[token.Kind] {
+    return match text {
+        ".." => some(token.Kind.DotDot)
+        "->" => some(token.Kind.Arrow)
+        "=>" => some(token.Kind.FatArrow)
+        "==" => some(token.Kind.EqualEqual)
+        "!=" => some(token.Kind.NotEqual)
+        "<=" => some(token.Kind.LessEqual)
+        ">=" => some(token.Kind.GreaterEqual)
+        "+=" => some(token.Kind.PlusEqual)
+        "-=" => some(token.Kind.MinusEqual)
+        "*=" => some(token.Kind.StarEqual)
+        "/=" => some(token.Kind.SlashEqual)
+        "%=" => some(token.Kind.PercentEqual)
+        "<<" => some(token.Kind.ShiftLeft)
+        ">>" => some(token.Kind.ShiftRight)
+        _ => none
+    }
+}
+
+fn sign_of_one(text: str) -> Option[token.Kind] {
+    return match text {
+        "(" => some(token.Kind.OpenParen)
+        ")" => some(token.Kind.CloseParen)
+        "[" => some(token.Kind.OpenBracket)
+        "]" => some(token.Kind.CloseBracket)
+        "{{" => some(token.Kind.OpenBrace)
+        "}}" => some(token.Kind.CloseBrace)
+        "," => some(token.Kind.Comma)
+        ":" => some(token.Kind.Colon)
+        "." => some(token.Kind.Dot)
+        "?" => some(token.Kind.Question)
+        "=" => some(token.Kind.Equal)
+        "<" => some(token.Kind.Less)
+        ">" => some(token.Kind.Greater)
+        "+" => some(token.Kind.Plus)
+        "-" => some(token.Kind.Minus)
+        "*" => some(token.Kind.Star)
+        "/" => some(token.Kind.Slash)
+        "%" => some(token.Kind.Percent)
+        "&" => some(token.Kind.Ampersand)
+        "|" => some(token.Kind.Pipe)
+        "^" => some(token.Kind.Caret)
+        _ => none
+    }
+}
+
+// Reads a whole file. There are always tokens, ending in `End`, even when there are mistakes.
+pub fn read(files: source.Files, file: int) -> Lexer {
+    let text = files.files[file].text.clone()
+    let bytes = files.files[file].bytes.clone()
+    let size = bytes.len()
+    var lexer = Lexer(text: text, bytes: bytes, file: file, at: 0, end: size, streams: [List[token.Token]()], errors: List[report.Message]())
+    if lexer.text.starts_with("\u{FEFF}") {
+        lexer.at = 3
+    }
+    var tokens = lexer.tokens(false)
+    let end = source.Span(file: file, start: lexer.end, end: lexer.end)
+    if tokens.len() > 0 and tokens[tokens.len() - 1].kind != token.Kind.Newline {
+        tokens.push(token.Token(kind: token.Kind.Newline, span: end, content: token.Content.Nothing))
+    }
+    tokens.push(token.Token(kind: token.Kind.End, span: end, content: token.Content.Nothing))
+    lexer.streams[0] = tokens
+    return lexer
+}

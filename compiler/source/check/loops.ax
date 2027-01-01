@@ -1,0 +1,189 @@
+// Checks `for` loops.
+
+use check.checker
+use check.expressions
+use check.hints
+use check.interfaces
+use check.mismatch
+use check.operators
+use check.places
+use check.program
+use check.scope
+use check.statements
+use check.types
+use diagnostics.source
+use syntax.ast
+
+pub fn check(mut c: checker.Checker, mut f: scope.Scope, tree: ast.For, mut out: List[program.Statement]) {
+    match tree.items.kind {
+        ast.ExprKind.Range(ends) => {
+            count(mut c, mut f, tree, ends, mut out)
+            return
+        }
+        _ => {}
+    }
+    var list = expressions.check(mut c, mut f, tree.items, types.ANY)
+    if c.types.is_map(list.ty) {
+        over_map(mut c, mut f, tree, list, mut out)
+        return
+    }
+    if c.types.is_library(list.ty, "std.thread", "Channel") {
+        over_channel(mut c, mut f, tree, list, mut out)
+        return
+    }
+    var item = c.types.item(list.ty)
+    if item == types.ANY {
+        item = types.ERROR
+        if list.ty != types.ERROR {
+            let wrong = "a loop goes over a `List` or a range, not over {c.a(f.module, list.ty)}"
+            c.words("type-mismatch", list.span, wrong, what_to_go_over(c, list))
+        }
+    }
+    take_apart(mut c, mut f, mut list, tree.own_word)
+    let taken = list.owned
+    f.open()
+    let kind = match taken or c.types.is_copy(item) {
+        true => program.LocalKind.Owned
+        false => program.LocalKind.Borrowed
+    }
+    let local = scope.add_local(mut c, mut f, tree.name.text, tree.name.span, item, kind)
+    let body = loop_body(mut c, mut f, tree.body)
+    out.push(program.Statement.ForList(program.ForList(local: local, items: list, taken: taken, body: body)))
+}
+
+fn what_to_go_over(c: checker.Checker, list: program.Value) -> str {
+    let text = c.text(list.span)
+    if list.ty == types.STR {
+        return "write `{text}.chars()`, `{text}.lines()` or `{text}.split(\",\")`"
+    }
+    if types.is_int(list.ty) {
+        return "count from 0 with `0..{text}`"
+    }
+    match c.types.kinds[list.ty] {
+        types.Kind.Of(types.Holder.Pool, _) => return "go over the ids with `{text}.ids()` and use `{text}[id]`"
+        _ => {}
+    }
+    let advice = mismatch.advice(c, list.ty, "for", text)
+    if advice != "" {
+        return advice
+    }
+    return "make a list of what the loop should go over"
+}
+
+fn count(mut c: checker.Checker, mut f: scope.Scope, tree: ast.For, ends: List[ast.Expr], mut out: List[program.Statement]) {
+    let pair = operators.pair(mut c, mut f, ends[0], ends[1], types.ANY)
+    let start = pair[0]
+    let end = pair[1]
+    if not c.types.fits(start.ty, end.ty) {
+        mismatch.report_it(mut c, f, end, start.ty)
+    }
+    if not types.is_int(start.ty) and not c.types.has_error(start.ty) {
+        let wrong = "a loop counts with whole numbers, not with `{c.written(f.module, start.ty)}`"
+        c.words("type-mismatch", start.span.to(end.span), wrong, "convert both ends with `int(...)`")
+    }
+    match tree.own_word {
+        some(word) => c.change("one-form", word, "numbers are copied, `own` means nothing here", word, "")
+        none => {}
+    }
+    f.open()
+    let local = scope.add_local(mut c, mut f, tree.name.text, tree.name.span, start.ty, program.LocalKind.Owned)
+    let body = loop_body(mut c, mut f, tree.body)
+    out.push(program.Statement.ForRange(program.ForRange(local: local, start: start.clone(), end: end.clone(), body: body)))
+}
+
+// `for entry in map`: looks at each entry, in the order the keys were added.
+fn over_map(mut c: checker.Checker, mut f: scope.Scope, tree: ast.For, own map: program.Value, mut out: List[program.Statement]) {
+    match tree.own_word {
+        some(word) => c.change("one-form", word, "a map can't be taken apart", word, "")
+        none => {}
+    }
+    let args = c.types.arguments(map.ty)
+    let entry = c.types.named(c.types.entry, args)
+    f.open()
+    let kind = match c.types.is_copy(entry) {
+        true => program.LocalKind.Owned
+        false => program.LocalKind.Borrowed
+    }
+    let local = scope.add_local(mut c, mut f, tree.name.text, tree.name.span, entry, kind)
+    let body = loop_body(mut c, mut f, tree.body)
+    out.push(program.Statement.ForList(program.ForList(local: local, items: map, taken: false, body: body)))
+}
+
+// `for message in channel` is a loop that receives until there is nothing left:
+// `while true { match own channel.receive() { some(message) => ...  none => break } }`.
+fn over_channel(mut c: checker.Checker, mut f: scope.Scope, tree: ast.For, own channel: program.Value, mut out: List[program.Statement]) {
+    let span = channel.span
+    match tree.own_word {
+        some(word) => c.change("one-form", word, "every message already belongs to you", word, "")
+        none => {}
+    }
+    if channel.owned {
+        c.words("borrow", span, "this channel has no name, so nobody else can send to it", "give it a variable of its own first")
+    }
+    let message = c.types.arguments(channel.ty)[0]
+    let receive = interfaces.find_method(c, channel.ty, "receive", f.generics)
+    let option = c.types.named(c.types.option, [message])
+    let call = program.ValueKind.Call(program.Call(function: receive, types: [message], modes: [ast.Mode.Read]))
+    let subject = program.value(call, [channel], option, span)
+    f.open()
+    let local = scope.add_local(mut c, mut f, tree.name.text, tree.name.span, message, program.LocalKind.Owned)
+    let body = loop_body(mut c, mut f, tree.body)
+    let arms = [
+        program.Arm(pattern: program.Pattern.Variant(0, [program.Pattern.Bind(local)]), body: body, value: List[program.Value]()),
+        program.Arm(pattern: program.Pattern.Variant(1, List[program.Pattern]()), body: [program.Statement.Break(span)], value: List[program.Value]()),
+    ]
+    let step = program.Value(kind: program.ValueKind.Match(true), parts: [subject], arms: arms, ty: types.UNIT, span: span, owned: true)
+    let forever = program.borrowed(program.ValueKind.Bool(true), List[program.Value](), types.BOOL, span)
+    out.push(program.Statement.While(forever, [program.Statement.Value(step)]))
+}
+
+// For `match` and `for`: `own x` moves the variable, a new value is taken apart anyway.
+pub fn take_apart(mut c: checker.Checker, mut f: scope.Scope, mut value: program.Value, own_word: Option[source.Span]) {
+    match own_word {
+        some(word) => {
+            if value.owned {
+                c.change("one-form", word, "this is a new value, its parts already belong to you", word, "")
+            } else {
+                places.take(mut c, mut f, mut value)
+            }
+        }
+        none => {}
+    }
+}
+
+// Checks the body of a loop and closes the block with the loop's variable.
+fn loop_body(mut c: checker.Checker, mut f: scope.Scope, tree: ast.Block) -> List[program.Statement] {
+    var body = List[program.Statement]()
+    f.loops += 1
+    statements.block(mut c, mut f, tree, mut body)
+    f.loops -= 1
+    f.close()
+    return body
+}
+
+// Whether a `break` in here leaves the loop around it.
+pub fn has_break(body: List[program.Statement]) -> bool {
+    for statement in body {
+        let found = match statement {
+            program.Statement.Break(_) => true
+            program.Statement.If(tree) => has_break(tree.then) or has_break(tree.otherwise)
+            program.Statement.Value(value) => breaks_in(value)
+            program.Statement.Let(_, value) => breaks_in(value)
+            program.Statement.Return(some(value), _) => breaks_in(value)
+            _ => false
+        }
+        if found {
+            return true
+        }
+    }
+    return false
+}
+
+fn breaks_in(value: program.Value) -> bool {
+    for arm in value.arms {
+        if has_break(arm.body) {
+            return true
+        }
+    }
+    return false
+}

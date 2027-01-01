@@ -1,0 +1,6 @@
+// The file ends inside of a block.
+
+fn main() {
+    while true {
+        f()
+    }

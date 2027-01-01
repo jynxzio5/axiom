@@ -1,0 +1,84 @@
+// Messages as text for people and agents, and as JSON for tools.
+
+use diagnostics.report
+use diagnostics.source
+use std.unicode
+
+fn edit_text(files: source.Files, edit: report.Edit) -> str {
+    let range = files.range(edit.span)
+    if edit.span.start == edit.span.end {
+        if edit.text.ends_with("\n") {
+            return "insert the line `{edit.text[0..edit.text.len() - 1]}` at {range}"
+        }
+        return "insert `{edit.text}` at {range}"
+    }
+    if edit.text == "" {
+        return "delete {range}"
+    }
+    return "replace {range} with `{edit.text}`"
+}
+
+fn fix_text(files: source.Files, message: report.Message) -> str {
+    var edits = List[str]()
+    for edit in message.edits {
+        edits.push(edit_text(files, edit))
+    }
+    let changes = edits.join(", and ")
+    if message.fix == "" {
+        return changes
+    }
+    if edits.len() == 0 {
+        return message.fix.clone()
+    }
+    return "{message.fix}: {changes}"
+}
+
+pub fn text(files: source.Files, messages: List[report.Message]) -> str {
+    var out = List[str]()
+    for message in messages {
+        let range = files.range(message.span)
+        let file = files.files[message.span.file]
+        let line = file.line(range.first.line).replace("\t", " ")
+        var end = range.last.column
+        if range.last.line != range.first.line {
+            end = line.chars().len().max(range.first.column)
+        }
+        out.push("error[{message.code}] {file.path}:{range}\n{line}\n")
+        out.push("{" ".repeat(range.first.column - 1)}{"^".repeat(end + 1 - range.first.column)}\n")
+        out.push("wrong: {message.wrong}\nfix: {fix_text(files, message)}\n\n")
+    }
+    return out.join("")
+}
+
+// A text as JSON, with its quotes.
+pub fn quoted(content: str) -> str {
+    var changed = content.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    for code in 0..32 {
+        let sign = unicode.decode([u8(code)]).expect("these bytes are characters")
+        if changed.contains(sign) {
+            let digits = "0123456789abcdef"
+            changed = changed.replace(sign, "\\u00{digits[code / 16..code / 16 + 1]}{digits[code % 16..code % 16 + 1]}")
+        }
+    }
+    return "\"{changed}\""
+}
+
+// The place of a span as the fields of a JSON object.
+pub fn place(files: source.Files, span: source.Span) -> str {
+    let range = files.range(span)
+    return "\"line\":{range.first.line},\"column\":{range.first.column},\"end_line\":{range.last.line},\"end_column\":{range.last.column},\"empty\":{span.start == span.end}"
+}
+
+// The messages as one JSON array. `path` says how an editor calls a file.
+pub fn json(files: source.Files, messages: List[report.Message], path: fn(str) -> str) -> str {
+    var items = List[str]()
+    for message in messages {
+        var edits = List[str]()
+        for edit in message.edits {
+            edits.push("{{{place(files, edit.span)},\"text\":{quoted(edit.text)}}}")
+        }
+        let file = quoted(path(files.files[message.span.file].path))
+        items.push("{{\"code\":{quoted(message.code)},\"file\":{file},{place(files, message.span)},\"wrong\":{quoted(message.wrong)},\"fix\":{quoted(fix_text(files, message))},\"edits\":[{edits.join(",")}]}}")
+    }
+    return "[{items.join(",")}]\n"
+}

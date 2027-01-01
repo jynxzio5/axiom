@@ -14,5 +14,7 @@ workspace = true
 
 [dependencies]
 axiom_diagnostics.workspace = true
+axiom_lexer.workspace = true
+axiom_parser.workspace = true
 axiom_check.workspace = true
 axiom_codegen.workspace = true

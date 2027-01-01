@@ -1,0 +1,6 @@
+error[text] open_text.ax:4:16-4:22
+    let page = "<html>
+               ^^^^^^^
+wrong: a text stays on one line
+fix: put the lines into a list: `["first", "second"].join("\n")`; a quote inside a text is written `\"`, and `{` is written `{{`
+

@@ -41,7 +41,7 @@ pub fn render_text(sources: &SourceMap, diagnostics: &[Diagnostic]) -> String {
     out
 }
 
-fn json_string(text: &str) -> String {
+pub fn json_string(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {
@@ -57,13 +57,19 @@ fn json_string(text: &str) -> String {
     out + "\""
 }
 
-fn json_range(sources: &SourceMap, span: Span) -> String {
+/// The place of a span as the fields of a JSON object.
+pub fn json_range(sources: &SourceMap, span: Span) -> String {
     let ((l1, c1), (l2, c2)) = sources.range(span);
     format!("\"line\":{l1},\"column\":{c1},\"end_line\":{l2},\"end_column\":{c2},\"empty\":{}", span.start == span.end)
 }
 
 /// The same messages as one JSON array, for tools.
 pub fn render_json(sources: &SourceMap, diagnostics: &[Diagnostic]) -> String {
+    render_json_with(sources, diagnostics, &|path| path.to_string())
+}
+
+/// The same with other paths than the ones the files have here.
+pub fn render_json_with(sources: &SourceMap, diagnostics: &[Diagnostic], path: &dyn Fn(&str) -> String) -> String {
     let items: Vec<String> = diagnostics
         .iter()
         .map(|d| {
@@ -75,7 +81,7 @@ pub fn render_json(sources: &SourceMap, diagnostics: &[Diagnostic]) -> String {
             format!(
                 "{{\"code\":{},\"file\":{},{},\"wrong\":{},\"fix\":{},\"edits\":[{}]}}",
                 json_string(d.code),
-                json_string(&sources.get(d.span.file).path),
+                json_string(&path(&sources.get(d.span.file).path)),
                 json_range(sources, d.span),
                 json_string(&d.wrong),
                 json_string(&fix_text(sources, d)),

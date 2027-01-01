@@ -1,0 +1,18 @@
+use diagnostics.source
+use diagnostics.render
+use syntax.items
+use syntax.parser
+use syntax.lexer
+use std.env
+use std.fs
+
+fn main() {
+    var files = source.no_files()
+    for path in env.args() {
+        let file = files.add(path, fs.read_text(path).expect("a file").replace("\r\n", "\n"))
+        var p = parser.start(lexer.read(files, file), path.contains("std/") or path.contains("packages/") or path.contains("std_"))
+        let tree = items.read(mut p)
+        print("{path} {tree.len()}")
+        print(render.text(files, parser.messages(p)))
+    }
+}

@@ -1,0 +1,299 @@
+// Turns types as they are written into real ones.
+
+use check.checker
+use check.interfaces
+use check.library
+use check.names
+use check.suggestions
+use check.types
+use diagnostics.source
+use syntax.ast
+
+// The interface behind a name, or -1.
+pub fn interface(mut c: checker.Checker, module: int, tree: ast.Type) -> int {
+    match tree.kind {
+        ast.TypeKind.Named(path, args) => {
+            var definition = Option[checker.Definition].none
+            if path.len() == 1 {
+                if c.at_cursor(path[0].text) {
+                    names.fit_interfaces(mut c, module)
+                }
+                definition = c.lookup(module, path[0].text)
+                note_definition(mut c, path[0].span, definition)
+            } else if path.len() == 2 {
+                let target = c.module_used(module, path[0].text)
+                if target >= 0 {
+                    c.note(path[0].span, names.Meaning.Module(target))
+                    definition = c.lookup_in(module, target, path[1])
+                    if definition == none {
+                        return -1
+                    }
+                }
+            }
+            match definition {
+                some(checker.Definition.Interface(id)) => {
+                    if args.len() == 0 {
+                        return id
+                    }
+                }
+                _ => {}
+            }
+        }
+        ast.TypeKind.Function(_) => {
+            c.words("unknown-name", tree.span, "this is not an interface", "write the name of an interface, such as `Show`")
+            return -1
+        }
+    }
+    let text = c.text(tree.span).clone()
+    var known = List[str]()
+    for def in c.program.interfaces {
+        known.push(def.name.clone())
+    }
+    let fix = "declare it with `interface {text} {{ ... }}`, or use one of these: {known.join(", ")}"
+    c.unknown(tree.span, "there is no interface `{text}`", suggestions.closest(text, known), fix)
+    return -1
+}
+
+fn note_definition(mut c: checker.Checker, span: source.Span, definition: Option[checker.Definition]) {
+    match definition {
+        some(found) => c.note(span, names.of(found))
+        none => {}
+    }
+}
+
+// Reports types that C doesn't know.
+pub fn check_c_type(mut c: checker.Checker, ty: int, span: source.Span, field: bool) {
+    if is_c_type(c, ty, field) {
+        return
+    }
+    let shown = c.types.show(ty)
+    let fix = match c.types.kinds[ty] {
+        types.Kind.Basic("str") => "use `Ptr[u8]` and pass `text.to_c()`, or `Ptr[u16]` and `text.to_c16()` for Windows functions that end in W"
+        types.Kind.Of(types.Holder.List, item) => "use `Ptr[{c.types.show(item)}]` and pass the list's `.ptr()`"
+        types.Kind.Function(_) => "write `extern` before `fn` in this type"
+        types.Kind.Named(id, _) => named_c_fix(c, id, shown)
+        _ => "use a number, `bool`, `Ptr[T]`, `Option[Ptr[T]]`, an `extern struct` or an `extern fn` type"
+    }
+    c.words("c-type", span, "C has no type like `{shown}`", fix)
+}
+
+fn named_c_fix(c: checker.Checker, id: int, shown: str) -> str {
+    if c.types.defs[id].external {
+        return "use a number, `bool`, `Ptr[T]`, `Option[Ptr[T]]`, an `extern struct` or an `extern fn` type"
+    }
+    return "declare `{shown}` as `extern struct`"
+}
+
+fn is_c_type(c: checker.Checker, ty: int, field: bool) -> bool {
+    let inner = c.types.inside_option(ty)
+    var checked = ty
+    if inner != types.ANY {
+        checked = inner
+    }
+    match c.types.kinds[checked] {
+        types.Kind.Of(types.Holder.Ptr, _) => return true
+        types.Kind.Function(f) => return f.external
+        types.Kind.Basic(_) => {
+            if inner != types.ANY {
+                return false
+            }
+            if ty == types.UNIT or ty == types.NEVER {
+                return not field
+            }
+            return ty != types.STR
+        }
+        types.Kind.Named(id, _) => return inner == types.ANY and c.types.defs[id].external
+        _ => return false
+    }
+}
+
+// The real type behind a written one. `generics` are the type parameters in scope.
+pub fn resolve(mut c: checker.Checker, module: int, generics: List[types.Generic], tree: ast.Type) -> int {
+    match tree.kind {
+        ast.TypeKind.Function(f) => {
+            let params = resolve_all(mut c, module, generics, f.params)
+            var result = types.UNIT
+            for ty in f.result {
+                result = resolve(mut c, module, generics, ty)
+            }
+            return c.types.add(types.Kind.Function(types.Function(external: f.external, modes: f.modes.clone(), params: params, result: result)))
+        }
+        ast.TypeKind.Named(path, args) => {
+            let arguments = resolve_all(mut c, module, generics, args)
+            if path.len() == 1 {
+                let ty = resolve_builtin(mut c, module, generics, tree, path[0], arguments)
+                if ty != types.ANY {
+                    return ty
+                }
+                let definition = c.lookup(module, path[0].text)
+                note_definition(mut c, path[0].span, definition)
+                return resolve_definition(mut c, module, generics, tree, definition, path[0], args, arguments)
+            }
+            let name = path[path.len() - 1]
+            if path.len() > 2 {
+                return resolve_definition(mut c, module, generics, tree, none, name, args, arguments)
+            }
+            let target = c.module_used(module, path[0].text)
+            if target < 0 {
+                unknown_module(mut c, module, path[0])
+                return types.ERROR
+            }
+            c.note(path[0].span, names.Meaning.Module(target))
+            let definition = c.lookup_in(module, target, name)
+            if definition == none {
+                return types.ERROR
+            }
+            return resolve_definition(mut c, module, generics, tree, definition, name, args, arguments)
+        }
+    }
+}
+
+fn resolve_all(mut c: checker.Checker, module: int, generics: List[types.Generic], trees: List[ast.Type]) -> List[int] {
+    var found = List[int]()
+    for tree in trees {
+        found.push(resolve(mut c, module, generics, tree))
+    }
+    return found
+}
+
+// Type parameters and the types the compiler knows. Returns `ANY` for all others.
+fn resolve_builtin(mut c: checker.Checker, module: int, generics: List[types.Generic], tree: ast.Type, name: ast.Name, arguments: List[int]) -> int {
+    let word = name.text
+    if c.at_cursor(word) {
+        names.fit_types(mut c, module, generics)
+    }
+    for i in 0..generics.len() {
+        if generics[i].name == word {
+            c.note(name.span, names.meaning_of_generic(c, generics[i]))
+            count_arguments(mut c, tree, word, 0, arguments)
+            return c.types.add(types.Kind.Param(i, word.clone()))
+        }
+    }
+    if types.is_builtin(word) or ["Unit", "Never", "Cell"].contains(word) {
+        c.note(name.span, names.Meaning.Builtin(word.clone()))
+    }
+    let basic = types.basic(word)
+    if basic != types.ANY {
+        count_arguments(mut c, tree, word, 0, arguments)
+        return basic
+    }
+    match types.holder(word) {
+        some(holder) => {
+            if holder != types.Holder.Cell or c.modules[module].library {
+                if not count_arguments(mut c, tree, word, 1, arguments) {
+                    return types.ERROR
+                }
+                return c.types.of(holder, arguments[0])
+            }
+        }
+        none => {}
+    }
+    return types.ANY
+}
+
+fn resolve_definition(mut c: checker.Checker, module: int, generics: List[types.Generic], tree: ast.Type, definition: Option[checker.Definition], name: ast.Name, args: List[ast.Type], arguments: List[int]) -> int {
+    match definition {
+        some(checker.Definition.Type(id)) => {
+            let bounds = c.types.defs[id].generics.clone()
+            if not count_arguments(mut c, tree, name.text, bounds.len(), arguments) {
+                return types.ERROR
+            }
+            for i in 0..bounds.len() {
+                check_bounds(mut c, arguments[i], bounds[i], generics, args[i].span)
+            }
+            return c.types.named(id, arguments.clone())
+        }
+        some(checker.Definition.Interface(_)) => {
+            let fix = "make the function generic: write `[T: {name.text}]` after its name and use `T` here"
+            c.words("type-mismatch", tree.span, "`{name.text}` is an interface, not a type", fix)
+            return types.ERROR
+        }
+        _ => {}
+    }
+    var known = List[str]()
+    for generic in generics {
+        known.push(generic.name.clone())
+    }
+    for word in types.BUILTIN.split(" ") {
+        known.push(word.clone())
+    }
+    known.push("Unit")
+    add_types(c, module, mut known)
+    add_types(c, checker.PRELUDE, mut known)
+    let fix = "declare it with `struct {name.text} {{ ... }}` or `enum {name.text} {{ ... }}`"
+    c.unknown_here(name.span, "there is no type `{name.text}`", suggestions.closest(name.text, known), fix)
+    return types.ERROR
+}
+
+fn add_types(c: checker.Checker, module: int, mut known: List[str]) {
+    for entry in c.modules[module].names {
+        match entry.value.definition {
+            checker.Definition.Type(_) => known.push(entry.key.clone())
+            _ => {}
+        }
+    }
+}
+
+pub fn unknown_module(mut c: checker.Checker, module: int, name: ast.Name) {
+    if c.syntax_errors.len() > 0 {
+        return
+    }
+    let wrong = "there is no module `{name.text}` here"
+    let found = suggestions.closest(name.text, c.modules[module].uses.keys())
+    if found == "" and library.is_public(name.text) {
+        c.change("unknown-name", name.span, wrong, top_of(name.span), "use std.{name.text}\n")
+        return
+    }
+    c.unknown(name.span, wrong, found, "add `use {name.text}` at the top of the file")
+}
+
+// The start of a file, where a line with `use` can go.
+pub fn top_of(span: source.Span) -> source.Span {
+    return source.Span(file: span.file, start: 0, end: 0)
+}
+
+fn count_arguments(mut c: checker.Checker, tree: ast.Type, name: str, wanted: int, found: List[int]) -> bool {
+    if found.len() == wanted {
+        return true
+    }
+    let fix = match wanted {
+        0 => "write `{name}` only"
+        1 => "write the type it holds, such as `{name}[int]`"
+        _ => "write all of them, such as `{name}[{repeated("int", wanted)}]`"
+    }
+    c.words("type-mismatch", tree.span, "`{name}` takes {counted(wanted, "type argument")}, found {found.len()}", fix)
+    return false
+}
+
+// `1 argument`, `2 arguments`
+pub fn counted(number: int, what: str) -> str {
+    if number == 1 {
+        return "1 {what}"
+    }
+    return "{number} {what}s"
+}
+
+// `int, int, int`
+pub fn repeated(word: str, times: int) -> str {
+    var words = List[str]()
+    for _ in 0..times {
+        words.push(word.clone())
+    }
+    return words.join(", ")
+}
+
+// Reports a type argument that lacks an interface its parameter asks for.
+pub fn check_bounds(mut c: checker.Checker, ty: int, generic: types.Generic, generics: List[types.Generic], span: source.Span) {
+    for bound in generic.bounds {
+        if not c.declared and bound == c.interface("Hash") {
+            let only = types.Generic(name: generic.name.clone(), span: generic.span, bounds: [bound])
+            c.keys.push(checker.Key(ty: ty, generic: only, generics: generics.clone(), span: span))
+            continue
+        }
+        if not interfaces.satisfies(mut c, ty, bound, generics) {
+            let interface = c.program.interfaces[bound].name.clone()
+            let fix = interfaces.how_to_support(c, ty, interface)
+            c.words("interface", span, "`{generic.name}` must support `{interface}`, but `{c.types.show(ty)}` doesn't", fix)
+        }
+    }
+}

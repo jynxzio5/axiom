@@ -1,0 +1,534 @@
+// Collects everything that stands outside functions.
+
+use check.checker
+use check.interfaces
+use check.names
+use check.program
+use check.signatures
+use check.suggestions
+use check.types
+use check.written
+use diagnostics.source
+use syntax.ast
+
+pub fn declare(mut c: checker.Checker, trees: List[List[ast.Item]]) {
+    for module in 0..trees.len() {
+        for item in trees[module] {
+            declare_name(mut c, module, item)
+        }
+    }
+    for module in 0..trees.len() {
+        for item in trees[module] {
+            declare_generics(mut c, module, item)
+        }
+    }
+    for module in 0..trees.len() {
+        for i in 0..trees[module].len() {
+            declare_contents(mut c, module, i, trees[module][i])
+        }
+    }
+    c.declared = true
+    for i in 0..c.keys.len() {
+        let key = c.keys[i].clone()
+        written.check_bounds(mut c, key.ty, key.generic, key.generics, key.span)
+    }
+    check_interfaces(mut c)
+    check_sizes(mut c)
+    find_main(mut c)
+}
+
+fn declare_name(mut c: checker.Checker, module: int, item: ast.Item) {
+    let public = item.public
+    match item.kind {
+        ast.ItemKind.Struct(tree) => {
+            let id = add_type(mut c, module, public, tree.name, tree.external, false)
+            add_checked_name(mut c, module, tree.name, checker.Definition.Type(id), public)
+        }
+        ast.ItemKind.Enum(tree) => {
+            let id = add_type(mut c, module, public, tree.name, false, true)
+            add_checked_name(mut c, module, tree.name, checker.Definition.Type(id), public)
+        }
+        ast.ItemKind.Interface(tree) => {
+            let id = c.program.interfaces.len()
+            c.program.interfaces.push(program.Interface(name: tree.name.text.clone(), module: module, public: public, span: tree.name.span, methods: List[int]()))
+            add_checked_name(mut c, module, tree.name, checker.Definition.Interface(id), public)
+        }
+        ast.ItemKind.Function(tree) => {
+            let id = signatures.add_function(mut c, module, public, tree.name.text, tree.name.span)
+            add_checked_name(mut c, module, tree.name, checker.Definition.Function(id), public)
+        }
+        ast.ItemKind.Const(tree) => {
+            c.constants.push(checker.Constant(module: module, name: tree.name.text.clone(), tree: tree.value.clone(), value: List[program.Value](), running: false))
+            add_checked_name(mut c, module, tree.name, checker.Definition.Constant(c.constants.len() - 1), public)
+        }
+        ast.ItemKind.Extern(block) => {
+            for f in block.functions {
+                let id = signatures.add_function(mut c, module, f.public, f.function.name.text, f.function.name.span)
+                add_name(mut c, module, f.function.name, checker.Definition.Function(id), f.public)
+            }
+        }
+        ast.ItemKind.Use(_) => {}
+        ast.ItemKind.Builtin(_) => {}
+    }
+}
+
+// Adds a name and reports it when it isn't written as names of its kind are.
+fn add_checked_name(mut c: checker.Checker, module: int, name: ast.Name, definition: checker.Definition, public: bool) {
+    if not c.modules[module].library {
+        var bare = name.text.clone()
+        while bare.starts_with("_") {
+            bare = bare[1..bare.len()].clone()
+        }
+        let small = bare == "" or is_small(bare)
+        match definition {
+            checker.Definition.Constant(_) => {
+                if small {
+                    c.change("naming", name.span, "a constant's name is written in capitals", name.span, name.text.to_upper())
+                }
+            }
+            checker.Definition.Function(_) => {
+                if not small {
+                    c.change("naming", name.span, "a function's name is written in small letters", name.span, snake_case(name.text))
+                }
+            }
+            _ => {
+                if small {
+                    c.change("naming", name.span, "a type's name starts with a capital letter", name.span, capitalised(name.text))
+                }
+            }
+        }
+    }
+    add_name(mut c, module, name, definition, public)
+}
+
+// Whether the first character is a small letter.
+pub fn is_small(name: str) -> bool {
+    return ast.starts_small(name)
+}
+
+fn add_name(mut c: checker.Checker, module: int, name: ast.Name, definition: checker.Definition, public: bool) {
+    var taken = types.is_builtin(name.text)
+    if module != checker.PRELUDE {
+        match c.modules[checker.PRELUDE].names.get(name.text) {
+            some(found) => taken = taken or found.public
+            none => {}
+        }
+    }
+    if taken {
+        c.change("duplicate-name", name.span, "`{name.text}` already has a meaning in every Axiom program", name.span, "{name.text}2")
+        return
+    }
+    match c.modules[module].names.get(name.text) {
+        some(first) => {
+            let wrong = "`{name.text}` is already declared at {c.files.start_of(first.span)}"
+            c.change("duplicate-name", name.span, wrong, name.span, "{name.text}2")
+            return
+        }
+        none => {}
+    }
+    c.modules[module].names.set(name.text.clone(), checker.Declared(definition: definition, public: public, span: name.span))
+}
+
+fn add_type(mut c: checker.Checker, module: int, public: bool, name: ast.Name, external: bool, is_enum: bool) -> int {
+    let id = c.types.defs.len()
+    c.types.defs.push(types.TypeDef(
+        name: name.text.clone(),
+        module: module,
+        home: c.modules[module].name.clone(),
+        library: c.modules[module].library,
+        public: public,
+        span: name.span,
+        external: external,
+        generics: List[types.Generic](),
+        interfaces: List[types.Supported](),
+        is_enum: is_enum,
+        fields: List[types.Field](),
+        variants: List[types.Variant](),
+        methods: List[types.Method](),
+    ))
+    if module == checker.PRELUDE {
+        match name.text {
+            "Option" => c.types.option = id
+            "Result" => c.types.outcome = id
+            "Map" => c.types.map = id
+            "MapEntry" => c.types.entry = id
+            _ => {}
+        }
+    }
+    return id
+}
+
+// What was declared with this name at this place, unless the name was taken.
+fn declared_here(c: checker.Checker, module: int, name: ast.Name) -> Option[checker.Definition] {
+    match c.modules[module].names.get(name.text) {
+        some(found) => {
+            if found.span == name.span {
+                return some(found.definition)
+            }
+        }
+        none => {}
+    }
+    return none
+}
+
+fn type_here(c: checker.Checker, module: int, name: ast.Name) -> int {
+    return match declared_here(c, module, name) {
+        some(checker.Definition.Type(id)) => id
+        _ => -1
+    }
+}
+
+fn function_here(c: checker.Checker, module: int, name: ast.Name) -> int {
+    return match declared_here(c, module, name) {
+        some(checker.Definition.Function(id)) => id
+        _ => -1
+    }
+}
+
+fn declare_generics(mut c: checker.Checker, module: int, item: ast.Item) {
+    match item.kind {
+        ast.ItemKind.Struct(tree) => declare_type_generics(mut c, module, tree.name, tree.generics, tree.interfaces)
+        ast.ItemKind.Enum(tree) => declare_type_generics(mut c, module, tree.name, tree.generics, tree.interfaces)
+        _ => {}
+    }
+}
+
+fn declare_type_generics(mut c: checker.Checker, module: int, name: ast.Name, generics: List[ast.Generic], interfaces_here: List[ast.Type]) {
+    let id = type_here(c, module, name)
+    if id < 0 {
+        return
+    }
+    c.types.defs[id].generics = signatures.generics(mut c, module, generics)
+    for tree in interfaces_here {
+        let interface = written.interface(mut c, module, tree)
+        if interface < 0 {
+            continue
+        }
+        if interface == c.interface("Order") {
+            c.words("interface", tree.span, "only numbers and texts have an order", "remove `Order`, and sort with `xs.sort_by(key)`, where `key` is a function that returns a number or text")
+            continue
+        }
+        if interface == c.interface("Hash") {
+            c.words("interface", tree.span, "`Hash` is never written for a type: everything made of whole numbers, `bool` and texts has it", "remove `Hash` here")
+            continue
+        }
+        c.types.defs[id].interfaces.push(types.Supported(interface: interface, span: tree.span))
+    }
+}
+
+fn declare_contents(mut c: checker.Checker, module: int, at: int, item: ast.Item) {
+    match item.kind {
+        ast.ItemKind.Struct(tree) => {
+            let id = type_here(c, module, tree.name)
+            if id >= 0 {
+                declare_struct(mut c, module, at, id, tree)
+            }
+        }
+        ast.ItemKind.Enum(tree) => {
+            let id = type_here(c, module, tree.name)
+            if id >= 0 {
+                declare_enum(mut c, module, at, id, tree)
+            }
+        }
+        ast.ItemKind.Interface(tree) => {
+            match declared_here(c, module, tree.name) {
+                some(checker.Definition.Interface(id)) => declare_interface(mut c, module, at, id, tree)
+                _ => {}
+            }
+        }
+        ast.ItemKind.Function(tree) => {
+            let id = function_here(c, module, tree.name)
+            if id >= 0 {
+                let kind = match tree.external {
+                    true => program.FunctionKind.Callback
+                    false => program.FunctionKind.Axiom
+                }
+                signatures.declare(mut c, checker.Body(function: id, module: module, item: at, method: 0), tree, signatures.no_owner(), kind)
+            }
+        }
+        ast.ItemKind.Extern(block) => {
+            for i in 0..block.functions.len() {
+                let tree = block.functions[i].function
+                let id = function_here(c, module, tree.name)
+                if id >= 0 {
+                    signatures.declare(mut c, checker.Body(function: id, module: module, item: at, method: i), tree, signatures.no_owner(), program.FunctionKind.C(block.library.clone()))
+                }
+            }
+        }
+        ast.ItemKind.Builtin(tree) => declare_builtin(mut c, module, at, tree)
+        ast.ItemKind.Use(_) => {}
+        ast.ItemKind.Const(_) => {}
+    }
+}
+
+fn owner_of(mut c: checker.Checker, id: int) -> signatures.Owner {
+    let ty = c.types.named_itself(id)
+    return signatures.Owner(name: c.types.defs[id].name.clone(), generics: c.types.defs[id].generics.clone(), ty: ty)
+}
+
+fn declare_struct(mut c: checker.Checker, module: int, at: int, id: int, tree: ast.Struct) {
+    let owner = owner_of(mut c, id)
+    var fields = List[types.Field]()
+    var known = List[str]()
+    for field in tree.fields {
+        signatures.check_unique(mut c, field.name, known, "field")
+        let ty = written.resolve(mut c, module, owner.generics, field.ty)
+        if tree.external {
+            written.check_c_type(mut c, ty, field.ty.span, true)
+        }
+        known.push(field.name.text.clone())
+        fields.push(types.Field(name: field.name.text.clone(), public: field.public, ty: ty, span: field.name.span))
+    }
+    c.types.defs[id].fields = fields
+    let found = signatures.methods(mut c, module, at, owner, tree.methods, known)
+    c.types.defs[id].methods = found
+}
+
+fn declare_enum(mut c: checker.Checker, module: int, at: int, id: int, tree: ast.Enum) {
+    let owner = owner_of(mut c, id)
+    var variants = List[types.Variant]()
+    var known = List[str]()
+    for variant in tree.variants {
+        let name = variant.name
+        signatures.check_unique(mut c, name, known, "variant")
+        if not c.modules[module].library and is_small(name.text) {
+            c.change("naming", name.span, "a variant's name starts with a capital letter", name.span, capitalised(name.text))
+        }
+        var fields = List[int]()
+        for field in variant.fields {
+            fields.push(written.resolve(mut c, module, owner.generics, field))
+        }
+        known.push(name.text.clone())
+        variants.push(types.Variant(name: name.text.clone(), fields: fields, span: name.span))
+    }
+    if variants.len() == 0 {
+        c.words("empty-enum", tree.name.span, "the enum `{tree.name.text}` has no variants, so no value of it can exist", "add at least one variant on a line of its own")
+    }
+    c.types.defs[id].variants = variants
+    let found = signatures.methods(mut c, module, at, owner, tree.methods, List[str]())
+    c.types.defs[id].methods = found
+}
+
+fn declare_interface(mut c: checker.Checker, module: int, at: int, id: int, tree: ast.Interface) {
+    let name = tree.name
+    let itself = c.types.add(types.Kind.Param(0, name.text.clone()))
+    let generic = types.Generic(name: name.text.clone(), span: name.span, bounds: [id])
+    let owner = signatures.Owner(name: name.text.clone(), generics: [generic], ty: itself)
+    for i in 0..tree.methods.len() {
+        let f = tree.methods[i]
+        let function = signatures.add_function(mut c, module, true, "{name.text}.{f.name.text}", f.name.span)
+        signatures.declare(mut c, checker.Body(function: function, module: module, item: at, method: i), f, owner, program.FunctionKind.Interface(id))
+        if not signatures.has_self(f) {
+            c.words("self", f.name.span, "`{f.name.text}` has no `self`, so it can't be called on a value", "make `self` its first parameter")
+        }
+        c.program.interfaces[id].methods.push(function)
+    }
+}
+
+fn declare_builtin(mut c: checker.Checker, module: int, at: int, tree: ast.Builtin) {
+    let name = tree.name.text.clone()
+    let generics = signatures.generics(mut c, module, tree.generics)
+    var ty = types.basic(name)
+    match types.holder(name) {
+        some(holder) => {
+            let item = c.types.add(types.Kind.Param(0, "T"))
+            ty = c.types.of(holder, item)
+        }
+        none => {}
+    }
+    var found = List[int]()
+    for interface in tree.interfaces {
+        let id = written.interface(mut c, module, interface)
+        if id >= 0 {
+            found.push(id)
+        }
+    }
+    c.builtins.set(name.clone(), checker.Builtin(interfaces: found, methods: List[types.Method]()))
+    let owner = signatures.Owner(name: name.clone(), generics: generics, ty: ty)
+    let methods = signatures.methods(mut c, module, at, owner, tree.methods, List[str]())
+    c.builtins[name].methods = methods
+}
+
+// Checks that every type has the methods of the interfaces it names.
+fn check_interfaces(mut c: checker.Checker) {
+    for id in 0..c.types.defs.len() {
+        let ty = c.types.named_itself(id)
+        for i in 0..c.types.defs[id].interfaces.len() {
+            let supported = c.types.defs[id].interfaces[i]
+            for function in c.program.interfaces[supported.interface].methods.clone() {
+                check_method(mut c, id, ty, supported, function)
+            }
+        }
+    }
+}
+
+// Compares a method with the one an interface asks for.
+fn check_method(mut c: checker.Checker, id: int, ty: int, supported: types.Supported, function: int) {
+    let wanted = c.program.functions[function].clone()
+    let short = wanted.short_name()
+    let args = [ty]
+    var params = List[int]()
+    var list = List[str]()
+    for p in wanted.params {
+        let param = c.types.replace(p.ty, args)
+        params.push(param)
+        if p.name == "self" {
+            list.push("{types.mode_word(p.mode)}self")
+        } else {
+            list.push("{types.mode_word(p.mode)}{p.name}: {c.types.show(param)}")
+        }
+    }
+    let result = c.types.replace(wanted.result, args)
+    var text = "fn {short}({list.join(", ")})"
+    if result != types.UNIT {
+        text = "{text} -> {c.types.show(result)}"
+    }
+    if wanted.source >= 0 {
+        text = "{text} from {wanted.params[wanted.source].name}"
+    }
+    let interface = c.program.interfaces[supported.interface].name.clone()
+    let name = c.types.defs[id].name.clone()
+    let found = c.types.defs[id].method(short)
+    if found < 0 {
+        c.words("interface", supported.span, "`{name}` names `{interface}` but has no method `{short}`", "add `{text} {{ ... }}` to `{name}`")
+        return
+    }
+    let f = c.program.functions[found].clone()
+    var same = f.result == result and f.source == wanted.source and f.params.len() == params.len()
+    if same {
+        for i in 0..params.len() {
+            same = same and f.params[i].mode == wanted.params[i].mode and f.params[i].ty == params[i]
+        }
+    }
+    if not same {
+        c.words("interface", f.span, "`{short}` is not written as `{interface}` asks for", "write its signature as `{text}`")
+    }
+}
+
+// Reports types that contain themselves and would be endlessly large.
+fn check_sizes(mut c: checker.Checker) {
+    for id in 0..c.types.defs.len() {
+        match endless_part(c, id) {
+            some(span) => {
+                let name = c.types.defs[id].name.clone()
+                let fix = "keep the values in a `Pool[{name}]` and link them with `Id[{name}]`, or use a `List[{name}]` for children"
+                c.words("recursive-type", span, "`{name}` contains itself, so it would be endlessly large", fix)
+                c.types.defs[id].fields.clear()
+                for i in 0..c.types.defs[id].variants.len() {
+                    c.types.defs[id].variants[i].fields.clear()
+                }
+            }
+            none => {}
+        }
+    }
+}
+
+// The place of the first field or variant that contains the whole type again.
+fn endless_part(c: checker.Checker, id: int) -> Option[source.Span] {
+    for field in c.types.defs[id].fields {
+        var seen = List[int]()
+        if contains(c, field.ty, id, mut seen) {
+            return some(field.span)
+        }
+    }
+    for variant in c.types.defs[id].variants {
+        for field in variant.fields {
+            var seen = List[int]()
+            if contains(c, field, id, mut seen) {
+                return some(variant.span)
+            }
+        }
+    }
+    return none
+}
+
+fn contains(c: checker.Checker, ty: int, target: int, mut seen: List[int]) -> bool {
+    let id = c.types.def(ty)
+    if id < 0 {
+        return false
+    }
+    if id == target {
+        return true
+    }
+    // A map keeps its content in lists.
+    if id == c.types.map {
+        return false
+    }
+    for arg in c.types.arguments(ty) {
+        if contains(c, arg, target, mut seen) {
+            return true
+        }
+    }
+    if seen.contains(id) {
+        return false
+    }
+    seen.push(id)
+    for field in c.types.defs[id].fields {
+        if contains(c, field.ty, target, mut seen) {
+            return true
+        }
+    }
+    for variant in c.types.defs[id].variants {
+        for field in variant.fields {
+            if contains(c, field, target, mut seen) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+fn find_main(mut c: checker.Checker) {
+    match c.modules[checker.MAIN].names.get("main") {
+        some(found) => {
+            match found.definition {
+                checker.Definition.Function(id) => {
+                    let span = found.span
+                    let f = c.program.functions[id]
+                    if f.params.len() > 0 or f.result != types.UNIT or f.generics.len() > 0 {
+                        let fix = "write it as `fn main()`; `env.args()` gives the command line, and `env.exit(code)` ends with an exit code"
+                        c.words("main", span, "`main` has no parameters and no result", fix)
+                    }
+                    c.program.main = id
+                    return
+                }
+                _ => {}
+            }
+        }
+        none => {}
+    }
+    if c.syntax_errors.len() == 0 {
+        let size = c.files.files[0].text.len()
+        let end = source.Span(file: 0, start: size, end: size)
+        c.change("main", end, "the program has no `main` function to start with", end, "fn main() {{\n}}\n")
+    }
+}
+
+// `my_type` as `MyType`
+fn capitalised(name: str) -> str {
+    var out = List[str]()
+    for part in name.split("_") {
+        let signs = part.chars()
+        for i in 0..signs.len() {
+            if i == 0 {
+                out.push(signs[i].to_upper())
+            } else {
+                out.push(signs[i].clone())
+            }
+        }
+    }
+    return out.join("")
+}
+
+// `MyName` as `my_name`
+pub fn snake_case(name: str) -> str {
+    var out = ""
+    for sign in name.chars() {
+        let small = sign.to_lower()
+        if small != sign and out != "" and not out.ends_with("_") {
+            out = "{out}_"
+        }
+        out = "{out}{small}"
+    }
+    return out
+}

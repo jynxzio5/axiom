@@ -1,0 +1,383 @@
+// The syntax tree: what the source text says, before any names or types are looked up.
+//
+// A part of a tree that may contain the same kind again is a list of one or two: a struct can't contain itself, and a
+// list holds its items somewhere else.
+
+use diagnostics.source
+
+pub struct Name {
+    pub text: str
+    pub span: source.Span
+}
+
+// Whether a name starts with a small letter or `_`, as those of values and functions do.
+pub fn is_small(name: str) -> bool {
+    return name.starts_with("_") or starts_small(name)
+}
+
+pub fn starts_small(name: str) -> bool {
+    let first = first_letter(name)
+    return first != first.to_upper()
+}
+
+pub fn starts_large(name: str) -> bool {
+    let first = first_letter(name)
+    return first != first.to_lower()
+}
+
+fn first_letter(name: str) -> str {
+    let signs = name.chars()
+    if signs.len() == 0 {
+        return ""
+    }
+    return signs[0].clone()
+}
+
+// How a parameter is passed.
+pub enum Mode {
+    // `x: T`: only read.
+    Read
+    // `mut x: T`: changed in place.
+    Mut
+    // `own x: T`: taken over.
+    Own
+}
+
+pub struct Type {
+    pub kind: TypeKind
+    pub span: source.Span
+}
+
+pub enum TypeKind {
+    // `int`, `List[str]`, `fs.Error`: the path and the type arguments.
+    Named(List[Name], List[Type])
+    Function(FunctionType)
+}
+
+// `fn(own A) -> B`, or `extern fn(A) -> B` for functions with C's calling rules.
+pub struct FunctionType {
+    pub external: bool
+    pub modes: List[Mode]
+    pub params: List[Type]
+    // One or none.
+    pub result: List[Type]
+}
+
+pub struct Expr {
+    pub kind: ExprKind
+    pub span: source.Span
+}
+
+pub enum ExprKind {
+    Int(u64)
+    Float(float)
+    Bool(bool)
+    Text(List[Piece])
+    Name(str)
+    // `value.name`, also `module.name` and `Enum.Variant`.
+    Member(List[Expr], Name)
+    // `xs[0]`, also type arguments as in `List[int]()`: the value, and what stands in the brackets.
+    Index(List[Expr], List[Expr])
+    // `0..10`: start and end.
+    Range(List[Expr])
+    Call(List[Expr], List[Arg])
+    // `value?`
+    Try(List[Expr])
+    Unsafe(List[Expr])
+    List(List[Expr])
+    Not(List[Expr])
+    Negate(List[Expr])
+    // Both sides.
+    Binary(BinaryOp, List[Expr])
+    Match(List[Match])
+    Closure(List[Closure])
+    // A function type used as a type argument.
+    Type(Type)
+}
+
+// `fn(x: int) -> bool { return x > limit }`
+pub struct Closure {
+    // `own fn(...)`: takes over the variables it uses instead of looking at them.
+    pub own_word: Option[source.Span]
+    // Types that were left out are missing; the checker reports them with the type that is needed.
+    pub params: List[Param]
+    pub result: Option[Type]
+    pub body: Block
+    // From `fn` to the end of the signature.
+    pub head: source.Span
+}
+
+pub enum Piece {
+    Text(str)
+    Value(Expr)
+}
+
+// `value`, `mut value` or `name: value`.
+pub struct Arg {
+    pub mode: Mode
+    pub name: Option[Name]
+    pub value: Expr
+}
+
+pub enum BinaryOp {
+    Or
+    And
+    Equal
+    NotEqual
+    Less
+    LessEqual
+    Greater
+    GreaterEqual
+    Add
+    Subtract
+    Multiply
+    Divide
+    Remainder
+    BitAnd
+    BitOr
+    BitXor
+    ShiftLeft
+    ShiftRight
+
+    pub fn sign(self) -> str {
+        return match self {
+            BinaryOp.Or => "or"
+            BinaryOp.And => "and"
+            BinaryOp.Equal => "=="
+            BinaryOp.NotEqual => "!="
+            BinaryOp.Less => "<"
+            BinaryOp.LessEqual => "<="
+            BinaryOp.Greater => ">"
+            BinaryOp.GreaterEqual => ">="
+            BinaryOp.Add => "+"
+            BinaryOp.Subtract => "-"
+            BinaryOp.Multiply => "*"
+            BinaryOp.Divide => "/"
+            BinaryOp.Remainder => "%"
+            BinaryOp.BitAnd => "&"
+            BinaryOp.BitOr => "|"
+            BinaryOp.BitXor => "^"
+            BinaryOp.ShiftLeft => "<<"
+            BinaryOp.ShiftRight => ">>"
+        }
+    }
+
+    pub fn is_comparison(self) -> bool {
+        return ["==", "!=", "<", "<=", ">", ">="].contains(self.sign())
+    }
+
+    pub fn is_bitwise(self) -> bool {
+        return ["&", "|", "^", "<<", ">>"].contains(self.sign())
+    }
+}
+
+pub struct Block {
+    pub statements: List[Stmt]
+    // From `{` to `}`.
+    pub span: source.Span
+}
+
+pub struct Stmt {
+    pub kind: StmtKind
+    pub span: source.Span
+}
+
+pub enum StmtKind {
+    Let(Let)
+    Assign(Assign)
+    Return(Option[Expr])
+    If(If)
+    // The condition and the body.
+    While(Expr, Block)
+    For(For)
+    Match(Match)
+    Break
+    Continue
+    Expr(Expr)
+}
+
+// `let name = value`, or `var` when mutable.
+pub struct Let {
+    pub mutable: bool
+    pub name: Name
+    pub value: Expr
+}
+
+// `target = value`, or `target += value` with an operator.
+pub struct Assign {
+    pub target: Expr
+    pub op: Option[BinaryOp]
+    pub value: Expr
+}
+
+// With `own`, the loop takes the items instead of borrowing them.
+pub struct For {
+    pub name: Name
+    pub own_word: Option[source.Span]
+    pub items: Expr
+    pub body: Block
+}
+
+pub struct If {
+    pub condition: Expr
+    pub then: Block
+    pub otherwise: Else
+}
+
+pub enum Else {
+    Nothing
+    // `else if ...`
+    If(List[Stmt])
+    Block(Block)
+}
+
+pub struct Match {
+    // `match own x`: the cases take the parts of `x` instead of borrowing them.
+    pub own_word: Option[source.Span]
+    pub subject: Expr
+    pub arms: List[Arm]
+    // The word `match` and the subject.
+    pub head: source.Span
+    // The closing `}`.
+    pub end: source.Span
+}
+
+pub struct Arm {
+    pub pattern: Pattern
+    pub body: ArmBody
+}
+
+pub enum ArmBody {
+    Value(Expr)
+    Block(Block)
+}
+
+pub struct Pattern {
+    pub kind: PatternKind
+    pub span: source.Span
+}
+
+pub enum PatternKind {
+    // `_`
+    Any
+    // A new name for the value.
+    Bind(str)
+    Int(u64)
+    // The number without its minus.
+    Negative(u64)
+    Bool(bool)
+    Text(str)
+    // `none`, `some(x)`, `AgeError.OutOfRange(n)`
+    Variant(List[Name], List[Pattern])
+}
+
+pub struct Item {
+    pub public: bool
+    pub kind: ItemKind
+    // All of it, from the first word to the last `}`.
+    pub span: source.Span
+}
+
+pub enum ItemKind {
+    Use(Use)
+    Const(Const)
+    Struct(Struct)
+    Enum(Enum)
+    Interface(Interface)
+    Function(Function)
+    // `extern "library" { ... }`
+    Extern(ExternBlock)
+    // `builtin str { ... }`: the methods of a type the compiler knows. Only in the standard library.
+    Builtin(Builtin)
+}
+
+// `use net.http as web`
+pub struct Use {
+    pub path: List[Name]
+    pub alias: Option[Name]
+    pub span: source.Span
+}
+
+pub struct Const {
+    pub name: Name
+    pub value: Expr
+}
+
+// `T: Show`
+pub struct Generic {
+    pub name: Name
+    pub bounds: List[Type]
+}
+
+pub struct Struct {
+    pub name: Name
+    // An `extern struct` has C's memory layout.
+    pub external: bool
+    pub generics: List[Generic]
+    pub interfaces: List[Type]
+    pub fields: List[Field]
+    pub methods: List[Method]
+}
+
+pub struct Field {
+    pub public: bool
+    pub name: Name
+    pub ty: Type
+}
+
+pub struct Method {
+    pub public: bool
+    pub function: Function
+}
+
+pub struct Enum {
+    pub name: Name
+    pub generics: List[Generic]
+    pub interfaces: List[Type]
+    pub variants: List[Variant]
+    pub methods: List[Method]
+}
+
+pub struct Variant {
+    pub name: Name
+    pub fields: List[Type]
+}
+
+pub struct Interface {
+    pub name: Name
+    pub methods: List[Function]
+}
+
+pub struct Builtin {
+    pub name: Name
+    pub generics: List[Generic]
+    pub interfaces: List[Type]
+    pub methods: List[Method]
+}
+
+pub struct ExternBlock {
+    pub library: str
+    pub functions: List[Method]
+}
+
+pub struct Function {
+    pub name: Name
+    pub generics: List[Generic]
+    pub params: List[Param]
+    pub result: Option[Type]
+    // `from xs`: the result is a borrow of this parameter.
+    pub source: Option[Name]
+    // Missing in interfaces, `extern` blocks and `builtin` functions.
+    pub body: Option[Block]
+    // `extern fn` with a body: callable from C.
+    pub external: bool
+    // From `fn` to the end of the signature.
+    pub span: source.Span
+}
+
+pub struct Param {
+    pub mode: Mode
+    pub name: Name
+    // Missing for `self`.
+    pub ty: Option[Type]
+}

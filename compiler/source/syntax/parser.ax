@@ -1,0 +1,298 @@
+// What every part of the parser builds on: looking at tokens, going past them, and reporting mistakes.
+
+use diagnostics.report
+use diagnostics.source
+use syntax.ast
+use syntax.lexer
+use syntax.token
+
+// A mistake was reported; the caller should skip to a safe place.
+pub enum Failed {
+    Reported
+}
+
+// A place in one of the streams of tokens.
+pub struct Place {
+    stream: int
+    at: int
+}
+
+pub struct Parser {
+    input: lexer.Lexer
+    place: Place
+    pub errors: List[report.Message]
+    // The `builtin` declarations of the standard library are allowed.
+    pub library: bool
+
+    pub fn text(self, span: source.Span) -> str from self {
+        return self.input.text[span.start..span.end]
+    }
+
+    fn token_at(self, ahead: int) -> token.Token from self {
+        let last = self.input.streams[self.place.stream].len() - 1
+        return self.input.streams[self.place.stream][(self.place.at + ahead).min(last).max(0)]
+    }
+
+    pub fn peek(self) -> token.Kind {
+        return self.token_at(0).kind
+    }
+
+    pub fn peek_at(self, ahead: int) -> token.Kind {
+        return self.token_at(ahead).kind
+    }
+
+    // What the number or text here stands for.
+    pub fn content(self) -> token.Content from self {
+        return self.token_at(0).content
+    }
+
+    // The source text of the token here, such as a name.
+    pub fn word(self) -> str from self {
+        return self.text(self.token_at(0).span)
+    }
+
+    pub fn span(self) -> source.Span {
+        return self.token_at(0).span
+    }
+
+    pub fn span_at(self, ahead: int) -> source.Span {
+        return self.token_at(ahead).span
+    }
+
+    // The span of the token before the current one.
+    pub fn last_span(self) -> source.Span {
+        return self.token_at(-1).span
+    }
+
+    // Goes past a token and returns its span.
+    pub fn advance(mut self) -> source.Span {
+        let span = self.span()
+        self.place.at = (self.place.at + 1).min(self.input.streams[self.place.stream].len() - 1)
+        return span
+    }
+
+    pub fn accept(mut self, kind: token.Kind) -> bool {
+        let found = self.peek() == kind
+        if found {
+            self.advance()
+        }
+        return found
+    }
+
+    pub fn is_name(self, word: str) -> bool {
+        return self.peek() == token.Kind.Name and self.word() == word
+    }
+
+    // Takes the token here for one of another kind.
+    pub fn replace(mut self, kind: token.Kind) {
+        self.input.streams[self.place.stream][self.place.at].kind = kind
+    }
+
+    // Takes the token before this one for the end of a line, and goes back to it.
+    pub fn end_line_before(mut self) {
+        self.place.at -= 1
+        self.replace(token.Kind.Newline)
+    }
+
+    pub fn here(self) -> Place {
+        return self.place
+    }
+
+    pub fn go_to(mut self, place: Place) {
+        self.place = place
+    }
+
+    // Goes to the tokens of a `{value}`. Returns false when there are none.
+    pub fn enter(mut self, stream: int) -> bool {
+        if self.input.streams[stream].len() == 0 {
+            return false
+        }
+        self.place = Place(stream: stream, at: 0)
+        return true
+    }
+
+    pub fn error(mut self, own message: report.Message) {
+        self.errors.push(message)
+    }
+
+    // Reports a mistake after which the caller can't go on: `return err(p.fail(...))`.
+    pub fn fail(mut self, own message: report.Message) -> Failed {
+        self.errors.push(message)
+        return Failed.Reported
+    }
+
+    // How messages name the token here.
+    pub fn found(self) -> str {
+        return match self.peek() {
+            token.Kind.Name => "`{self.word()}`"
+            token.Kind.Int => "`{self.number()}`"
+            token.Kind.Float => "`{self.number()}`"
+            token.Kind.Text => "a text"
+            token.Kind.Newline => "the end of the line"
+            token.Kind.End => "the end of the file"
+            _ => "`{token.spelling(self.peek())}`"
+        }
+    }
+
+    fn number(self) -> str {
+        return match self.content() {
+            token.Content.Int(number) => "{number}"
+            token.Content.Float(number) => "{number}"
+            _ => ""
+        }
+    }
+
+    // Requires a sign or keyword; `what` says what it would do here, as in "to close the block".
+    pub fn expect(mut self, kind: token.Kind, what: str) -> Result[source.Span, Failed] {
+        if self.peek() == kind {
+            return ok(self.advance())
+        }
+        let sign = token.spelling(kind)
+        let wrong = "expected `{sign}` {what}, found {self.found()}"
+        var at = self.span().before()
+        if self.peek() == token.Kind.Newline or self.peek() == token.Kind.End {
+            at = self.last_span().after()
+        }
+        return err(self.fail(report.change("syntax", self.span(), wrong, at, sign)))
+    }
+
+    pub fn name(mut self, what: str) -> Result[ast.Name, Failed] {
+        let span = self.span()
+        let kind = self.peek()
+        if kind == token.Kind.Name {
+            let word = self.word().clone()
+            self.advance()
+            return ok(ast.Name(text: word, span: span))
+        }
+        if token.is_keyword(kind) {
+            let word = token.spelling(kind)
+            return err(self.fail(report.change("syntax", span, "`{word}` is a keyword and can't be the name of {what}", span, "{word}_value")))
+        }
+        return err(self.fail(report.words("syntax", span, "expected the name of {what}, found {self.found()}", "write a name here for {what}")))
+    }
+
+    pub fn skip_newlines(mut self) {
+        while self.accept(token.Kind.Newline) {
+        }
+    }
+
+    // Requires the end of a statement: a line break, or the `}` of a block on one line.
+    pub fn end_of_line(mut self, after: str) -> Result[Unit, Failed] {
+        if self.accept(token.Kind.Newline) or self.peek() == token.Kind.CloseBrace or self.peek() == token.Kind.End {
+            return ok()
+        }
+        let wrong = "{self.found()} can't follow {after} on the same line"
+        return err(self.fail(report.words("syntax", self.span(), wrong, "start a new line here, or complete the expression")))
+    }
+
+    // Skips the rest of a broken line, with any block that starts on it.
+    pub fn skip_line(mut self) {
+        var depth = 0
+        while true {
+            match self.peek() {
+                token.Kind.End => return
+                token.Kind.OpenBrace => depth += 1
+                token.Kind.CloseBrace => {
+                    if depth == 0 {
+                        return
+                    }
+                    depth -= 1
+                }
+                token.Kind.Newline => {
+                    if depth == 0 {
+                        self.advance()
+                        return
+                    }
+                }
+                _ => {}
+            }
+            self.advance()
+        }
+    }
+
+    // Reads the lines of a `{ ... }` body with `read`, which adds to `found`, and goes on after mistakes. Returns the
+    // span of the closing `}`.
+    pub fn lines[T](mut self, what: str, mut found: T, read: fn(mut Parser, mut T) -> Result[Unit, Failed]) -> Result[source.Span, Failed] {
+        self.expect(token.Kind.OpenBrace, what)?
+        while true {
+            self.skip_newlines()
+            if self.peek() == token.Kind.CloseBrace {
+                return ok(self.advance())
+            }
+            if self.peek() == token.Kind.End {
+                let wrong = "the file ends before the `}}` {what.replace("start", "end")}"
+                return err(self.fail(report.words("syntax", self.span(), wrong, "add the missing `}}`")))
+            }
+            let before = self.place
+            match read(mut self, mut found) {
+                ok(_) => {}
+                err(_) => self.skip_line()
+            }
+            if self.place == before {
+                self.advance()
+            }
+        }
+    }
+
+    // Reads `( ... )` or `[ ... ]` with commas between the parts, in the same way. Returns the span of the closing sign.
+    pub fn list[T](mut self, close: token.Kind, mut found: T, read: fn(mut Parser, mut T) -> Result[Unit, Failed]) -> Result[source.Span, Failed] {
+        self.advance()
+        while true {
+            if self.peek() == close {
+                return ok(self.advance())
+            }
+            read(mut self, mut found)?
+            if self.peek() != close {
+                if self.peek() != token.Kind.Comma {
+                    let sign = token.spelling(close)
+                    let wrong = "expected `,` or `{sign}`, found {self.found()}"
+                    let text = match self.peek() {
+                        token.Kind.Newline => sign
+                        token.Kind.End => sign
+                        token.Kind.OpenBrace => sign
+                        _ => ","
+                    }
+                    return err(self.fail(report.change("syntax", self.span(), wrong, self.last_span().after(), text)))
+                }
+                self.advance()
+            }
+        }
+    }
+
+    // An optional `mut` or `own`.
+    pub fn mode(mut self) -> ast.Mode {
+        if self.accept(token.Kind.Mut) {
+            return ast.Mode.Mut
+        }
+        if self.accept(token.Kind.Own) {
+            return ast.Mode.Own
+        }
+        return ast.Mode.Read
+    }
+
+    // `name` or `module.name`
+    pub fn path(mut self, what: str) -> Result[List[ast.Name], Failed] {
+        var path = [self.name(what)?]
+        while self.accept(token.Kind.Dot) {
+            path.push(self.name(what)?)
+        }
+        return ok(path)
+    }
+}
+
+pub fn start(own input: lexer.Lexer, library: bool) -> Parser {
+    return Parser(input: input, place: Place(stream: 0, at: 0), errors: List[report.Message](), library: library)
+}
+
+// The mistakes in the whole file, in their order. Without the rest of a file, the parser would only miss what isn't
+// missing.
+pub fn messages(own p: Parser) -> List[report.Message] {
+    var all = p.input.errors.clone()
+    if p.input.is_complete() or all.len() == 0 {
+        for message in p.errors {
+            all.push(message.clone())
+        }
+    }
+    all.sort_by(fn(m: report.Message) -> int { return m.span.start })
+    return all
+}

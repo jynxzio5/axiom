@@ -1,0 +1,100 @@
+// The patterns of a `match`, such as `some(x)`.
+
+use diagnostics.report
+use syntax.ast
+use syntax.parser
+use syntax.token
+
+pub fn read(mut p: parser.Parser) -> Result[ast.Pattern, parser.Failed] {
+    let start = p.span()
+    let kind = read_kind(mut p)?
+    let condition = match p.peek() {
+        token.Kind.Pipe => true
+        token.Kind.Or => true
+        token.Kind.If => true
+        _ => false
+    }
+    if condition and p.peek_at(1) != token.Kind.Newline {
+        return err(p.fail(report.words("syntax", p.span(), "a case has one pattern and no condition", "write one case per pattern, and conditions as an `if` inside the case")))
+    }
+    return ok(ast.Pattern(kind: kind, span: start.to(p.last_span())))
+}
+
+fn read_kind(mut p: parser.Parser) -> Result[ast.PatternKind, parser.Failed] {
+    let start = p.span()
+    match p.peek() {
+        token.Kind.Name => {
+            if p.is_name("_") {
+                p.advance()
+                return ok(ast.PatternKind.Any)
+            }
+            return read_name(mut p)
+        }
+        token.Kind.Else => return err(p.fail(report.change("syntax", start, "the case for everything else is written `_`", start, "_")))
+        token.Kind.Int => return ok(ast.PatternKind.Int(read_number(mut p)))
+        token.Kind.Minus => {
+            if p.peek_at(1) == token.Kind.Int {
+                p.advance()
+                return ok(ast.PatternKind.Negative(read_number(mut p)))
+            }
+        }
+        token.Kind.True => {
+            p.advance()
+            return ok(ast.PatternKind.Bool(true))
+        }
+        token.Kind.False => {
+            p.advance()
+            return ok(ast.PatternKind.Bool(false))
+        }
+        token.Kind.Text => {
+            let parts = match p.content() {
+                token.Content.Text(found) => found.clone()
+                _ => List[token.Part]()
+            }
+            p.advance()
+            if parts.len() == 0 {
+                return ok(ast.PatternKind.Text(""))
+            }
+            match parts[0] {
+                token.Part.Text(text) => {
+                    if parts.len() == 1 {
+                        return ok(ast.PatternKind.Text(text.clone()))
+                    }
+                }
+                token.Part.Value(_) => {}
+            }
+            return err(p.fail(report.words("syntax", start, "a pattern can't contain a `{{value}}`", "use `_` or a name here and compare with `if` in the case")))
+        }
+        _ => {}
+    }
+    return err(p.fail(report.words("syntax", start, "{p.found()} is not a pattern", "write a variant such as `some(x)`, a literal, a name, or `_` for everything else")))
+}
+
+fn read_number(mut p: parser.Parser) -> u64 {
+    let number = match p.content() {
+        token.Content.Int(value) => value
+        _ => 0
+    }
+    p.advance()
+    return number
+}
+
+// A new name, or a variant.
+fn read_name(mut p: parser.Parser) -> Result[ast.PatternKind, parser.Failed] {
+    let path = p.path("a pattern")?
+    var args = List[ast.Pattern]()
+    let called = p.peek() == token.Kind.OpenParen
+    if called {
+        p.list(token.Kind.CloseParen, mut args, read_part)?
+    }
+    let plain = path.len() == 1 and not called and path[0].text != "none"
+    if plain and ast.is_small(path[0].text) {
+        return ok(ast.PatternKind.Bind(path[0].text.clone()))
+    }
+    return ok(ast.PatternKind.Variant(path, args))
+}
+
+fn read_part(mut p: parser.Parser, mut args: List[ast.Pattern]) -> Result[Unit, parser.Failed] {
+    args.push(read(mut p)?)
+    return ok()
+}

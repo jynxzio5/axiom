@@ -1,0 +1,72 @@
+// The source files that come with Axiom.
+
+use std.fs
+
+pub const PRELUDE_PATH = "std/prelude.ax"
+
+// The modules programs may use: single files in `std/`, and packages with a folder of their own in `packages/`.
+const SINGLE = "env fs io json thread unicode"
+const PACKAGES = "http net ui"
+
+pub struct Text {
+    pub path: str
+    pub text: str
+}
+
+pub struct Library {
+    // The folder with `std/` and `packages/`, with `/` at its end.
+    pub folder: str
+    // Files that are open in an editor, with their current text.
+    pub open: List[Text]
+
+    // The text of a library file: the one in the editor if it is open there.
+    pub fn read(self, path: str) -> Option[str] {
+        for file in self.open {
+            if file.path == path {
+                return some(file.text.clone())
+            }
+        }
+        match fs.read_text("{self.folder}{path}") {
+            ok(text) => return some(text.replace("\r\n", "\n"))
+            err(_) => return none
+        }
+    }
+
+    // The path and the text of the module behind `use std.<name>`, also of the private ones: `json`, `ui.window`.
+    pub fn module(self, name: str) -> Option[Text] {
+        let parts = name.split(".")
+        var path = "std/{name}.ax"
+        if PACKAGES.split(" ").contains(parts[0]) {
+            path = "packages/{parts[0]}/{parts[parts.len() - 1]}.ax"
+        } else if not SINGLE.split(" ").contains(name) {
+            return none
+        }
+        if parts.len() > 2 or parts.len() == 2 and parts[0] == parts[1] {
+            return none
+        }
+        return some(Text(path: path, text: self.read(path)?))
+    }
+}
+
+pub fn public_modules() -> List[str] {
+    return "{SINGLE} {PACKAGES}".split(" ")
+}
+
+pub fn is_public(name: str) -> bool {
+    return public_modules().contains(name)
+}
+
+// The module in a file of the library: `json` for `std/json.ax`. Empty for other files.
+pub fn module_at(path: str) -> str {
+    let parts = path.replace(".ax", "").split("/")
+    if parts.len() == 2 and parts[0] == "std" {
+        return parts[1].clone()
+    }
+    if parts.len() == 3 and parts[0] == "packages" {
+        if parts[1] == parts[2] {
+            return parts[1].clone()
+        }
+        return "{parts[1]}.{parts[2]}"
+    }
+    return ""
+}

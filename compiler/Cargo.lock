@@ -19,6 +19,7 @@ version = "0.1.0-alpha"
 dependencies = [
  "axiom_ast",
  "axiom_diagnostics",
+ "axiom_lexer",
  "axiom_parser",
 ]
 
@@ -29,6 +30,8 @@ dependencies = [
  "axiom_check",
  "axiom_codegen",
  "axiom_diagnostics",
+ "axiom_lexer",
+ "axiom_parser",
 ]
 
 [[package]]

@@ -10,11 +10,14 @@ The root holds folders only, never files. Every file has exactly one right place
 | `docs/architecture/` | How the project is built: this layout, the compiler's stages. |
 | `docs/roadmap/` | `ROADMAP.md`, what comes next and in which order. |
 | `assets/logo/` | The logo in its original form. |
-| `compiler/` | The compiler, a Rust workspace with its own `Cargo.toml` and build output (`target/`). |
-| `compiler/crates/` | One crate per compiler stage, see below. |
+| `compiler/` | The compiler, twice until the one in Axiom has replaced the one in Rust. |
+| `compiler/source/` | The compiler in Axiom. `axiom.ax` is the command, and every stage has a folder, see below. |
+| `compiler/crates/` | The compiler in Rust that builds the other one: a workspace with one crate per stage, its `Cargo.toml` and its build output (`target/`) next to it. |
 | `runtime/` | The small native library linked into every Axiom program: memory, text, files, threads. In Rust, but without its standard library. |
 | `std/` | The standard library, written in Axiom. One file each. |
 | `packages/` | The parts of the standard library that need several files, one folder each. `ui/ui.ax` is what programs see as `std.ui`; the files next to it are private. So far: `http/`, `net/` and `ui/`. |
+| `editors/` | Support for editors, one folder each. |
+| `editors/vscode/` | The extension for VS Code and editors built on it. `package.json` says what it adds, `source/` is the code, `syntaxes/` the colours, `icons/` the logo in the forms the editor needs, `tests/` its tests, `tools/` the script that packs it. The finished `.vsix` file goes to `build/`. |
 | `examples/` | Example programs, one folder each with a `main.ax`. Each one is built and run by the tests. |
 | `benchmarks/` | Programs that measure speed, one folder each: the same task as `main.ax` and as `main.rs`, to compare with Rust. |
 | `tools/` | Programs for people who work on Axiom, one folder each. `benchmark/` runs everything in `benchmarks/` and writes a table. |
@@ -22,13 +25,19 @@ The root holds folders only, never files. Every file has exactly one right place
 | `tests/errors/` | Programs that must be rejected with exactly the messages in the `.err` file next to them. |
 | `tests/stops/` | Programs with bugs that must stop with exactly the messages in the `.err` file next to them. |
 
-Planned, created when the work starts:
+## The compiler in Axiom
 
-| Folder | What it is for |
+Each folder of `compiler/source/` may only use the ones above it in this list.
+
+| Folder | Job |
 |---|---|
-| `editors/vscode/` | The VS Code extension, with the logo as the `.ax` file icon. |
+| `diagnostics/` | Source files, positions, and messages: place, what is wrong, exact fix; as text or JSON. |
+| `syntax/` | Text to tokens to syntax tree. |
+| `check/` | Names, types, ownership and borrows; turns the syntax tree into a typed program. |
+| `codegen/` | Typed program to LLVM IR, then machine code and the linked `.exe`. |
+| `command/` | What the `axiom` command does: `build`, and `inspect` for editors. |
 
-## Compiler crates
+## The compiler in Rust
 
 Each crate may only use the ones above it in this list.
 
@@ -48,6 +57,6 @@ Each crate may only use the ones above it in this list.
 
 - File and folder names are lower case with `_`, except `README.md`, `SPEC.md` and `LAYOUT.md`-style documents.
 - Unit tests sit in the `tests/` folder of the crate they test; whole-program tests sit in the root `tests/`.
-- Build output only ever goes to `compiler/target/`, or next to a program into its own `build/` folder.
+- Build output only ever goes to `compiler/target/`, or into a `build/` folder: next to a program, or in the folder of an editor's extension.
 - Build output never goes into git. Each folder where it appears has its own `.gitignore`, so the root stays free of files.
 - No outside Rust packages without a written reason in this file. So far there are none.

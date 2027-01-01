@@ -10,6 +10,8 @@ pub struct File {
 pub struct Item {
     pub public: bool,
     pub kind: ItemKind,
+    /// All of it, from the first word to the last `}`.
+    pub span: Span,
 }
 
 #[derive(Clone, Debug)]

@@ -1,0 +1,150 @@
+error[comment] signs.ax:3:1-4:20
+/* A comment
+^^^^^^^^^^^^
+wrong: Axiom has no `/* */` comments
+fix: start every comment line with `//`
+
+error[number] signs.ax:7:15-7:37
+    let big = 99999999999999999999999
+              ^^^^^^^^^^^^^^^^^^^^^^^
+wrong: this number does not fit into 64 bits
+fix: use a smaller number, or a float such as `1e30`
+
+error[number] signs.ax:8:15-8:33
+    let hex = 0xfffffffffffffffff
+              ^^^^^^^^^^^^^^^^^^^
+wrong: `0xfffffffffffffffff` is not a whole number that fits into 64 bits
+fix: write digits of base 16 only, at most 64 bits
+
+error[number] signs.ax:9:16-9:19
+    let wide = 0b12
+               ^^^^
+wrong: `0b12` is not a whole number that fits into 64 bits
+fix: write digits of base 2 only, at most 64 bits
+
+error[number] signs.ax:10:17-10:19
+    let word = 5abc
+                ^^^
+wrong: `abc` can't follow a number directly
+fix: delete it; to choose a number type, convert: `u8(5)`
+
+error[syntax] signs.ax:11:21
+    let float = 1.5.2
+                    ^
+wrong: expected the name of a field or method, found `2`
+fix: write a name here for a field or method
+
+error[text] signs.ax:12:17-12:26
+    let code = "\u{110000}"
+                ^^^^^^^^^^
+wrong: this is not a character
+fix: write the character's hexadecimal number, such as `\u{1F600}`
+
+error[text] signs.ax:13:18-13:21
+    let empty = "\u{}"
+                 ^^^^
+wrong: this is not a character
+fix: write the character's hexadecimal number, such as `\u{1F600}`
+
+error[text] signs.ax:14:17-14:18
+    let open = "\u41"
+                ^^
+wrong: `\u` has no meaning in a text
+fix: use one of `\n \t \r \0 \" \\ \u{1F600}`; a plain backslash is written `\\`
+
+error[text] signs.ax:15:19-15:20
+    let escape = "\q"
+                  ^^
+wrong: `\q` has no meaning in a text
+fix: use one of `\n \t \r \0 \" \\ \u{1F600}`; a plain backslash is written `\\`
+
+error[unknown-sign] signs.ax:16:18-16:20
+    let single = 'x'
+                 ^^^
+wrong: text is written with double quotes
+fix: replace 16:18-16:20 with `"x"`
+
+error[text] signs.ax:17:18
+    let brace = "}"
+                 ^
+wrong: a plain `}` in a text is written `}}`
+fix: replace 17:18 with `}}`
+
+error[text] signs.ax:18:20-18:21
+    let nothing = "{}"
+                   ^^
+wrong: there is no value between `{` and `}`; a plain `{}` is written `{{}}`
+fix: replace 18:20-18:21 with `{{}}`
+
+error[unknown-sign] signs.ax:19:18-19:25
+    let quotes = `a ${x}`
+                 ^^^^^^^^
+wrong: text is written with double quotes
+fix: replace 19:18-19:25 with `"a {x}"`
+
+error[syntax] signs.ax:20:18
+    let prefix = f"{x}"
+                 ^
+wrong: a text has no `f` in front; every text can hold values in `{ }`
+fix: delete 20:18
+
+error[unknown-sign] signs.ax:21:22
+    let semicolon = 5;
+                     ^
+wrong: Axiom has no `;`; a line break ends a statement
+fix: delete 21:22
+
+error[unknown-sign] signs.ax:22:18-22:19
+    let both = a && b || !c
+                 ^^
+wrong: Axiom has no `&&`; it is written `and`
+fix: replace 22:18-22:19 with `and`
+
+error[unknown-sign] signs.ax:22:23-22:24
+    let both = a && b || !c
+                      ^^
+wrong: Axiom has no `||`; it is written `or`
+fix: replace 22:23-22:24 with `or`
+
+error[unknown-sign] signs.ax:22:26
+    let both = a && b || !c
+                         ^
+wrong: Axiom has no `!`; it is written `not`
+fix: replace 22:26 with `not `
+
+error[unknown-sign] signs.ax:23:22
+    let macro = panic!("no")
+                     ^
+wrong: Axiom has no macros, this is a plain call
+fix: delete 23:22
+
+error[unknown-sign] signs.ax:24:17
+    let money = $5
+                ^
+wrong: `$` has no meaning in Axiom
+fix: delete 24:17
+
+error[unknown-sign] signs.ax:25:14
+    let at = @x
+             ^
+wrong: `@` has no meaning in Axiom
+fix: delete 25:14
+
+error[syntax] signs.ax:26:25
+    let question = a ?? b
+                        ^
+wrong: `b` can't follow this statement on the same line
+fix: start a new line here, or complete the expression
+
+error[text] signs.ax:27:16-29:4
+    let maze = "#..
+               ^^^^
+wrong: a text stays on one line; a line break inside it is written `\n`
+fix: replace 27:16-29:4 with `"#..\n.#.\n..#"`
+
+error[syntax] signs.ax:30:20
+    let after = 1 +
+                   ^
+wrong: expected a value, found the end of the line
+fix: write a value here, or remove what comes before it
+

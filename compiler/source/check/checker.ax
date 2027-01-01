@@ -1,0 +1,342 @@
+// What the checker knows about the whole program.
+
+use check.hints
+use check.library
+use check.names
+use check.program
+use check.suggestions
+use check.types
+use diagnostics.report
+use diagnostics.source
+use syntax.ast
+
+pub const PRELUDE = 0
+pub const MAIN = 1
+
+// What a name outside functions stands for.
+pub enum Definition {
+    Type(int)
+    Interface(int)
+    Function(int)
+    Constant(int)
+}
+
+pub struct Declared {
+    pub definition: Definition
+    pub public: bool
+    pub span: source.Span
+}
+
+pub struct Used {
+    pub module: int
+    pub span: source.Span
+}
+
+pub struct Module {
+    // `net.http`; empty for the program's own file.
+    pub name: str
+    pub library: bool
+    pub file: int
+    pub names: Map[str, Declared]
+    // Modules by the name they have here.
+    pub uses: Map[str, Used]
+}
+
+// A type the compiler knows, as declared in the prelude.
+pub struct Builtin {
+    pub interfaces: List[int]
+    pub methods: List[types.Method]
+}
+
+pub struct Constant {
+    pub module: int
+    pub name: str
+    pub tree: ast.Expr
+    // One or none.
+    pub value: List[program.Value]
+    pub running: bool
+}
+
+// A function body that still has to be checked, by its place in the syntax tree.
+pub struct Body {
+    pub function: int
+    pub module: int
+    pub item: int
+    pub method: int
+}
+
+// A type argument that has to support `Hash`, which depends on the contents of types.
+pub struct Key {
+    pub ty: int
+    pub generic: types.Generic
+    pub generics: List[types.Generic]
+    pub span: source.Span
+}
+
+pub struct Checker {
+    pub files: source.Files
+    pub library: library.Library
+    pub errors: List[report.Message]
+    // Something was given up on before there was any message. Reported if none follows.
+    pub unexplained: Option[source.Span]
+    pub syntax_errors: List[source.Span]
+    pub types: types.Types
+    pub program: program.Program
+    // The prelude is module 0, the program's own file module 1.
+    pub modules: List[Module]
+    pub builtins: Map[str, Builtin]
+    pub constants: List[Constant]
+    pub bodies: List[Body]
+    // Whether the contents of all types are known.
+    pub declared: bool
+    pub keys: List[Key]
+    // What every name stands for, when an editor asks for it.
+    pub names: names.Names
+
+    pub fn error(mut self, own message: report.Message) {
+        self.errors.push(message)
+    }
+
+    // Reports a mistake whose fix is described in words.
+    pub fn words(mut self, own code: str, span: source.Span, own wrong: str, own fix: str) {
+        self.errors.push(report.words(code, span, wrong, fix))
+    }
+
+    // Reports a mistake whose fix is one exact text change.
+    pub fn change(mut self, own code: str, span: source.Span, own wrong: str, at: source.Span, own text: str) {
+        self.errors.push(report.change(code, span, wrong, at, text))
+    }
+
+    // Reports an unknown name. `found` is what it was probably meant to be; without one, `fix` says what to do.
+    pub fn unknown(mut self, span: source.Span, own wrong: str, own found: str, own fix: str) {
+        if found == "" {
+            self.words("unknown-name", span, wrong, fix)
+        } else {
+            self.change("unknown-name", span, wrong, span, found)
+        }
+    }
+
+    // The same for a name that a syntax error may have swallowed the declaration of.
+    pub fn unknown_here(mut self, span: source.Span, own wrong: str, own found: str, own fix: str) {
+        if self.syntax_errors.len() == 0 {
+            self.unknown(span, wrong, found, fix)
+        }
+    }
+
+    // The value of something with a mistake that was reported.
+    pub fn failed(mut self, span: source.Span) -> program.Value {
+        if self.errors.len() == 0 and self.unexplained == none {
+            self.unexplained = some(span)
+        }
+        return program.leaf(program.ValueKind.Error, types.ERROR, span)
+    }
+
+    pub fn text(self, span: source.Span) -> str from self {
+        return self.files.text(span)
+    }
+
+    pub fn note(mut self, span: source.Span, own meaning: names.Meaning) {
+        if self.names.wanted {
+            self.names.uses.push(names.Use(span: span, meaning: meaning))
+        }
+    }
+
+    pub fn at_cursor(self, name: str) -> bool {
+        return self.names.wanted and name == names.CURSOR
+    }
+
+    // The module with this name in `module`, or -1.
+    pub fn module_used(self, module: int, name: str) -> int {
+        return match self.modules[module].uses.get(name) {
+            some(used) => used.module
+            none => -1
+        }
+    }
+
+    // Whether a name of a module may be used in another one although it isn't `pub`.
+    pub fn same_module(self, here: int, module: int) -> bool {
+        return here == module or self.modules[here].library and self.modules[module].library and module != MAIN
+    }
+
+    // The name of the library's module that has this type, when `module` doesn't use it: `net` for an error of `std.http`.
+    pub fn unused_module(self, module: int, ty: int) -> str {
+        let id = self.types.def(ty)
+        if id < 0 {
+            return ""
+        }
+        return self.unused_home(module, id)
+    }
+
+    fn unused_home(self, module: int, id: int) -> str {
+        let home = self.types.defs[id].module
+        if not self.modules[home].library or home == module or home == PRELUDE {
+            return ""
+        }
+        for used in self.modules[module].uses {
+            if used.value.module == home {
+                return ""
+            }
+        }
+        let name = self.modules[home].name.replace("std.", "")
+        if name.contains(".") {
+            return ""
+        }
+        return name
+    }
+
+    // A type as it has to be written in this module: `ui.Window[Message]`.
+    pub fn written(self, module: int, ty: int) -> str {
+        return self.types.show_with(ty, fn(id: int) -> str { return self.written_name(module, id) })
+    }
+
+    fn written_name(self, module: int, id: int) -> str {
+        let name = self.types.defs[id].name
+        let used = self.name_of_module(module, self.types.defs[id].module)
+        if used != "" {
+            return "{used}.{name}"
+        }
+        let unused = self.unused_home(module, id)
+        if unused != "" {
+            return "{unused}.{name}"
+        }
+        return name.clone()
+    }
+
+    // The name that another module has here, or an empty text.
+    pub fn name_of_module(self, here: int, module: int) -> str {
+        if module != here {
+            for used in self.modules[here].uses {
+                if used.value.module == module {
+                    return used.key.clone()
+                }
+            }
+        }
+        return ""
+    }
+
+    // The same with its article, for messages: "an `int`".
+    pub fn a(self, module: int, ty: int) -> str {
+        return types.with_article(self.written(module, ty))
+    }
+
+    // An interface of the prelude.
+    pub fn interface(self, name: str) -> int {
+        match self.modules[PRELUDE].names.get(name) {
+            some(found) => {
+                match found.definition {
+                    Definition.Interface(id) => return id
+                    _ => {}
+                }
+            }
+            none => {}
+        }
+        panic("the prelude has no interface {name}")
+    }
+
+    // Looks up a name in a module, then in the prelude.
+    pub fn lookup(self, module: int, name: str) -> Option[Definition] {
+        match self.modules[module].names.get(name) {
+            some(found) => return some(found.definition)
+            none => {}
+        }
+        match self.modules[PRELUDE].names.get(name) {
+            some(found) => {
+                if found.public {
+                    return some(found.definition)
+                }
+            }
+            none => {}
+        }
+        return none
+    }
+
+    // The type with this name, or -1.
+    pub fn type_named(self, module: int, name: str) -> int {
+        return match self.lookup(module, name) {
+            some(Definition.Type(id)) => id
+            _ => -1
+        }
+    }
+
+    // Looks up `module.name` and reports it when it is missing or private.
+    pub fn lookup_in(mut self, here: int, target: int, name: ast.Name) -> Option[Definition] {
+        if self.at_cursor(name.text) {
+            names.fit_module(mut self, here, target)
+        }
+        let is_library = self.modules[target].library
+        match self.modules[target].names.get(name.text) {
+            some(found) => {
+                // The modules of the standard library may use each other's private parts.
+                if found.public or is_library and self.modules[here].library {
+                    let definition = found.definition
+                    self.note(name.span, names.of(definition))
+                    return some(definition)
+                }
+                // What the library keeps to itself is nobody's business.
+                if not is_library {
+                    let wrong = "`{name.text}` is private to the module `{self.modules[target].name}`"
+                    let fix = "write `pub` before its declaration in {self.files.files[found.span.file].path}"
+                    self.words("private", name.span, wrong, fix)
+                    return none
+                }
+            }
+            none => {}
+        }
+        let wrong = "the module `{self.modules[target].name}` has no `{name.text}`"
+        if is_library {
+            let advice = hints.advice(self.modules[target].name, name.text, "")
+            if advice != "" {
+                self.words("unknown-name", name.span, wrong, advice)
+                return none
+            }
+        }
+        var public = List[str]()
+        for entry in self.modules[target].names {
+            if entry.value.public {
+                public.push(entry.key.clone())
+            }
+        }
+        var found = suggestions.closest(name.text, public)
+        if found == "" {
+            found = self.owner_of_variant(target, name.text)
+        }
+        public.sort()
+        self.unknown(name.span, wrong, found, "use one of its public names: {public.join(", ")}")
+        return none
+    }
+
+    // The variant of an enum that was written without the enum, as it has to be written.
+    fn owner_of_variant(self, module: int, name: str) -> str {
+        for entry in self.modules[module].names {
+            match entry.value.definition {
+                Definition.Type(id) => {
+                    if entry.value.public and self.types.defs[id].variant(name) >= 0 {
+                        return "{entry.key}.{name}"
+                    }
+                }
+                _ => {}
+            }
+        }
+        return ""
+    }
+}
+
+pub fn new_checker(own files: source.Files, own texts: library.Library) -> Checker {
+    let empty = program.Program(modules: List[program.Module](), interfaces: List[program.Interface](), functions: List[program.Function](), closures: List[program.Closure](), main: -1)
+    return Checker(
+        files: files,
+        library: texts,
+        errors: List[report.Message](),
+        unexplained: none,
+        syntax_errors: List[source.Span](),
+        types: types.new_types(),
+        program: empty,
+        modules: List[Module](),
+        builtins: Map[str, Builtin](),
+        constants: List[Constant](),
+        bodies: List[Body](),
+        declared: false,
+        keys: List[Key](),
+        names: names.no_names(),
+    )
+}

@@ -1,0 +1,103 @@
+// The signatures of functions.
+
+use diagnostics.report
+use syntax.ast
+use syntax.habits
+use syntax.parser
+use syntax.statements
+use syntax.token
+use syntax.types
+
+// A function with its body.
+pub fn read(mut p: parser.Parser) -> Result[ast.Function, parser.Failed] {
+    var function = signature(mut p, false)?
+    function.body = some(statements.block(mut p, "to start the function body")?)
+    return ok(function)
+}
+
+// `fn name[T](a: A) -> B from a`, without a body.
+pub fn signature(mut p: parser.Parser, external: bool) -> Result[ast.Function, parser.Failed] {
+    let start = p.span()
+    p.expect(token.Kind.Fn, "to start a function")?
+    let name = p.name("the function")?
+    let generics = generics(mut p)?
+    if p.peek() != token.Kind.OpenParen {
+        p.expect(token.Kind.OpenParen, "to start the parameters")?
+    }
+    let params = params(mut p, false)?
+    var result = Option[ast.Type].none
+    var source = Option[ast.Name].none
+    no_colon_result(mut p)?
+    if p.accept(token.Kind.Arrow) and not habits.no_empty_result(mut p) {
+        result = some(types.read(mut p)?)
+        if p.is_name("from") {
+            p.advance()
+            source = some(p.name("the parameter that the result borrows from")?)
+        }
+    }
+    return ok(ast.Function(name: name, generics: generics, params: params, result: result, source: source, body: none, external: external, span: start.to(p.last_span())))
+}
+
+pub fn no_colon_result(mut p: parser.Parser) -> Result[Unit, parser.Failed] {
+    if p.peek() == token.Kind.Colon {
+        return err(p.fail(report.change("syntax", p.span(), "the result type is written after `->`", p.span(), " ->")))
+    }
+    return ok()
+}
+
+pub fn generics(mut p: parser.Parser) -> Result[List[ast.Generic], parser.Failed] {
+    var generics = List[ast.Generic]()
+    if p.peek() == token.Kind.OpenBracket {
+        p.list(token.Kind.CloseBracket, mut generics, read_generic)?
+    }
+    return ok(generics)
+}
+
+fn read_generic(mut p: parser.Parser, mut generics: List[ast.Generic]) -> Result[Unit, parser.Failed] {
+    let name = p.name("a type parameter")?
+    var bounds = List[ast.Type]()
+    if p.accept(token.Kind.Colon) {
+        bounds.push(types.read(mut p)?)
+        while p.accept(token.Kind.Plus) {
+            bounds.push(types.read(mut p)?)
+        }
+    }
+    generics.push(ast.Generic(name: name, bounds: bounds))
+    return ok()
+}
+
+struct Params {
+    // Types may be left out here; the checker knows more about them.
+    closure: bool
+    list: List[ast.Param]
+}
+
+// Reads `(a: A, mut b: B)`.
+pub fn params(mut p: parser.Parser, closure: bool) -> Result[List[ast.Param], parser.Failed] {
+    var params = Params(closure: closure, list: List[ast.Param]())
+    p.list(token.Kind.CloseParen, mut params, read_param)?
+    return ok(params.list.clone())
+}
+
+fn read_param(mut p: parser.Parser, mut params: Params) -> Result[Unit, parser.Failed] {
+    var mode = p.mode()
+    let name = p.name("a parameter")?
+    if name.text == "self" or params.closure and p.peek() != token.Kind.Colon {
+        params.list.push(ast.Param(mode: mode, name: name, ty: none))
+        return ok()
+    }
+    if p.peek() != token.Kind.Colon {
+        let wrong = "the parameter `{name.text}` has no type"
+        return err(p.fail(report.words("syntax", name.span, wrong, "write its type after it, such as `{name.text}: int`")))
+    }
+    p.advance()
+    if p.peek() == token.Kind.Mut or p.peek() == token.Kind.Own {
+        let span = p.span()
+        let word = token.spelling(p.peek())
+        mode = p.mode()
+        let message = report.words("syntax", span, "`{word}` stands before the parameter's name", "")
+        p.error(message.edit(name.span.before(), "{word} ").edit(span.to(p.span().before()), ""))
+    }
+    params.list.push(ast.Param(mode: mode, name: name, ty: some(types.read(mut p)?)))
+    return ok()
+}

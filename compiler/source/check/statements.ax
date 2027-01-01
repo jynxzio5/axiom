@@ -1,0 +1,456 @@
+// Checks function bodies, statement by statement.
+
+use check.checker
+use check.expressions
+use check.interfaces
+use check.loops
+use check.matches
+use check.mismatch
+use check.places
+use check.program
+use check.scope
+use check.types
+use diagnostics.report
+use diagnostics.source
+use syntax.ast
+
+pub fn check_functions(mut c: checker.Checker, trees: List[List[ast.Item]]) {
+    for i in 0..c.bodies.len() {
+        let place = c.bodies[i]
+        let tree = body_of(trees[place.module][place.item], place.method)
+        if has_syntax_error(c, tree.span) {
+            if c.names.wanted {
+                // An editor wants to know the names while the text is unfinished, but not what follows from the gap.
+                let before = c.errors.len()
+                check_body(mut c, place.function, tree)
+                while c.errors.len() > before {
+                    c.errors.pop()
+                }
+            }
+            continue
+        }
+        let body = check_body(mut c, place.function, tree)
+        c.program.functions[place.function].body.push(body)
+    }
+}
+
+// The body of a function that has one, by its place in the syntax tree.
+fn body_of(item: ast.Item, method: int) -> ast.Block from item {
+    match item.kind {
+        ast.ItemKind.Function(f) => return body_in(f)
+        ast.ItemKind.Struct(tree) => return body_in(tree.methods[method].function)
+        ast.ItemKind.Enum(tree) => return body_in(tree.methods[method].function)
+        ast.ItemKind.Builtin(tree) => return body_in(tree.methods[method].function)
+        ast.ItemKind.Extern(tree) => return body_in(tree.functions[method].function)
+        ast.ItemKind.Interface(tree) => return body_in(tree.methods[method])
+        _ => panic("this has no body")
+    }
+}
+
+fn body_in(f: ast.Function) -> ast.Block from f {
+    match f.body {
+        some(body) => return body
+        none => panic("this has no body")
+    }
+}
+
+fn has_syntax_error(c: checker.Checker, span: source.Span) -> bool {
+    for error in c.syntax_errors {
+        if error.file == span.file and error.start >= span.start and error.start <= span.end {
+            return true
+        }
+    }
+    return false
+}
+
+fn check_body(mut c: checker.Checker, id: int, tree: ast.Block) -> program.Body {
+    let module = c.program.functions[id].module
+    var generics = c.program.functions[id].generics.clone()
+    let needed = interfaces.needed_of_items(c.program.functions[id].name)
+    if module == checker.PRELUDE and needed != "" {
+        for i in 0..generics.len() {
+            generics[i].bounds.push(c.interface(needed))
+        }
+    }
+    let errors = c.errors.len()
+    var f = scope.new_scope(module, generics, c.program.functions[id].result, c.program.functions[id].span)
+    f.source = c.program.functions[id].source
+    for p in c.program.functions[id].params {
+        f.scopes[0].push(scope.Visible(name: p.name.clone(), id: f.locals.len()))
+        f.locals.push(scope.parameter(p))
+    }
+    f.parameters = f.locals.len()
+    let statements = whole_body(mut c, mut f, tree)
+    return program.Body(sound: c.errors.len() == errors, locals: f.locals.clone(), block: statements)
+}
+
+// Checks the body of a function or closure, and that it always returns what it should.
+pub fn whole_body(mut c: checker.Checker, mut f: scope.Scope, tree: ast.Block) -> List[program.Statement] {
+    var statements = List[program.Statement]()
+    let ends = open_block(mut c, mut f, tree, mut statements)
+    if not ends and f.result != types.UNIT and f.result != types.ERROR {
+        missing_return(mut c, f, tree, ends_in_nothing(statements))
+    }
+    return statements
+}
+
+fn ends_in_nothing(statements: List[program.Statement]) -> bool {
+    if statements.len() == 0 {
+        return false
+    }
+    return match statements[statements.len() - 1] {
+        program.Statement.Value(value) => value.ty == types.UNIT
+        _ => false
+    }
+}
+
+fn missing_return(mut c: checker.Checker, f: scope.Scope, tree: ast.Block, no_value: bool) {
+    let last = source.Span(file: tree.span.file, start: tree.span.end - 1, end: tree.span.end)
+    let wrong = "this function can reach its end without returning {c.a(f.module, f.result)}"
+    var message = report.words("missing-return", last, wrong, "add a `return` with a value before this `}}`")
+    if tree.statements.len() > 0 {
+        let statement = tree.statements[tree.statements.len() - 1]
+        match statement.kind {
+            // The habit of leaving out the last `return`.
+            ast.StmtKind.Expr(_) => {
+                if not no_value {
+                    message = report.change("missing-return", statement.span, "this value is not returned; `return` is always written", statement.span.before(), "return ")
+                }
+            }
+            ast.StmtKind.Match(_) => {
+                message = report.words("missing-return", statement.span, wrong, "write `return` in front of this `match` if its cases are values, or `return` in every case")
+            }
+            _ => {}
+        }
+    }
+    var i = 0
+    while i < c.errors.len() {
+        if c.errors[i].code == "unused-value" and c.errors[i].span == message.span {
+            c.errors.remove(i)
+        } else {
+            i += 1
+        }
+    }
+    c.error(message)
+}
+
+// Checks a block with names of its own and adds its statements to `out`. Returns whether its end is never reached.
+pub fn block(mut c: checker.Checker, mut f: scope.Scope, tree: ast.Block, mut out: List[program.Statement]) -> bool {
+    f.open()
+    let ends = open_block(mut c, mut f, tree, mut out)
+    f.close()
+    return ends
+}
+
+fn open_block(mut c: checker.Checker, mut f: scope.Scope, tree: ast.Block, mut out: List[program.Statement]) -> bool {
+    var ends = false
+    for statement in tree.statements {
+        if ends {
+            c.words("unreachable", statement.span, "this is never reached", "delete it, or move it before the statement that leaves this block")
+            break
+        }
+        ends = check(mut c, mut f, statement, mut out)
+    }
+    return ends
+}
+
+fn check(mut c: checker.Checker, mut f: scope.Scope, statement: ast.Stmt, mut out: List[program.Statement]) -> bool {
+    match statement.kind {
+        ast.StmtKind.Let(tree) => return check_let(mut c, mut f, statement, tree, mut out)
+        ast.StmtKind.Assign(tree) => {
+            assign(mut c, mut f, tree, mut out)
+            return false
+        }
+        ast.StmtKind.Return(value) => {
+            match value {
+                some(tree) => {
+                    let result = returned(mut c, mut f, tree)
+                    out.push(program.Statement.Return(some(result), statement.span))
+                }
+                none => {
+                    if f.result != types.UNIT and f.result != types.ERROR {
+                        c.words("type-mismatch", statement.span, "this function returns {c.a(f.module, f.result)}, but there is no value here", "write the value after `return`")
+                    }
+                    out.push(program.Statement.Return(none, statement.span))
+                }
+            }
+            return true
+        }
+        ast.StmtKind.If(tree) => {
+            let condition = expressions.expect(mut c, mut f, tree.condition, types.BOOL)
+            var then = List[program.Statement]()
+            var otherwise = List[program.Statement]()
+            let then_ends = block(mut c, mut f, tree.then, mut then)
+            let else_ends = match tree.otherwise {
+                ast.Else.Nothing => false
+                ast.Else.Block(inner) => block(mut c, mut f, inner, mut otherwise)
+                ast.Else.If(inner) => check(mut c, mut f, inner[0], mut otherwise)
+            }
+            out.push(program.Statement.If(program.If(condition: condition, then: then, otherwise: otherwise)))
+            return then_ends and else_ends
+        }
+        ast.StmtKind.While(tree, body_tree) => {
+            let condition = expressions.expect(mut c, mut f, tree, types.BOOL)
+            let forever = match tree.kind {
+                ast.ExprKind.Bool(true) => true
+                _ => false
+            }
+            var body = List[program.Statement]()
+            f.loops += 1
+            block(mut c, mut f, body_tree, mut body)
+            f.loops -= 1
+            let ends = forever and not loops.has_break(body)
+            out.push(program.Statement.While(condition, body))
+            return ends
+        }
+        ast.StmtKind.For(tree) => {
+            loops.check(mut c, mut f, tree, mut out)
+            return false
+        }
+        ast.StmtKind.Match(tree) => {
+            let matched = matches.check(mut c, mut f, tree, types.ANY, statement.span, false)
+            out.push(program.Statement.Value(matched.value.clone()))
+            return matched.ends
+        }
+        ast.StmtKind.Break => {
+            outside_loop(mut c, f, "break", statement.span)
+            out.push(program.Statement.Break(statement.span))
+            return true
+        }
+        ast.StmtKind.Continue => {
+            outside_loop(mut c, f, "continue", statement.span)
+            out.push(program.Statement.Continue(statement.span))
+            return true
+        }
+        ast.StmtKind.Expr(tree) => {
+            let value = expressions.check(mut c, mut f, tree, types.ANY)
+            let ends = value.ty == types.NEVER
+            unused(mut c, f, value)
+            out.push(program.Statement.Value(value))
+            return ends
+        }
+    }
+}
+
+fn outside_loop(mut c: checker.Checker, f: scope.Scope, word: str, span: source.Span) {
+    if f.loops == 0 {
+        c.words("loop", span, "`{word}` stands outside a loop", "delete it, or use `return` to leave the function")
+    }
+}
+
+fn check_let(mut c: checker.Checker, mut f: scope.Scope, statement: ast.Stmt, tree: ast.Let, mut out: List[program.Statement]) -> bool {
+    f.declaring = tree.name.text.clone()
+    var value = expressions.check(mut c, mut f, tree.value, types.ANY)
+    f.declaring = ""
+    if tree.mutable {
+        places.take(mut c, mut f, mut value)
+    } else {
+        places.take_or_borrow(mut c, mut f, mut value)
+    }
+    let never = value.ty == types.NEVER
+    if value.ty == types.UNIT {
+        let start = statement.span.start.min(value.span.start)
+        let words = source.Span(file: value.span.file, start: start, end: value.span.start)
+        c.change("type-mismatch", value.span, "this call returns nothing that a variable could hold", words, "")
+    }
+    let kind = match value.owned or c.types.is_copy(value.ty) {
+        true => program.LocalKind.Owned
+        false => program.LocalKind.Borrowed
+    }
+    let word = source.Span(file: statement.span.file, start: statement.span.start, end: statement.span.start + 3)
+    let id = scope.declare(mut c, mut f, tree.name.text, tree.name.span, value.ty, kind, word, tree.mutable)
+    out.push(program.Statement.Let(id, value))
+    return never
+}
+
+// Reports values that a statement throws away but shouldn't.
+pub fn unused(mut c: checker.Checker, f: scope.Scope, value: program.Value) {
+    let ty = value.ty
+    if c.types.has_error(ty) or ty == types.UNIT or ty == types.NEVER {
+        return
+    }
+    let failure = c.types.failure(ty)
+    if failure != types.ANY {
+        let wrong = "this can fail with `{c.written(f.module, failure)}`, and the failure is ignored"
+        if c.types.failure(f.result) == failure {
+            c.change("unused-result", value.span, wrong, value.span.after(), "?")
+        } else {
+            c.words("unused-result", value.span, wrong, "handle both cases: `match ... {{ ok(_) => ...` and `err(e) => ... }}`")
+        }
+        return
+    }
+    if c.types.is_library(ty, "std.http", "Request") {
+        c.change("unused-value", value.span, "nothing sends this request", value.span.after(), ".send()")
+    } else if c.types.is_library(ty, "std.http", "Server") {
+        let wrong = "nothing keeps this server, so the program would wait right here until it was stopped"
+        c.words("unused-value", value.span, wrong, "keep it with `let server = ...`, and call `server.wait()` where the program has nothing else to do")
+    } else if c.types.is_library(ty, "std.thread", "Thread") {
+        let wrong = "nothing keeps this thread, so the program would wait right here until it has ended"
+        c.words("unused-value", value.span, wrong, "keep it, such as in `let worker = ...`, or `push` it to a list; the program waits for it where that is freed")
+    } else if not does_something(value) {
+        c.words("unused-value", value.span, "this value is not used", "delete it, or use it, such as in `let x = ...` or `return ...`")
+    }
+}
+
+fn does_something(value: program.Value) -> bool {
+    return match value.kind {
+        program.ValueKind.Call(_) => true
+        program.ValueKind.Try => true
+        program.ValueKind.Match(_) => true
+        _ => false
+    }
+}
+
+fn returned(mut c: checker.Checker, mut f: scope.Scope, tree: ast.Expr) -> program.Value {
+    if f.result == types.UNIT {
+        let value = expressions.check(mut c, mut f, tree, types.ANY)
+        if value.ty != types.UNIT and value.ty != types.NEVER and value.ty != types.ERROR {
+            let wrong = "this function has no result type, but returns {c.a(f.module, value.ty)}"
+            let ty = c.written(f.module, value.ty)
+            // The same mistake at every `return` is one mistake.
+            f.result = types.ERROR
+            match f.closure {
+                some(head) => c.change("type-mismatch", value.span, wrong, head.after(), " -> {ty}")
+                none => c.words("type-mismatch", value.span, wrong, "write `-> {ty}` after the parameters, or return without a value")
+            }
+        }
+        return value
+    }
+    var value = expressions.expect(mut c, mut f, tree, f.result)
+    if f.source < 0 {
+        places.take(mut c, mut f, mut value)
+    } else {
+        check_borrowed_result(mut c, f, value)
+    }
+    return value
+}
+
+// In a function with `from`, the result must be a borrow, a plain copy or a fixed text.
+fn check_borrowed_result(mut c: checker.Checker, f: scope.Scope, value: program.Value) {
+    if c.types.has_error(value.ty) or c.types.is_copy(value.ty) {
+        return
+    }
+    match value.kind {
+        program.ValueKind.Text(_) => return
+        program.ValueKind.Match(_) => {
+            for arm in value.arms {
+                for result in arm.value {
+                    check_borrowed_result(mut c, f, result)
+                }
+            }
+            return
+        }
+        program.ValueKind.Variant(_) => {
+            for part in value.parts {
+                check_borrowed_result(mut c, f, part)
+            }
+            return
+        }
+        _ => {}
+    }
+    if value.owned {
+        let name = f.locals[f.source].name
+        let fix = "return a part of `{name}`, or remove `from {name}` from the signature and return values of your own"
+        c.words("borrow", value.span, "this is a new value, but the signature promises a borrow `from {name}`", fix)
+    }
+}
+
+// Whether a name that is assigned to means nothing yet.
+fn is_new_name(c: checker.Checker, f: scope.Scope, tree: ast.Assign) -> bool {
+    return match tree.target.kind {
+        ast.ExprKind.Name(name) => tree.op == none and f.find(name) < 0 and c.lookup(f.module, name) == none
+        _ => false
+    }
+}
+
+fn assign(mut c: checker.Checker, mut f: scope.Scope, tree: ast.Assign, mut out: List[program.Statement]) {
+    let span = tree.target.span
+    if is_new_name(c, f, tree) {
+        let wrong = "there is no variable `{c.text(span)}` yet"
+        expressions.check(mut c, mut f, tree.value, types.ANY)
+        if c.syntax_errors.len() == 0 {
+            c.change("unknown-name", span, wrong, span.before(), "var ")
+        }
+        return
+    }
+    let place = expressions.check(mut c, mut f, tree.target, types.ANY)
+    if c.types.is_library(place.ty, "std.thread", "Shared") and changes_shared(mut c, mut f, tree, place) {
+        return
+    }
+    let good = places.changeable(mut c, f, place, "changing it")
+    var value = expressions.expect(mut c, mut f, tree.value, place.ty)
+    let all = span.to(value.span)
+    if tree.op == none and is_map_entry(c, place) {
+        let key = place.parts[1]
+        let fixed = "{c.text(place.parts[0].span)}.set({c.text(key.span)}{copy_word(mut c, f, key, false)}, {c.text(value.span)}{copy_word(mut c, f, value, true)})"
+        c.change("one-form", all, "a value is put into a map with `set`", all, fixed)
+        return
+    }
+    match tree.op {
+        some(op) => {
+            if not types.is_number(place.ty) and not c.types.has_error(place.ty) {
+                no_number(mut c, f, op, place, value, all)
+                return
+            }
+        }
+        none => {}
+    }
+    places.take(mut c, mut f, mut value)
+    if good {
+        out.push(program.Statement.Assign(program.Assign(target: place, op: tree.op, value: value)))
+    }
+}
+
+fn is_map_entry(c: checker.Checker, place: program.Value) -> bool {
+    return match place.kind {
+        program.ValueKind.Index => c.types.is_map(place.parts[0].ty)
+        _ => false
+    }
+}
+
+// What has to stand after a value so that a map can keep it. A variable of its own can be given away as it is.
+fn copy_word(mut c: checker.Checker, f: scope.Scope, value: program.Value, movable: bool) -> str {
+    let moves = match value.kind {
+        program.ValueKind.Local(id) => movable and f.locals[id].kind == program.LocalKind.Owned
+        _ => false
+    }
+    if value.owned or moves or c.types.is_copy(value.ty) {
+        return ""
+    }
+    return ".clone()"
+}
+
+fn no_number(mut c: checker.Checker, f: scope.Scope, op: ast.BinaryOp, place: program.Value, value: program.Value, all: source.Span) {
+    let name = c.text(place.span).clone()
+    let wrong = "`{op.sign()}=` needs numbers, but this is {c.a(f.module, place.ty)}"
+    if op == ast.BinaryOp.Add and place.ty == types.STR {
+        let text = "\"{mismatch.piece(c, place)}{mismatch.piece(c, value)}\""
+        c.change("type-mismatch", all, wrong, all, "{name} = {text}")
+    } else if op == ast.BinaryOp.Add and c.types.item(place.ty) != types.ANY {
+        c.words("type-mismatch", place.span, wrong, "add one item with `{name}.push(item)`")
+    } else {
+        c.words("type-mismatch", place.span, wrong, "assign the new value with `=`")
+    }
+}
+
+// Changing what is inside a `Shared` is the usual wish; a whole new `Shared` value is allowed in a `var`. Returns
+// whether this was reported.
+fn changes_shared(mut c: checker.Checker, mut f: scope.Scope, tree: ast.Assign, place: program.Value) -> bool {
+    let errors = c.errors.len()
+    let inner = expressions.check(mut c, mut f, tree.value, types.ANY)
+    if inner.ty != place.ty and not c.types.has_error(inner.ty) {
+        let all = tree.target.span.to(inner.span)
+        let sign = match tree.op {
+            some(op) => op.sign()
+            none => ""
+        }
+        let ty = c.written(f.module, c.types.arguments(place.ty)[0])
+        let text = "{c.text(place.span)}.change(fn(mut value: {ty}) {{ value {sign}= {c.text(inner.span)} }})"
+        c.change("one-form", all, "a `Shared` value changes in a closure, while no other thread can use it", all, text)
+        return true
+    }
+    while c.errors.len() > errors {
+        c.errors.pop()
+    }
+    return false
+}

@@ -1,0 +1,9 @@
+struct User {
+    name: str
+}
+
+fn main() {
+    let user = User(nme: "Ada 😀")
+    print("😀 {user.nam}")
+    print(user.name.len())
+}

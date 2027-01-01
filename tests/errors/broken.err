@@ -1,0 +1,420 @@
+error[syntax] broken.ax:3:14
+use std.fs as
+             ^
+wrong: expected the name of the module here, found the end of the line
+fix: write a name here for the module here
+
+error[syntax] broken.ax:4:16
+use std.env as 5
+               ^
+wrong: expected the name of the module here, found `5`
+fix: write a name here for the module here
+
+error[syntax] broken.ax:6:1-6:4
+type Age = int
+^^^^
+wrong: Axiom has no second names for types
+fix: use the type's own name, or declare a `struct` around it
+
+error[syntax] broken.ax:7:1-7:7
+typedef Name = str
+^^^^^^^
+wrong: Axiom has no second names for types
+fix: use the type's own name, or declare a `struct` around it
+
+error[syntax] broken.ax:8:1-8:4
+impl Point {
+^^^^
+wrong: the methods of a type stand inside its braces
+fix: move them into `struct Name { ... }`; `struct Name: Show { ... }` names an interface
+
+error[syntax] broken.ax:10:1-10:4
+from std use fs
+^^^^
+wrong: Axiom uses whole modules
+fix: write `use std.fs`, and then `fs.read_text(...)`
+
+error[syntax] broken.ax:13:11
+    x: int, y: int
+          ^
+wrong: each field stands on its own line
+fix: start a new line instead of the `,`
+
+error[syntax] broken.ax:14:12
+    public z: int
+           ^
+wrong: expected `:` between the field's name and type, found `z`
+fix: insert `:` at 14:12
+
+error[syntax] broken.ax:15:8
+    w: 5
+       ^
+wrong: expected the name of a type, found `5`
+fix: write a name here for a type
+
+error[syntax] broken.ax:19:18
+    Circle(float), Square(float)
+                 ^
+wrong: each variant stands on its own line
+fix: start a new line instead of the `,`
+
+error[syntax] broken.ax:20:5
+    5
+    ^
+wrong: expected the name of a variant, found `5`
+fix: write a name here for a variant
+
+error[syntax] broken.ax:23:18
+fn references(a: &int, b: *int) {
+                 ^
+wrong: Axiom has no reference types; every parameter that isn't `mut` or `own` is only read
+fix: delete 23:18
+
+error[syntax] broken.ax:23:27
+fn references(a: &int, b: *int) {
+                          ^
+wrong: Axiom has no reference types; every parameter that isn't `mut` or `own` is only read
+fix: delete 23:27
+
+error[syntax] broken.ax:26:21
+fn arguments(x: List<int>) {
+                    ^
+wrong: type arguments are written in `[ ]`
+fix: write `[` instead of `<` and `]` instead of `>`
+
+error[syntax] broken.ax:29:12
+fn no_type(x) {
+           ^
+wrong: the parameter `x` has no type
+fix: write its type after it, such as `x: int`
+
+error[syntax] broken.ax:32:17-32:19
+fn late_mode(x: mut List[int]) {
+                ^^^
+wrong: `mut` stands before the parameter's name
+fix: insert `mut ` at 32:14, and delete 32:17-32:20
+
+error[syntax] broken.ax:35:19
+fn optional(x: int?) -> [int] {
+                  ^
+wrong: a value that may be missing has the type `Option[T]`
+fix: replace 35:16-35:19 with `Option[int]`
+
+error[syntax] broken.ax:35:25
+fn optional(x: int?) -> [int] {
+                        ^
+wrong: a list type is written `List[T]`
+fix: insert `List` at 35:25
+
+error[syntax] broken.ax:43:9
+    let = 5
+        ^
+wrong: expected the name of the variable, found `=`
+fix: write a name here for the variable
+
+error[syntax] broken.ax:44:11
+    foo(1 2)
+          ^
+wrong: expected `,` or `)`, found `2`
+fix: insert `,` at 44:10
+
+error[syntax] broken.ax:45:15
+    let y = 2 3
+              ^
+wrong: `3` can't follow this statement on the same line
+fix: start a new line here, or complete the expression
+
+error[syntax] broken.ax:46:9-46:10
+    let if = 3
+        ^^
+wrong: `if` is a keyword and can't be the name of the variable
+fix: replace 46:9-46:10 with `if_value`
+
+error[syntax] broken.ax:47:23
+    let chain = a < b < c
+                      ^
+wrong: comparisons can't be chained
+fix: insert ` and b` at 47:22
+
+error[operator-order] broken.ax:48:16-48:23
+    let bits = a & 1 == 0
+               ^^^^^^^^
+wrong: `&` and `==` are mixed without parentheses
+fix: say what comes first: insert `(` at 48:16, and insert `)` at 48:21
+
+error[operator-order] broken.ax:49:19-49:30
+    let shifted = a << 2 + b | c
+                  ^^^^^^^^^^^^
+wrong: `<<` and `|` are mixed without parentheses
+fix: say what comes first: insert `(` at 49:19, and insert `)` at 49:29
+
+error[operator-order] broken.ax:49:21-49:28
+    let shifted = a << 2 + b | c
+                    ^^^^^^^^
+wrong: `+` and `<<` are mixed without parentheses
+fix: say what comes first: insert `(` at 49:24, and insert `)` at 49:29
+
+error[syntax] broken.ax:50:18
+    let pair = (1, 2)
+                 ^
+wrong: Axiom has no tuples
+fix: declare a `struct` with a named field for each value
+
+error[syntax] broken.ax:51:20
+    let empty = xs[]
+                   ^
+wrong: there is nothing between `[` and `]`
+fix: write an index such as `[0]`, or a type such as `List[int]()`
+
+error[syntax] broken.ax:52:20-52:21
+    let open = xs[1..]
+                   ^^
+wrong: a range always has a start and an end
+fix: write the end after `..`, such as `1..xs.len()`
+
+error[syntax] broken.ax:53:17
+    for i in 0..=5 {
+                ^
+wrong: a range never includes its end
+fix: write the end plus 1: `0..n + 1`
+
+error[syntax] broken.ax:57:5-57:8
+    else {
+    ^^^^
+wrong: `else` stands on the same line as the `}` before it
+fix: replace 56:6-57:4 with ` `
+
+error[syntax] broken.ax:59:5-59:8
+    else {
+    ^^^^
+wrong: this `else` has no `if`
+fix: put `else` on the same line as the `}` of its `if`
+
+error[syntax] broken.ax:62:9-62:12
+        else => 1
+        ^^^^
+wrong: the case for everything else is written `_`
+fix: replace 62:9-62:12 with `_`
+
+error[syntax] broken.ax:63:11
+        1 | 2 => 3
+          ^
+wrong: a case has one pattern and no condition
+fix: write one case per pattern, and conditions as an `if` inside the case
+
+error[syntax] broken.ax:64:9-64:14
+        "a{b}" => 3
+        ^^^^^^
+wrong: a pattern can't contain a `{value}`
+fix: use `_` or a name here and compare with `if` in the case
+
+error[syntax] broken.ax:65:11-65:12
+        x if x > 3 => 4
+          ^^
+wrong: a case has one pattern and no condition
+fix: write one case per pattern, and conditions as an `if` inside the case
+
+error[syntax] broken.ax:66:9
+        + => 5
+        ^
+wrong: `+` is not a pattern
+fix: write a variant such as `some(x)`, a literal, a name, or `_` for everything else
+
+error[syntax] broken.ax:67:12-67:13
+        -1 -> 6
+           ^^
+wrong: a case is written with `=>`
+fix: replace 67:12-67:13 with `=>`
+
+error[syntax] broken.ax:68:10
+        2: 7
+         ^
+wrong: a case is written with `=>`
+fix: replace 68:10 with `=>`
+
+error[syntax] broken.ax:69:15
+        3 => 8,
+              ^
+wrong: a case ends with the line, without `,`
+fix: delete 69:15
+
+error[syntax] broken.ax:71:5-71:6
+    do {
+    ^^
+wrong: Axiom has no `do` loop
+fix: write `while true { ... }` and leave it with `break`
+
+error[syntax] broken.ax:74:5-74:9
+    defer close()
+    ^^^^^
+wrong: Axiom has no `defer`
+fix: values are freed by themselves; write other final steps before each `return`
+
+error[syntax] broken.ax:75:5-75:9
+    throw Error("no")
+    ^^^^^
+wrong: Axiom has no exceptions
+fix: let the function return a `Result` and write `return err(...)`
+
+error[syntax] broken.ax:76:5-76:9
+    raise Error("no")
+    ^^^^^
+wrong: Axiom has no exceptions
+fix: let the function return a `Result` and write `return err(...)`
+
+error[syntax] broken.ax:77:5-77:7
+    try {
+    ^^^
+wrong: Axiom has no exceptions
+fix: handle a `Result` with `match`, or pass its error up with `?`
+
+error[syntax] broken.ax:79:5-79:9
+    catch {
+    ^^^^^
+wrong: Axiom has no exceptions
+fix: handle a `Result` with `match`, or pass its error up with `?`
+
+error[syntax] broken.ax:81:5-81:8
+    loop {
+    ^^^^
+wrong: Axiom has no `loop`; it is written `while true`
+fix: replace 81:5-81:8 with `while true`
+
+error[syntax] broken.ax:83:5-83:8
+    elif a {
+    ^^^^
+wrong: Axiom has no `elif`; it is written `else if`
+fix: replace 83:5-83:8 with `else if`
+
+error[syntax] broken.ax:85:5-85:10
+    switch a {
+    ^^^^^^
+wrong: Axiom has no `switch`; it is written `match`
+fix: replace 85:5-85:10 with `match`
+
+error[syntax] broken.ax:87:5-87:7
+    del xs
+    ^^^
+wrong: Axiom has no `del`; it is written `remove`
+fix: replace 87:5-87:7 with `remove`
+
+error[syntax] broken.ax:88:9
+    for i, x in xs {
+        ^
+wrong: a loop has one variable
+fix: count with `for i in 0..xs.len()` and use `xs[i]`; in a map, `for entry in ages` gives `entry.key` and `entry.value`
+
+error[syntax] broken.ax:90:9
+    for (i, x) in xs {
+        ^
+wrong: a loop has one variable
+fix: count with `for i in 0..xs.len()` and use `xs[i]`; in a map, `for entry in ages` gives `entry.key` and `entry.value`
+
+error[syntax] broken.ax:92:9
+    for (i) in xs {
+        ^
+wrong: a loop is written without parentheses
+fix: count with `for i in 0..n { ... }`, or write `while condition { ... }`
+
+error[syntax] broken.ax:94:11-94:13
+    while let some(x) = f() {
+          ^^^
+wrong: Axiom has no `while let`
+fix: write `while true` with a `match` inside whose `none` case is `break`
+
+error[syntax] broken.ax:96:8-96:10
+    if let some(x) = f() {
+       ^^^
+wrong: Axiom has no `if let`
+fix: use `match` with a case for `some(x)` and one for `none`
+
+error[syntax] broken.ax:98:11-98:13
+    while var x = f() {
+          ^^^
+wrong: Axiom has no `while let`
+fix: write `while true` with a `match` inside whose `none` case is `break`
+
+error[syntax] broken.ax:100:18
+    let u = User {
+                 ^
+wrong: a struct is created with parentheses
+fix: replace 100:17-100:18 with `(`, and replace 103:1-103:5 with `)`
+
+error[syntax] broken.ax:104:18
+    let v = User { name: a, age: 3 }
+                 ^
+wrong: a struct is created with parentheses
+fix: replace 104:17-104:19 with `(`, and replace 104:35-104:36 with `)`
+
+error[syntax] broken.ax:105:13-105:15
+    let w = new User(name: a)
+            ^^^
+wrong: a value is created without `new`
+fix: delete 105:13-105:16
+
+error[syntax] broken.ax:106:20
+    let choice = a ? 1 : 2
+                   ^
+wrong: Axiom has no `a ? b : c`
+fix: use `match a { ... }` with a line for `true => b` and one for `false => c`
+
+error[syntax] broken.ax:108:9
+        .len()
+        ^
+wrong: a line break ends the statement, so a line can't start with `.`
+fix: delete 107:18-108:8
+
+error[syntax] broken.ax:109:17-109:18
+    let value = if a { 1 } else { 2 }
+                ^^
+wrong: `if` is a statement and has no value
+fix: use `match condition { true => a, ... }` with one case per line, or a `var` that the `if` sets
+
+error[syntax] broken.ax:110:15
+    let map = {"a": 1}
+              ^
+wrong: a map has no short form with its content
+fix: create an empty one with `Map[str, int]()`, with the types of its keys and values, and add each with `.set(key, value)`
+
+error[syntax] broken.ax:111:17
+    let other = ["a": 1]
+                ^
+wrong: a map has no short form with its content
+fix: create an empty one with `Map[str, int]()`, with the types of its keys and values, and add each with `.set(key, value)`
+
+error[syntax] broken.ax:112:7-112:9
+    f(own x)
+      ^^^
+wrong: `own` is only written in the signature, not in the call
+fix: delete 112:7-112:9
+
+error[syntax] broken.ax:113:16
+    let s = "{x:.2}"
+               ^
+wrong: `:` can't stand here; `{ }` holds one value and no format
+fix: keep only the value, and format it with a method such as `x.fixed(2)`
+
+error[syntax] broken.ax:114:19
+    let pointer = &x
+                  ^
+wrong: Axiom has no `&`; reading borrows by itself, and changing is written `mut`
+fix: delete 114:19
+
+error[one-form] broken.ax:115:5-115:13
+    x = x + 1
+    ^^^^^^^^^
+wrong: `x` is repeated; changing a value has one form
+fix: replace 115:5-115:13 with `x += 1`
+
+error[syntax] broken.ax:116:11-116:26
+    let xs: List[int] = []
+          ^^^^^^^^^^^^^^^^
+wrong: an empty list is written with its type, and a variable without
+fix: replace 116:11-116:26 with ` = List[int]()`
+
+error[syntax] broken.ax:117:10-117:20
+    let z: List[int] = [1]
+         ^^^^^^^^^^^
+wrong: the type of `z` is not written, it comes from the value
+fix: delete 117:10-117:20
+

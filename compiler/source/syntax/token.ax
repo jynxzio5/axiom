@@ -1,0 +1,208 @@
+// The tokens of Axiom: words, signs, names, numbers and texts.
+
+use diagnostics.source
+
+pub enum Kind {
+    Name
+    Int
+    Float
+    Text
+    // A line break ends a statement, so it is a token. Inside `( )` and `[ ]` it means nothing and is left out.
+    Newline
+    End
+    // Words.
+    And
+    As
+    Break
+    Const
+    Continue
+    Else
+    Enum
+    Extern
+    False
+    Fn
+    For
+    If
+    In
+    Interface
+    Let
+    Match
+    Mut
+    Not
+    Or
+    Own
+    Pub
+    Return
+    Struct
+    True
+    Unsafe
+    Use
+    Var
+    While
+    // Signs.
+    OpenParen
+    CloseParen
+    OpenBracket
+    CloseBracket
+    OpenBrace
+    CloseBrace
+    Comma
+    Colon
+    Dot
+    DotDot
+    Arrow
+    FatArrow
+    Question
+    Equal
+    EqualEqual
+    NotEqual
+    Less
+    LessEqual
+    Greater
+    GreaterEqual
+    Plus
+    Minus
+    Star
+    Slash
+    Percent
+    PlusEqual
+    MinusEqual
+    StarEqual
+    SlashEqual
+    PercentEqual
+    Ampersand
+    Pipe
+    Caret
+    ShiftLeft
+    ShiftRight
+}
+
+pub struct Token {
+    pub kind: Kind
+    pub span: source.Span
+    pub content: Content
+}
+
+// What a number or text token stands for. A name is the source text at its place.
+pub enum Content {
+    Nothing
+    Int(u64)
+    Float(float)
+    Text(List[Part])
+}
+
+// A piece of a text token.
+pub enum Part {
+    Text(str)
+    // The tokens of a `{value}`: their number in `Lexer.streams`.
+    Value(int)
+}
+
+// The keyword with this spelling.
+pub fn keyword(word: str) -> Option[Kind] {
+    return match word {
+        "and" => some(Kind.And)
+        "as" => some(Kind.As)
+        "break" => some(Kind.Break)
+        "const" => some(Kind.Const)
+        "continue" => some(Kind.Continue)
+        "else" => some(Kind.Else)
+        "enum" => some(Kind.Enum)
+        "extern" => some(Kind.Extern)
+        "false" => some(Kind.False)
+        "fn" => some(Kind.Fn)
+        "for" => some(Kind.For)
+        "if" => some(Kind.If)
+        "in" => some(Kind.In)
+        "interface" => some(Kind.Interface)
+        "let" => some(Kind.Let)
+        "match" => some(Kind.Match)
+        "mut" => some(Kind.Mut)
+        "not" => some(Kind.Not)
+        "or" => some(Kind.Or)
+        "own" => some(Kind.Own)
+        "pub" => some(Kind.Pub)
+        "return" => some(Kind.Return)
+        "struct" => some(Kind.Struct)
+        "true" => some(Kind.True)
+        "unsafe" => some(Kind.Unsafe)
+        "use" => some(Kind.Use)
+        "var" => some(Kind.Var)
+        "while" => some(Kind.While)
+        _ => none
+    }
+}
+
+pub fn is_keyword(kind: Kind) -> bool {
+    return keyword(spelling(kind)) != none
+}
+
+// The spelling of a keyword or sign; empty for other tokens.
+pub fn spelling(kind: Kind) -> str {
+    return match kind {
+        Kind.And => "and"
+        Kind.As => "as"
+        Kind.Break => "break"
+        Kind.Const => "const"
+        Kind.Continue => "continue"
+        Kind.Else => "else"
+        Kind.Enum => "enum"
+        Kind.Extern => "extern"
+        Kind.False => "false"
+        Kind.Fn => "fn"
+        Kind.For => "for"
+        Kind.If => "if"
+        Kind.In => "in"
+        Kind.Interface => "interface"
+        Kind.Let => "let"
+        Kind.Match => "match"
+        Kind.Mut => "mut"
+        Kind.Not => "not"
+        Kind.Or => "or"
+        Kind.Own => "own"
+        Kind.Pub => "pub"
+        Kind.Return => "return"
+        Kind.Struct => "struct"
+        Kind.True => "true"
+        Kind.Unsafe => "unsafe"
+        Kind.Use => "use"
+        Kind.Var => "var"
+        Kind.While => "while"
+        Kind.OpenParen => "("
+        Kind.CloseParen => ")"
+        Kind.OpenBracket => "["
+        Kind.CloseBracket => "]"
+        Kind.OpenBrace => "{{"
+        Kind.CloseBrace => "}}"
+        Kind.Comma => ","
+        Kind.Colon => ":"
+        Kind.Dot => "."
+        Kind.DotDot => ".."
+        Kind.Arrow => "->"
+        Kind.FatArrow => "=>"
+        Kind.Question => "?"
+        Kind.Equal => "="
+        Kind.EqualEqual => "=="
+        Kind.NotEqual => "!="
+        Kind.Less => "<"
+        Kind.LessEqual => "<="
+        Kind.Greater => ">"
+        Kind.GreaterEqual => ">="
+        Kind.Plus => "+"
+        Kind.Minus => "-"
+        Kind.Star => "*"
+        Kind.Slash => "/"
+        Kind.Percent => "%"
+        Kind.PlusEqual => "+="
+        Kind.MinusEqual => "-="
+        Kind.StarEqual => "*="
+        Kind.SlashEqual => "/="
+        Kind.PercentEqual => "%="
+        Kind.Ampersand => "&"
+        Kind.Pipe => "|"
+        Kind.Caret => "^"
+        Kind.ShiftLeft => "<<"
+        Kind.ShiftRight => ">>"
+        _ => ""
+    }
+}

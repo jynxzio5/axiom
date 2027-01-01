@@ -1,0 +1,9 @@
+use std.unicode
+
+fn main() {
+    for sign in "aZ_9-ßЖ中あ½٣€😀".chars() {
+        let code = unicode.codes(sign)[0]
+        print("{sign} letter: {unicode.is_letter(code)}, number: {unicode.is_number(code)}")
+    }
+    print("{unicode.is_letter(0)} {unicode.is_letter(4294967295)} {unicode.is_number(4294967295)}")
+}

@@ -1,0 +1,390 @@
+// Habits from other languages: what an agent may write out of routine, each with the exact Axiom form.
+//
+// Where the meaning is clear, the parser reports the habit and goes on as if it had been written correctly, so that
+// the same run also finds the mistakes after it.
+
+use diagnostics.report
+use diagnostics.source
+use syntax.ast
+use syntax.closures
+use syntax.expressions
+use syntax.parser
+use syntax.statements
+use syntax.token
+use syntax.types
+
+const ONE_VARIABLE = "count with `for i in 0..xs.len()` and use `xs[i]`; in a map, `for entry in ages` gives `entry.key` and `entry.value`"
+
+struct Advice {
+    wrong: str
+    fix: str
+}
+
+// Words that start a statement elsewhere.
+fn about_statement(word: str) -> Option[Advice] {
+    let caught = "handle a `Result` with `match`, or pass its error up with `?`"
+    let thrown = "let the function return a `Result` and write `return err(...)`"
+    return match word {
+        "try" => some(Advice(wrong: "Axiom has no exceptions", fix: caught))
+        "catch" => some(Advice(wrong: "Axiom has no exceptions", fix: caught))
+        "except" => some(Advice(wrong: "Axiom has no exceptions", fix: caught))
+        "throw" => some(Advice(wrong: "Axiom has no exceptions", fix: thrown))
+        "raise" => some(Advice(wrong: "Axiom has no exceptions", fix: thrown))
+        "do" => some(Advice(wrong: "Axiom has no `do` loop", fix: "write `while true {{ ... }}` and leave it with `break`"))
+        "defer" => some(Advice(wrong: "Axiom has no `defer`", fix: "values are freed by themselves; write other final steps before each `return`"))
+        _ => none
+    }
+}
+
+// Words in a function that another word replaces; empty when there is none.
+fn own_word(word: str) -> str {
+    return match word {
+        "loop" => "while true"
+        "mut" => "var"
+        "elif" => "else if"
+        "switch" => "match"
+        "foreach" => "for"
+        "del" => "remove"
+        _ => ""
+    }
+}
+
+// Words outside of functions that another word replaces.
+fn own_declaration(word: str) -> str {
+    return match word {
+        "def" => "fn"
+        "func" => "fn"
+        "function" => "fn"
+        "fun" => "fn"
+        "import" => "use"
+        "using" => "use"
+        "class" => "struct"
+        "record" => "struct"
+        "trait" => "interface"
+        "protocol" => "interface"
+        "public" => "pub"
+        "export" => "pub"
+        "static" => "const"
+        _ => ""
+    }
+}
+
+// The end of a line of code, or of the bracket around an expression.
+fn is_end(kind: token.Kind) -> bool {
+    return match kind {
+        token.Kind.Newline => true
+        token.Kind.CloseBrace => true
+        token.Kind.CloseParen => true
+        token.Kind.CloseBracket => true
+        token.Kind.End => true
+        _ => false
+    }
+}
+
+// `x++` and `x--`
+pub fn is_step(p: parser.Parser) -> bool {
+    let kind = p.peek()
+    return (kind == token.Kind.Plus or kind == token.Kind.Minus) and p.peek_at(1) == kind and is_end(p.peek_at(2))
+}
+
+pub fn step(mut p: parser.Parser, own target: ast.Expr) -> ast.StmtKind {
+    var op = ast.BinaryOp.Subtract
+    if p.peek() == token.Kind.Plus {
+        op = ast.BinaryOp.Add
+    }
+    p.advance()
+    let end = p.advance()
+    let sign = op.sign()
+    let signs = target.span.after().to(end)
+    p.error(report.change("syntax", signs, "Axiom has no `{sign}{sign}`", signs, " {sign}= 1"))
+    return ast.StmtKind.Assign(ast.Assign(target: target, op: some(op), value: ast.Expr(kind: ast.ExprKind.Int(1), span: end)))
+}
+
+// Statements that don't exist here. Returns nothing if the statement is fine so far.
+pub fn foreign_statement(mut p: parser.Parser, start: source.Span) -> Option[Result[ast.StmtKind, parser.Failed]] {
+    if p.peek() == token.Kind.Const {
+        p.error(report.change("syntax", start, "`const` stands outside of functions; a value inside one is declared with `let`", start, "let"))
+        p.replace(token.Kind.Let)
+        match  statements.read(mut p) {
+            ok(statement) => return some(ok(statement.kind.clone()))
+            err(failed) => return some(err(failed))
+        }
+    }
+    if p.peek() == token.Kind.Fn and p.peek_at(1) == token.Kind.Name {
+        return some(closures.inner_function(mut p))
+    }
+    if p.peek() != token.Kind.Name {
+        return none
+    }
+    match p.peek_at(1) {
+        token.Kind.OpenBrace => {}
+        token.Kind.Name => {}
+        token.Kind.Match => {}
+        token.Kind.If => {}
+        _ => return none
+    }
+    let word = p.word().clone()
+    match about_statement(word) {
+        some(advice) => return some(err(p.fail(report.words("syntax", start, advice.wrong.clone(), advice.fix.clone()))))
+        none => {}
+    }
+    let right = own_word(word)
+    if right == "" {
+        return none
+    }
+    return some(err(p.fail(report.change("syntax", start, "Axiom has no `{word}`; it is written `{right}`", start, right.clone()))))
+}
+
+// `if let` and `while let`
+pub fn no_let_condition(mut p: parser.Parser, word: str) -> Result[Unit, parser.Failed] {
+    if p.peek() != token.Kind.Let and p.peek() != token.Kind.Var {
+        return ok()
+    }
+    let fix = match word {
+        "if" => "use `match` with a case for `some(x)` and one for `none`"
+        _ => "write `while true` with a `match` inside whose `none` case is `break`"
+    }
+    return err(p.fail(report.words("syntax", p.span(), "Axiom has no `{word} let`", fix)))
+}
+
+// The part after `for`, when it isn't `name in items`.
+pub fn foreign_loop(mut p: parser.Parser) -> Result[Unit, parser.Failed] {
+    if p.peek() == token.Kind.OpenParen {
+        if p.peek_at(1) == token.Kind.Name and p.peek_at(2) == token.Kind.Comma {
+            return err(p.fail(report.words("syntax", p.span(), "a loop has one variable", ONE_VARIABLE)))
+        }
+        let fix = "count with `for i in 0..n {{ ... }}`, or write `while condition {{ ... }}`"
+        return err(p.fail(report.words("syntax", p.span(), "a loop is written without parentheses", fix)))
+    }
+    if p.peek() == token.Kind.Name and p.peek_at(1) == token.Kind.Comma {
+        return err(p.fail(report.words("syntax", p.span(), "a loop has one variable", ONE_VARIABLE)))
+    }
+    return ok()
+}
+
+// Words in front of a value: `new User(...)` and `f"..."`.
+pub fn foreign_prefix(mut p: parser.Parser) {
+    if p.peek() != token.Kind.Name {
+        return
+    }
+    let span = p.span()
+    if p.peek_at(1) == token.Kind.Name and p.word() == "new" {
+        p.error(report.change("syntax", span, "a value is created without `new`", span.to(p.span_at(1).before()), ""))
+        p.advance()
+    } else if p.peek_at(1) == token.Kind.Text and p.span_at(1).start == span.end {
+        p.error(report.change("syntax", span, "a text has no `{p.word()}` in front; every text can hold values in `{{ }}`", span, ""))
+        p.advance()
+    }
+}
+
+// What became of a value that other languages continue.
+pub enum Suffix {
+    Nothing(ast.Expr)
+    Changed(ast.Expr)
+}
+
+fn plain_arg(own value: ast.Expr) -> ast.Arg {
+    return ast.Arg(mode: ast.Mode.Read, name: none, value: value)
+}
+
+// Things after a value that continue it in other languages. Returns the value as Axiom writes it.
+pub fn foreign_suffix(mut p: parser.Parser, own value: ast.Expr) -> Result[Suffix, parser.Failed] {
+    let start = value.span
+    match p.peek() {
+        // `x as float`
+        token.Kind.As => {
+            p.advance()
+            let ty = types.read(mut p)?
+            let span = start.to(p.last_span())
+            let text = "{p.text(ty.span)}({p.text(start)})"
+            p.error(report.change("syntax", span, "a number is converted by calling its new type", span, text))
+            let place = ty.span
+            let callee = ast.Expr(kind: ast.ExprKind.Type(ty), span: place)
+            return ok(Suffix.Changed(ast.Expr(kind: ast.ExprKind.Call([callee], [plain_arg(value)]), span: span)))
+        }
+        // `User { name: "Ada" }`
+        token.Kind.OpenBrace => {
+            let type_name = match value.kind {
+                ast.ExprKind.Name(name) => ast.starts_large(name)
+                _ => false
+            }
+            if type_name and starts_field(p) {
+                let args = braced_fields(mut p, start)?
+                return ok(Suffix.Changed(ast.Expr(kind: ast.ExprKind.Call([value], args), span: start.to(p.last_span()))))
+            }
+        }
+        // `key in ages` and `key not in ages`
+        token.Kind.In => return contains(mut p, value, false)
+        token.Kind.Not => {
+            if p.peek_at(1) == token.Kind.In {
+                p.advance()
+                return contains(mut p, value, true)
+            }
+        }
+        _ => {}
+    }
+    return ok(Suffix.Nothing(value))
+}
+
+// Reads `{ name: "Ada" }` after the name of a struct.
+fn braced_fields(mut p: parser.Parser, name: source.Span) -> Result[List[ast.Arg], parser.Failed] {
+    let open = p.advance()
+    var args = List[ast.Arg]()
+    while true {
+        p.skip_newlines()
+        if p.peek() == token.Kind.CloseBrace {
+            break
+        }
+        args.push(expressions.argument(mut p)?)
+        p.skip_newlines()
+        if not p.accept(token.Kind.Comma) and p.peek() != token.Kind.CloseBrace {
+            p.expect(token.Kind.CloseBrace, "after the last field")?
+        }
+    }
+    let last = p.last_span()
+    // The spaces inside the braces go with them.
+    let inside = p.text(open.after().to(p.span()))
+    var spaces = 0
+    while inside[spaces..spaces + 1] == " " {
+        spaces += 1
+    }
+    var gap = name.after().to(open)
+    gap.end += spaces
+    var close = p.advance()
+    let between = last.after().to(close)
+    if p.text(between).replace("}}", "").replace(" ", "") == "" {
+        close = between
+    }
+    let message = report.words("syntax", open, "a struct is created with parentheses", "")
+    p.error(message.edit(gap, "(").edit(close, ")"))
+    return ok(args)
+}
+
+fn contains(mut p: parser.Parser, own value: ast.Expr, negated: bool) -> Result[Suffix, parser.Failed] {
+    let word = p.advance()
+    let items = expressions.postfix(mut p)?
+    let span = value.span.to(p.last_span())
+    var text = "{p.text(items.span)}.contains({p.text(value.span)})"
+    if negated {
+        text = "not {text}"
+    }
+    p.error(report.change("syntax", word, "a list, map or text is asked with `contains`", span, text))
+    let callee = ast.Expr(kind: ast.ExprKind.Member([items], ast.Name(text: "contains", span: word)), span: span)
+    let call = ast.Expr(kind: ast.ExprKind.Call([callee], [plain_arg(value)]), span: span)
+    if negated {
+        return ok(Suffix.Changed(ast.Expr(kind: ast.ExprKind.Not([call]), span: span)))
+    }
+    return ok(Suffix.Changed(call))
+}
+
+// `{"a": 1}` and `["a": 1]`
+pub fn no_map_literal(mut p: parser.Parser, span: source.Span) -> parser.Failed {
+    let fix = "create an empty one with `Map[str, int]()`, with the types of its keys and values, and add each with `.set(key, value)`"
+    return p.fail(report.words("syntax", span, "a map has no short form with its content", fix))
+}
+
+// Whether a `{` is followed by `name:`, possibly on the next line.
+fn starts_field(p: parser.Parser) -> bool {
+    var at = 1
+    if p.peek_at(1) == token.Kind.Newline {
+        at = 2
+    }
+    return p.peek_at(at) == token.Kind.Name and p.peek_at(at + 1) == token.Kind.Colon
+}
+
+// `a ? b : c`, seen at the `?`.
+pub fn is_choice(p: parser.Parser) -> bool {
+    let value = match p.peek_at(1) {
+        token.Kind.Int => true
+        token.Kind.Float => true
+        token.Kind.Text => true
+        token.Kind.Name => true
+        token.Kind.True => true
+        token.Kind.False => true
+        token.Kind.OpenParen => true
+        _ => false
+    }
+    return value and p.span().start > p.last_span().end
+}
+
+// `->` or `:` where a case has `=>`.
+pub fn case_arrow(mut p: parser.Parser) -> Result[Unit, parser.Failed] {
+    if p.peek() == token.Kind.Arrow or p.peek() == token.Kind.Colon {
+        let span = p.advance()
+        p.error(report.change("syntax", span, "a case is written with `=>`", span, "=>"))
+        return ok()
+    }
+    p.expect(token.Kind.FatArrow, "after the pattern")?
+    return ok()
+}
+
+// `age: int = 5`
+pub fn no_default(mut p: parser.Parser) -> Result[Unit, parser.Failed] {
+    if p.peek() == token.Kind.Equal {
+        let start = p.last_span().after()
+        p.advance()
+        expressions.read(mut p)?
+        let span = start.to(p.last_span())
+        p.error(report.words("syntax", span, "a field has no default value", "give the value where the struct is created").edit(span, ""))
+    }
+    return ok()
+}
+
+// `-> void`, seen after the arrow.
+pub fn no_empty_result(mut p: parser.Parser) -> bool {
+    let next = p.peek_at(1)
+    if p.peek() != token.Kind.Name or next != token.Kind.OpenBrace and next != token.Kind.Newline {
+        return false
+    }
+    if not ["void", "None", "Unit", "unit", "Nothing"].contains(p.word()) {
+        return false
+    }
+    let arrow = p.span_at(-2).after().to(p.span())
+    p.advance()
+    p.error(report.change("syntax", arrow, "a function without a result has no `->`", arrow, ""))
+    return true
+}
+
+// `List[int] = []` after a variable's name: the type belongs to the value. The type's span starts at its `:`.
+pub fn typed_empty_list(mut p: parser.Parser, ty: ast.Type, mut value: ast.Expr) -> bool {
+    match value.kind {
+        ast.ExprKind.List(items) => {
+            if items.len() > 0 {
+                return false
+            }
+        }
+        _ => return false
+    }
+    let span = ty.span.to(value.span)
+    var place = ty.span
+    while p.text(place).starts_with(":") or p.text(place).starts_with(" ") {
+        place.start += 1
+    }
+    let text = " = {p.text(place)}()"
+    p.error(report.change("syntax", span, "an empty list is written with its type, and a variable without", span, text))
+    var written = ty.clone()
+    written.span = place
+    value.kind = ast.ExprKind.Call([ast.Expr(kind: ast.ExprKind.Type(written), span: place)], List[ast.Arg]())
+    return true
+}
+
+// Words that start a declaration elsewhere. Returns false when the word is none of them.
+pub fn foreign_item(mut p: parser.Parser) -> bool {
+    let word = p.word().clone()
+    let start = p.span()
+    let right = own_declaration(word)
+    if right != "" {
+        p.error(report.change("syntax", start, "Axiom has no `{word}`; it is written `{right}`", start, right.clone()))
+        return true
+    }
+    let no_alias = "use the type's own name, or declare a `struct` around it"
+    let advice = match word {
+        "impl" => Advice(wrong: "the methods of a type stand inside its braces", fix: "move them into `struct Name {{ ... }}`; `struct Name: Show {{ ... }}` names an interface")
+        "from" => Advice(wrong: "Axiom uses whole modules", fix: "write `use std.fs`, and then `fs.read_text(...)`")
+        "type" => Advice(wrong: "Axiom has no second names for types", fix: no_alias)
+        "typedef" => Advice(wrong: "Axiom has no second names for types", fix: no_alias)
+        _ => return false
+    }
+    p.error(report.words("syntax", start, advice.wrong.clone(), advice.fix.clone()))
+    return true
+}

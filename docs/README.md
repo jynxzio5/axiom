@@ -6,6 +6,7 @@ A general-purpose language for AI agents to write: the fewest total tokens to wo
 axiom check main.ax     finds every mistake, with the exact fix; --json for tools
 axiom build main.ax     writes build/main.exe next to the program
 axiom run main.ax a b   builds and runs it with the arguments a and b
+axiom source std.json   shows a module of the standard library
 ```
 
 | Read this | For |
@@ -14,6 +15,7 @@ axiom run main.ax a b   builds and runs it with the arguments a and b
 | [The standard library](library/STD.md) | all functions and methods |
 | [User interfaces](library/UI.md) | windows with buttons, inputs and lists |
 | [The network](library/NET.md) | web requests, web servers, JSON and plain connections |
+| [VS Code](../editors/vscode/README.md) | the extension for VS Code and Cursor |
 | [Folder layout](architecture/LAYOUT.md) | where everything belongs |
 | [The compiler](architecture/COMPILER.md) | how a program becomes native code |
 | [Roadmap](roadmap/ROADMAP.md) | what comes next |
