@@ -1,0 +1,48 @@
+// words <file> [number] prints the most frequent words of a text, 5 if there is no number.
+
+use std.env
+use std.fs
+
+fn count_words(text: str) -> Map[str, int] {
+    var counts = Map[str, int]()
+    for line in text.lines() {
+        for part in line.to_lower().split(" ") {
+            let word = part.replace(".", "").replace(",", "")
+            if word != "" {
+                let before = counts.get(word).unwrap_or(0)
+                counts.set(word, before + 1)
+            }
+        }
+    }
+    return counts
+}
+
+fn most_frequent(counts: Map[str, int], number: int) -> List[str] {
+    var words = counts.keys()
+    words.sort_by(fn(word: str) -> int { return -counts[word] })
+    return words[0..number.min(words.len())].clone()
+}
+
+fn main() {
+    let args = env.args()
+    if args.len() == 0 {
+        eprint("usage: words <file> [number]")
+        env.exit(2)
+    }
+    let number = match args.len() {
+        1 => 5
+        _ => args[1].parse_int().unwrap_or(5).max(0)
+    }
+    match fs.read_text(args[0]) {
+        ok(text) => {
+            let counts = count_words(text)
+            for word in most_frequent(counts, number) {
+                print("{counts[word]} {word}")
+            }
+        }
+        err(e) => {
+            eprint("{e}")
+            env.exit(1)
+        }
+    }
+}

@@ -52,13 +52,17 @@ pub struct Checker<'a> {
     pub constants: Vec<Constant>,
     /// Function bodies that still have to be checked.
     pub bodies: Vec<(FunctionId, ast::Block)>,
+    /// Whether the contents of all types are known.
+    pub declared: bool,
+    /// Type arguments that have to support `Hash`, which depends on the contents of types.
+    pub keys: Vec<(Ty, GenericDef, Vec<GenericDef>, Span)>,
 }
 
 /// Two list methods ask something of the items, which `builtin List[T]` has no way to say.
 pub fn needed_of_items(method: &str) -> Option<&'static str> {
     match method {
         "List.sort" => Some("Order"),
-        "List.join" => Some("Show"),
+        "List.join" | "Map.show" => Some("Show"),
         _ => None,
     }
 }
@@ -73,11 +77,13 @@ impl<'a> Checker<'a> {
             errors: Vec::new(),
             unexplained: None,
             syntax_errors: Vec::new(),
-            program: Program { modules: Vec::new(), types: Vec::new(), interfaces: Vec::new(), functions: Vec::new(), main: None },
+            program: Program { modules: Vec::new(), types: Vec::new(), interfaces: Vec::new(), functions: Vec::new(), closures: Vec::new(), main: None },
             modules: Vec::new(),
             builtins: HashMap::new(),
             constants: Vec::new(),
             bodies: Vec::new(),
+            declared: false,
+            keys: Vec::new(),
         }
     }
 
@@ -161,9 +167,57 @@ impl<'a> Checker<'a> {
         match ty {
             Ty::Error | Ty::Never => true,
             Ty::Param(i, _) => generics.get(*i as usize).is_some_and(|g| g.bounds.contains(&interface)),
+            _ if interface == self.prelude_interface("Hash") => self.hashable(ty, generics, &mut Vec::new()),
+            _ if self.program.map_types(ty).is_some_and(|(key, value)| !self.satisfies(key, interface, generics) || !self.satisfies(value, interface, generics)) => false,
             Ty::Named(id, _) => self.program.type_def(*id).interfaces.iter().any(|(i, _)| *i == interface),
             Ty::List(of) => builtin("List") && self.satisfies(of, interface, generics),
             _ => Checker::builtin_name(ty).is_some_and(builtin),
+        }
+    }
+
+    /// Whether a type can be the key of a `Map`: everything made of whole numbers, `bool` and texts.
+    fn hashable(&self, ty: &Ty, generics: &[GenericDef], inside: &mut Vec<TypeId>) -> bool {
+        match ty {
+            Ty::Int(_) | Ty::Bool | Ty::Str | Ty::Unit | Ty::Id(_) | Ty::Error | Ty::Never => true,
+            Ty::List(of) => self.hashable(of, generics, inside),
+            Ty::Param(i, _) => generics.get(*i as usize).is_some_and(|g| g.bounds.contains(&self.prelude_interface("Hash"))),
+            Ty::Named(id, args) => {
+                if self.program.map_types(ty).is_some() {
+                    return false;
+                }
+                if inside.contains(id) {
+                    return true;
+                }
+                inside.push(*id);
+                let parts: Vec<Ty> = match &self.program.type_def(*id).shape {
+                    Shape::Struct(fields) => fields.iter().map(|f| f.ty.substitute(args)).collect(),
+                    Shape::Enum(variants) => variants.iter().flat_map(|v| &v.fields).map(|t| t.substitute(args)).collect(),
+                };
+                parts.iter().all(|t| self.hashable(t, generics, inside))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `==` means something for a type: functions have no content to compare.
+    pub fn comparable(&self, ty: &Ty, inside: &mut Vec<TypeId>) -> bool {
+        match ty {
+            Ty::Function(f) => f.external,
+            Ty::List(of) | Ty::Pool(of) => self.comparable(of, inside),
+            Ty::Named(id, args) => {
+                if !args.iter().all(|a| self.comparable(a, inside)) {
+                    return false;
+                }
+                if inside.contains(id) {
+                    return true;
+                }
+                inside.push(*id);
+                match &self.program.type_def(*id).shape {
+                    Shape::Struct(fields) => fields.iter().all(|f| self.comparable(&f.ty, inside)),
+                    Shape::Enum(variants) => variants.iter().flat_map(|v| &v.fields).all(|t| self.comparable(t, inside)),
+                }
+            }
+            _ => true,
         }
     }
 

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use support::{Random, damage};
 
 /// Programs that only print: damaged ones can do no harm.
-const PROGRAMS: [&str; 9] = ["memory", "generics", "lists", "structs", "errors", "graph", "plain_data", "texts", "numbers"];
+const PROGRAMS: [&str; 12] = ["memory", "generics", "lists", "structs", "errors", "graph", "plain_data", "texts", "numbers", "closures", "callbacks", "maps"];
 const SECONDS: u64 = 2;
 
 /// Runs a program and returns its exit code, or nothing if it doesn't end.

@@ -9,6 +9,7 @@ pub struct Program {
     pub types: Vec<TypeDef>,
     pub interfaces: Vec<InterfaceDef>,
     pub functions: Vec<FunctionDef>,
+    pub closures: Vec<ClosureDef>,
     pub main: Option<FunctionId>,
 }
 
@@ -94,6 +95,17 @@ pub struct FunctionDef {
     /// The parameter that the result borrows from.
     pub from: Option<usize>,
     pub body: Option<Body>,
+}
+
+/// The function behind a closure. Its type parameters are those of the function around it.
+pub struct ClosureDef {
+    pub params: Vec<ParamDef>,
+    pub result: Ty,
+    /// The locals of its body that hold what it uses from outside.
+    pub captures: Vec<LocalId>,
+    pub body: Body,
+    /// Its signature.
+    pub span: Span,
 }
 
 #[derive(Clone, Debug)]
@@ -189,6 +201,8 @@ pub enum ValueKind {
     Function(FunctionId, Vec<Ty>),
     /// An enum variant used as a function: the enum's type and the variant.
     Constructor(Ty, usize),
+    /// The number of a closure, and the variables it uses: moved if the value is owned, otherwise only looked at.
+    Closure(usize, Vec<Value>),
     Clone(Box<Value>),
     Not(Box<Value>),
     Negate(Box<Value>),
@@ -252,15 +266,34 @@ impl Program {
         &self.interfaces[id.0 as usize]
     }
 
+    fn prelude_type(&self, name: &str) -> TypeId {
+        TypeId(self.types.iter().position(|t| t.module == 0 && t.name == name).expect("the prelude has this type") as u32)
+    }
+
     /// The type `Option` of the prelude.
     pub fn option(&self) -> TypeId {
-        TypeId(self.types.iter().position(|t| t.module == 0 && t.name == "Option").expect("the prelude has Option") as u32)
+        self.prelude_type("Option")
+    }
+
+    /// The type `Map` of the prelude.
+    pub fn map(&self) -> TypeId {
+        self.prelude_type("Map")
+    }
+
+    /// Whether `ty` is a `Map`; returns the types of its keys and values.
+    pub fn map_types<'t>(&self, ty: &'t Ty) -> Option<(&'t Ty, &'t Ty)> {
+        match ty {
+            Ty::Named(id, args) if self.type_def(*id).module == 0 && self.type_def(*id).name == "Map" => Some((&args[0], &args[1])),
+            _ => None,
+        }
     }
 
     /// Whether values are copied instead of moved: numbers and what consists only of them.
     pub fn is_copy(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Str | Ty::List(_) | Ty::Pool(_) | Ty::Param(..) => false,
+            // A closure may own what it uses. C's functions are just addresses.
+            Ty::Function(f) => f.external,
             Ty::Named(id, args) => match &self.type_def(*id).shape {
                 Shape::Struct(fields) => fields.iter().all(|f| self.is_copy(&f.ty.substitute(args))),
                 Shape::Enum(variants) => variants.iter().flat_map(|v| &v.fields).all(|t| self.is_copy(&t.substitute(args))),

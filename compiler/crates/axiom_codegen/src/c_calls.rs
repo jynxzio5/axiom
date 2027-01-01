@@ -3,7 +3,7 @@
 
 use crate::function::Function;
 use crate::generator::{Generator, Instance};
-use crate::layout::Layouts;
+use crate::layout::{Layouts, is_address};
 use axiom_ast::Mode;
 use axiom_check::types::{FunctionType, Ty};
 use axiom_diagnostics::Span;
@@ -46,11 +46,6 @@ pub fn signature(layouts: &Layouts, ty: &FunctionType) -> Signature {
     Signature { result: result.unwrap_or("void"), params, hidden: result.is_none() }
 }
 
-/// A pointer that can't be null according to its type.
-fn never_null(ty: &Ty) -> bool {
-    matches!(ty, Ty::Ptr(_) | Ty::Function(_))
-}
-
 impl<'g, 'p> Function<'g, 'p> {
     /// Calls a C function.
     pub fn c_call(&mut self, symbol: &str, ty: &FunctionType, values: &[String], out: Option<&str>, span: Span) -> String {
@@ -83,7 +78,7 @@ impl<'g, 'p> Function<'g, 'p> {
             self.line(&format!("store {} {result}, ptr {out}", signature.result));
             return String::new();
         }
-        if never_null(&ty.result) {
+        if is_address(&ty.result) {
             let null = self.value(&format!("icmp eq ptr {result}, null"));
             let wanted = self.g.program.show(&ty.result);
             self.stop_if_with(&null, &format!("C returned null; declare the result as `Option[{wanted}]` if that can happen"), span);
@@ -116,7 +111,7 @@ impl<'g, 'p> Function<'g, 'p> {
                 }
                 continue;
             }
-            if *mode == Mode::Mut || never_null(ty) {
+            if *mode == Mode::Mut || is_address(ty) {
                 let null = f.value(&format!("icmp eq ptr {value}, null"));
                 let message = format!("C passed null for `{}`; declare it as `Option[...]` if that can happen", def.params[i].name);
                 f.stop_if_with(&null, &message, def.span);

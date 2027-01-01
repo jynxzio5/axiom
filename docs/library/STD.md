@@ -7,7 +7,7 @@ Everything the alpha has. The source is in `std/`. `T` stands for any type.
 | | |
 |---|---|
 | Output | `print(str)`, `eprint(str)` (error output), both with a line break; `panic(str)` stops the program as a bug |
-| Interfaces | `Show` (can stand in `"{x}"`; needs `fn show(self) -> str`), `Order` (numbers and texts) |
+| Interfaces | `Show` (can stand in `"{x}"`; needs `fn show(self) -> str`), `Order` (numbers and texts), `Hash` (keys of a map: whole numbers, `bool`, texts and everything made only of them) |
 | `Option[T]` | `some(x)`, `none`; `.unwrap_or(x)`, `.expect(message)`, `.ok_or(error)` |
 | `Result[T, E]` | `ok(x)`, `err(e)`; `.unwrap_or(x)`, `.expect(message)`, `.map_err(function)`, `.ok()` (to an `Option`) |
 | Numbers | `int(x)`, `float(x)`, `u8(x)` and so on convert |
@@ -15,9 +15,12 @@ Everything the alpha has. The source is in `std/`. `T` stands for any type.
 | `float` | `.abs()`, `.min(x)`, `.max(x)`, `.pow(x)`, `.sqrt()`, `.floor()`, `.ceil()`, `.round()`, `.exp()`, `.ln()`, `.sin()`, `.cos()`, `.tan()`, `.atan2(x)`, `.is_nan()`, `.fixed(digits)` (to a text) |
 | `str` | `.len()` (bytes), `.contains(s)`, `.starts_with(s)`, `.ends_with(s)`, `.find(s) -> Option[int]`, `.trim()`, `.to_upper()`, `.to_lower()`, `.replace(old, new)`, `.repeat(n)`, `.split(s)`, `.lines()`, `.chars()`, `.bytes()`, `.parse_int()`, `.parse_float()` (errors: `ParseError`), `.to_c()`, `.to_c16()` |
 | `List[T]` | `List[T]()` or `[a, b]`; `xs[i]`, `xs[a..b]`, `.len()`, `.get(i) -> Option[T]`, `.contains(x)`, `.push(x)`, `.pop() -> Option[T]`, `.insert(i, x)`, `.remove(i) -> T`, `.clear()`, `.swap(i, j)`, `.reverse()`, `.sort()`, `.sort_by(key)`, `.join(separator)`, `.ptr()` |
+| `Map[K, V]` | `Map[K, V]()`; `m[key]` (the key must be there), `.get(key) -> Option[V]`, `.set(key, value)` (adds or replaces), `.contains(key)`, `.remove(key) -> Option[V]`, `.keys() -> List[K]`, `.len()`, `.clear()`; `for entry in m` gives `entry.key` and `entry.value` in the order in which the keys were added |
 | `Pool[T]` | `Pool[T]()`; `.add(x) -> Id[T]`, `pool[id]`, `.contains(id)`, `.remove(id) -> T`, `.ids()`, `.len()` |
 | `Ptr[T]` | `.offset(items)`, `.address()`; with `unsafe`: `.read()`, `.write(x)` for plain data |
 | Every type | `.clone()`, `==`, `!=` |
+
+`key` in `sort_by` is a function that gives a number or text for each item: `users.sort_by(fn(u: User) -> int { return u.age })`; with `-u.age` the largest comes first.
 
 ## With `use`
 

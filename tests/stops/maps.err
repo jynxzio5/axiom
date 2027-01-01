@@ -1,0 +1,6 @@
+1: panic at maps.ax:30:17: the map has no key "Bob"
+2: panic at maps.ax:33:9: the map has no key "Cleo"
+3: panic at maps.ax:36:15: the map has no key -7
+4: panic at maps.ax:39:17: the map doesn't have this key
+5: panic at maps.ax:42:17: the map has no key mixed 3
+6: panic at maps.ax:47:47: the map has no key 1

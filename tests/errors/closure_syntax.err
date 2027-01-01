@@ -1,0 +1,108 @@
+error[syntax] closure_syntax.ax:8:22
+    let a = apply(1, |x| x + 1)
+                     ^
+wrong: a closure is a function without a name
+fix: write it as `fn(n: int) -> int { return n + 1 }`, with the types of its parameters and result
+
+error[syntax] closure_syntax.ax:9:22
+    let b = apply(1, x => x + 1)
+                     ^
+wrong: a closure is a function without a name
+fix: write it as `fn(n: int) -> int { return n + 1 }`, with the types of its parameters and result
+
+error[syntax] closure_syntax.ax:10:22
+    let c = apply(1, (x) => x + 1)
+                     ^
+wrong: a closure is a function without a name
+fix: write it as `fn(n: int) -> int { return n + 1 }`, with the types of its parameters and result
+
+error[syntax] closure_syntax.ax:11:22-11:27
+    let d = apply(1, lambda x: x + 1)
+                     ^^^^^^
+wrong: a closure is a function without a name
+fix: write it as `fn(n: int) -> int { return n + 1 }`, with the types of its parameters and result
+
+error[syntax] closure_syntax.ax:12:40-12:41
+    let e = apply(1, fn(x: int) -> int => x + 1)
+                                       ^^
+wrong: a closure's body stands in braces, and its value is returned with `return`
+fix: replace 12:40-12:41 with `{ return`, and insert ` }` at 12:48
+
+error[syntax] closure_syntax.ax:13:40-13:41
+    let f = apply(1, fn(x: int) -> int => { return x + 1 })
+                                       ^^
+wrong: a closure's body follows its signature without `=>`
+fix: delete 13:40-13:42
+
+error[syntax] closure_syntax.ax:14:32
+    let g = apply(1, fn(x: int): int { return x + 1 })
+                               ^
+wrong: the result type is written after `->`
+fix: replace 14:32 with ` ->`
+
+error[syntax] closure_syntax.ax:15:37-15:44
+    let h = fn(xs: List[int]) -> int from xs { return xs[0] }
+                                    ^^^^^^^^
+wrong: a closure always returns a value of its own
+fix: delete 15:37-15:44
+
+error[syntax] closure_syntax.ax:16:5-16:13
+    fn helper(x: int) -> int {
+    ^^^^^^^^^
+wrong: a function inside another one is a closure in a variable
+fix: replace 16:5-16:13 with `let helper = fn`
+
+error[syntax] closure_syntax.ax:19:23-19:30
+    let i = fn(x: int) -> void { print("{x}") }
+                      ^^^^^^^^
+wrong: a function without a result has no `->`
+fix: delete 19:23-19:30
+
+error[syntax] closure_syntax.ax:23:13
+    let m = {"a": 1}
+            ^
+wrong: a map has no short form with its content
+fix: create an empty one with `Map[str, int]()`, with the types of its keys and values, and add each with `.set(key, value)`
+
+error[syntax] closure_syntax.ax:24:13
+    let n = ["a": 1]
+            ^
+wrong: a map has no short form with its content
+fix: create an empty one with `Map[str, int]()`, with the types of its keys and values, and add each with `.set(key, value)`
+
+error[syntax] closure_syntax.ax:25:17
+    let empty = {}
+                ^
+wrong: a map has no short form with its content
+fix: create an empty one with `Map[str, int]()`, with the types of its keys and values, and add each with `.set(key, value)`
+
+error[syntax] closure_syntax.ax:26:12-26:13
+    if "a" in m and "b" not in m {
+           ^^
+wrong: a list, map or text is asked with `contains`
+fix: replace 26:8-26:15 with `m.contains("a")`
+
+error[syntax] closure_syntax.ax:26:29-26:30
+    if "a" in m and "b" not in m {
+                            ^^
+wrong: a list, map or text is asked with `contains`
+fix: replace 26:21-26:32 with `not m.contains("b")`
+
+error[syntax] closure_syntax.ax:27:21-27:22
+        print("{"a" in m}")
+                    ^^
+wrong: a list, map or text is asked with `contains`
+fix: replace 27:17-27:24 with `m.contains("a")`
+
+error[syntax] closure_syntax.ax:29:9-29:11
+    for key, value in m {
+        ^^^
+wrong: a loop has one variable
+fix: count with `for i in 0..xs.len()` and use `xs[i]`; in a map, `for entry in ages` gives `entry.key` and `entry.value`
+
+error[syntax] closure_syntax.ax:32:9
+    for (key, value) in m {
+        ^
+wrong: a loop has one variable
+fix: count with `for i in 0..xs.len()` and use `xs[i]`; in a map, `for entry in ages` gives `entry.key` and `entry.value`
+

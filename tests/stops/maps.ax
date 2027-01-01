@@ -1,0 +1,50 @@
+use std.env
+
+struct Point {
+    x: int
+    y: int
+}
+
+enum Color: Show {
+    Red
+    Mixed(int)
+
+    fn show(self) -> str {
+        return match self {
+            Color.Red => "red"
+            Color.Mixed(n) => "mixed {n}"
+        }
+    }
+}
+
+fn main() {
+    let args = env.args()
+    let number = args[0].parse_int().expect("a number")
+    var ages = Map[str, int]()
+    ages.set("Ada", 36)
+    var names = Map[int, str]()
+    let points = Map[Point, int]()
+    var colors = Map[Color, int]()
+    colors.set(Color.Red, 1)
+    if number == 1 {
+        print("{ages["Bob"]}")
+    }
+    if number == 2 {
+        ages["Cleo"] += 1
+    }
+    if number == 3 {
+        print(names[-7])
+    }
+    if number == 4 {
+        print("{points[Point(x: 1, y: 2)]}")
+    }
+    if number == 5 {
+        print("{colors[Color.Mixed(3)]}")
+    }
+    if number == 6 {
+        names.set(1, "one")
+        names.remove(1)
+        let look = fn(n: int) -> str { return names[n].clone() }
+        print(look(1))
+    }
+}

@@ -2,6 +2,7 @@
 
 mod calls;
 mod checker;
+mod closures;
 mod declarations;
 mod expressions;
 mod library;

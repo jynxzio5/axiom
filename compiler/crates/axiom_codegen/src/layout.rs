@@ -8,7 +8,9 @@
 //! | `Id[T]` | 64 bits: generation and slot number |
 //! | struct | its fields in order, aligned as in C |
 //! | enum | a 32-bit number for the variant, then the variant's values |
-//! | `Option` of a pointer or function | just the pointer; null is `none` |
+//! | `fn` | address of the code, address of what a closure brings along (see `closures.rs`) |
+//! | `extern fn` | address of the code |
+//! | `Option` of a pointer or `extern fn` | just the pointer; null is `none` |
 
 use axiom_check::program::{Program, Shape};
 use axiom_check::types::{Ty, TypeId};
@@ -33,6 +35,15 @@ pub const CAP: u64 = 16;
 /// A pool slot starts with its generation and the next free slot.
 pub const SLOT_HEAD: u64 = 8;
 
+/// Pointers and C functions are single addresses that are never null.
+pub fn is_address(ty: &Ty) -> bool {
+    match ty {
+        Ty::Ptr(_) => true,
+        Ty::Function(f) => f.external,
+        _ => false,
+    }
+}
+
 impl<'p> Layouts<'p> {
     pub fn new(program: &'p Program) -> Layouts<'p> {
         Layouts { program, option: program.option(), known: RefCell::default() }
@@ -40,7 +51,7 @@ impl<'p> Layouts<'p> {
 
     /// An `Option` that is stored as a pointer that may be null.
     pub fn nullable(&self, ty: &Ty) -> bool {
-        matches!(ty, Ty::Named(id, args) if *id == self.option && matches!(args[0], Ty::Ptr(_) | Ty::Function(_)))
+        matches!(ty, Ty::Named(id, args) if *id == self.option && is_address(&args[0]))
     }
 
     /// The LLVM type of values that fit into a register. Everything else is handled by its address.
@@ -57,7 +68,7 @@ impl<'p> Layouts<'p> {
             Ty::Bool => "i1",
             Ty::Unit | Ty::Never | Ty::Error => "i8",
             Ty::Id(_) => "i64",
-            Ty::Ptr(_) | Ty::Function(_) => "ptr",
+            _ if is_address(ty) => "ptr",
             _ if self.nullable(ty) => "ptr",
             _ => return None,
         })
@@ -76,6 +87,7 @@ impl<'p> Layouts<'p> {
         match ty {
             Ty::Str | Ty::List(_) => return Layout { size: 24, align: 8 },
             Ty::Pool(_) => return Layout { size: 40, align: 8 },
+            Ty::Function(_) => return Layout { size: 16, align: 8 },
             _ => {}
         }
         if let Some(layout) = self.known.borrow().get(ty) {
@@ -139,6 +151,12 @@ impl<'p> Layouts<'p> {
         let types: Vec<Ty> = variants[variant].fields.iter().map(|t| t.substitute(args)).collect();
         let offsets = self.place(&types, self.payload(ty)).0;
         types.into_iter().zip(offsets).collect()
+    }
+
+    /// Where a closure keeps the values it uses, and the memory it needs for them.
+    pub fn environment(&self, types: &[Ty]) -> (Vec<u64>, Layout) {
+        let (offsets, end) = self.place(types, crate::closures::TABLE);
+        (offsets, Layout { size: end.size, align: end.align.max(8) })
     }
 
     /// The offset of the value in a pool's slot, and the size of a slot.

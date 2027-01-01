@@ -9,6 +9,10 @@ pub interface Show {
 pub interface Order {
 }
 
+// Types that can be the key of a `Map`: everything made of whole numbers, `bool` and texts.
+pub interface Hash {
+}
+
 pub enum Option[T] {
     some(T)
     none
@@ -347,6 +351,220 @@ builtin Pool[T] {
     pub fn contains(self, id: Id[T]) -> bool
     pub fn remove(mut self, id: Id[T]) -> T
     pub fn ids(self) -> List[Id[T]]
+}
+
+// A key of a `Map` with its value, as a loop over the map gives them.
+pub struct MapEntry[K, V] {
+    pub key: K
+    pub value: V
+}
+
+// The compiler relies on the order: a loop reads the parts of `Taken` as a `MapEntry`.
+enum MapPlace[K, V] {
+    Gap
+    Taken(K, V)
+}
+
+// Where the entry of a key is: its number in `places` plus 1, or 0 while the slot is free.
+struct MapSlot {
+    hash: u32
+    number: u32
+}
+
+builtin fn hash_of[K: Hash](key: K) -> u32
+
+// Finds values by their key. A loop goes over the entries in the order in which the keys were added.
+pub struct Map[K: Hash, V]: Show {
+    // A removed entry leaves a gap, so that the others keep their numbers.
+    places: List[MapPlace[K, V]]
+    // As many as a power of 2, and never more than three quarters of them in use. A key is in the first
+    // slot after the one its hash stands for that was free.
+    slots: List[MapSlot]
+    count: int
+
+    pub fn len(self) -> int {
+        return self.count
+    }
+
+    pub fn contains(self, key: K) -> bool {
+        return self.position(key) >= 0
+    }
+
+    // The value of `key`, or `none` when the map doesn't have it.
+    pub fn get(self, key: K) -> Option[V] from self {
+        let at = self.position(key)
+        if at < 0 {
+            return none
+        }
+        match self.places[at] {
+            MapPlace.Taken(_, value) => return some(value)
+            MapPlace.Gap => return none
+        }
+    }
+
+    // Adds the key with its value, or replaces the value it has.
+    pub fn set(mut self, own key: K, own value: V) {
+        if (self.places.len() + 1) * 4 > self.slots.len() * 3 {
+            self.make_room()
+        }
+        let hash = hash_of(key)
+        let slot = self.slot_of(key, hash)
+        let number = int(self.slots[slot].number)
+        if number > 0 {
+            self.places[number - 1] = MapPlace.Taken(key, value)
+            return
+        }
+        self.places.push(MapPlace.Taken(key, value))
+        self.slots[slot] = MapSlot(hash: hash, number: u32(self.places.len()))
+        self.count += 1
+    }
+
+    // Takes the key out and returns the value it had.
+    pub fn remove(mut self, key: K) -> Option[V] {
+        if self.count == 0 {
+            return none
+        }
+        let slot = self.slot_of(key, hash_of(key))
+        let number = int(self.slots[slot].number)
+        if number == 0 {
+            return none
+        }
+        self.free_slot(slot)
+        self.count -= 1
+        self.places.push(MapPlace.Gap)
+        self.places.swap(number - 1, self.places.len() - 1)
+        match self.places.pop() {
+            some(MapPlace.Taken(_, value)) => return some(value)
+            _ => return none
+        }
+    }
+
+    pub fn clear(mut self) {
+        self.places.clear()
+        self.slots.clear()
+        self.count = 0
+    }
+
+    // All keys, in the order in which they were added.
+    pub fn keys(self) -> List[K] {
+        var keys = List[K]()
+        for entry in self {
+            keys.push(entry.key.clone())
+        }
+        return keys
+    }
+
+    pub fn show(self) -> str {
+        var parts = List[str]()
+        for entry in self {
+            parts.push("{entry.key}: {entry.value}")
+        }
+        return "{{{parts.join(", ")}}}"
+    }
+
+    // `==`: the same keys with the same values, in any order.
+    fn same(self, other: Map[K, V]) -> bool {
+        if self.count != other.count {
+            return false
+        }
+        for entry in self {
+            match other.get(entry.key) {
+                some(value) => {
+                    if value != entry.value {
+                        return false
+                    }
+                }
+                none => return false
+            }
+        }
+        return true
+    }
+
+    // The place of a key, or -1. `map[key]` uses it too.
+    fn position(self, key: K) -> int {
+        if self.count == 0 {
+            return -1
+        }
+        return int(self.slots[self.slot_of(key, hash_of(key))].number) - 1
+    }
+
+    // The slot of a key, or the free one where it would go.
+    fn slot_of(self, key: K, hash: u32) -> int {
+        let mask = self.slots.len() - 1
+        var at = int(hash) & mask
+        while self.slots[at].number != 0 {
+            if self.slots[at].hash == hash {
+                match self.places[int(self.slots[at].number) - 1] {
+                    MapPlace.Taken(found, _) => {
+                        if found == key {
+                            return at
+                        }
+                    }
+                    MapPlace.Gap => {}
+                }
+            }
+            at = (at + 1) & mask
+        }
+        return at
+    }
+
+    // Empties a slot and moves those behind it forward that are found through it.
+    fn free_slot(mut self, slot: int) {
+        let mask = self.slots.len() - 1
+        var free = slot
+        var at = (slot + 1) & mask
+        while self.slots[at].number != 0 {
+            let home = int(self.slots[at].hash) & mask
+            if ((at - home) & mask) >= ((at - free) & mask) {
+                self.slots[free] = self.slots[at]
+                free = at
+            }
+            at = (at + 1) & mask
+        }
+        self.slots[free] = MapSlot(hash: 0, number: 0)
+    }
+
+    // Closes the gaps, and doubles the slots when the entries need more.
+    fn make_room(mut self) {
+        var hashes = List[u32]()
+        for _ in 0..self.places.len() {
+            hashes.push(0)
+        }
+        for slot in self.slots {
+            if slot.number != 0 {
+                hashes[int(slot.number) - 1] = slot.hash
+            }
+        }
+        var next = 0
+        for i in 0..self.places.len() {
+            match self.places[i] {
+                MapPlace.Taken(_, _) => {
+                    self.places.swap(next, i)
+                    hashes[next] = hashes[i]
+                    next += 1
+                }
+                MapPlace.Gap => {}
+            }
+        }
+        while self.places.len() > next {
+            self.places.pop()
+        }
+        var size = self.slots.len().max(8)
+        while next * 8 > size * 3 {
+            size *= 2
+        }
+        self.slots.clear()
+        for _ in 0..size {
+            self.slots.push(MapSlot(hash: 0, number: 0))
+        }
+        for i in 0..next {
+            var at = int(hashes[i]) & (size - 1)
+            while self.slots[at].number != 0 {
+                at = (at + 1) & (size - 1)
+            }
+            self.slots[at] = MapSlot(hash: hashes[i], number: u32(i + 1))
+        }
+    }
 }
 
 builtin Ptr[T] {

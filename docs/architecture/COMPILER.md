@@ -31,10 +31,20 @@ If a message is unclear or not exact, that counts as a bug. `tests/errors/` hold
 | a borrow | the address or the flat parts of the value; it is never freed |
 | `enum` | a number for the case, then its data |
 | `Option` of a pointer or C function | a pointer that may be null |
+| `fn(...)` | address of the code and address of the closure's environment, which is null for a function with a name |
+| `Map[K, V]` | a struct of the standard library: a list of entries and a list of slots that find them by hash |
 | `Id[T]` | slot and generation, so an outdated `Id` is noticed |
 | generics | one copy of the function for each set of types |
 
 Each block frees its values at its end. A variable that is moved on only some paths has a hidden flag. Overflow, indexes, slices, division and conversions are checked, and the message names the line in the user's program, also when the check is inside the standard library.
+
+### Closures
+
+The body of a closure is checked like a function of its own, in which every variable around it is a borrowed local; those it really uses become its captures. Code that is called through a value gets the environment as a hidden last parameter. The environment starts with a table of two functions that free and copy it, then the captured values follow. A plain closure has flat copies of them on the stack, which nobody frees; `own fn` has them on the heap and owns them. For the ownership check a plain closure is a borrow of everything it reads, and it ends with the function that created it.
+
+### Maps
+
+`Map` is written in Axiom (`std/prelude.ax`). The compiler adds what a library can't do (`maps.rs`): the hash of a key, the place behind `map[key]`, loops over the entries, and `==`. Hashes start with a random number in every run, so nobody can prepare keys that make a program slow; the order of the entries doesn't depend on it. In generic code two functions count as equal when they are the same one.
 
 ## Runtime
 

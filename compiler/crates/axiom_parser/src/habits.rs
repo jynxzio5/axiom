@@ -22,6 +22,8 @@ const STATEMENTS: &[(&str, &str, &str)] = &[
 /// Words that another word replaces.
 const WORDS: &[(&str, &str)] = &[("loop", "while true"), ("mut", "var"), ("elif", "else if"), ("switch", "match"), ("foreach", "for"), ("del", "remove")];
 
+const ONE_VARIABLE: &str = "count with `for i in 0..xs.len()` and use `xs[i]`; in a map, `for entry in ages` gives `entry.key` and `entry.value`";
+
 impl Parser<'_> {
     /// The end of a line of code, or of the bracket around an expression.
     fn at_end(&self, ahead: usize) -> bool {
@@ -52,7 +54,7 @@ impl Parser<'_> {
             return Some(self.statement().map(|s| s.kind));
         }
         if self.peek() == &TokenKind::Fn && matches!(self.peek_at(1), TokenKind::Name(_)) {
-            return Some(self.fail(Diagnostic::new("syntax", start, "a function can't stand inside another one", "move it out, and pass it what it needs as parameters")));
+            return Some(self.inner_function());
         }
         let TokenKind::Name(word) = self.peek().clone() else { return None };
         let block = self.peek_at(1) == &TokenKind::OpenBrace;
@@ -82,14 +84,14 @@ impl Parser<'_> {
         if self.peek() == &TokenKind::OpenParen {
             let pair = matches!((self.peek_at(1), self.peek_at(2)), (TokenKind::Name(_), TokenKind::Comma));
             let (wrong, fix) = if pair {
-                ("a loop has one variable", "count with `for i in 0..xs.len()` and use `xs[i]`")
+                ("a loop has one variable", ONE_VARIABLE)
             } else {
                 ("a loop is written without parentheses", "count with `for i in 0..n { ... }`, or write `while condition { ... }`")
             };
             return self.fail(Diagnostic::new("syntax", span, wrong, fix));
         }
         if matches!(self.peek(), TokenKind::Name(_)) && self.peek_at(1) == &TokenKind::Comma {
-            return self.fail(Diagnostic::new("syntax", span, "a loop has one variable", "count with `for i in 0..xs.len()` and use `xs[i]`"));
+            return self.fail(Diagnostic::new("syntax", span, "a loop has one variable", ONE_VARIABLE));
         }
         Ok(())
     }
@@ -148,8 +150,27 @@ impl Parser<'_> {
                 self.errors.push(Diagnostic::new("syntax", open, "a struct is created with parentheses", "").edit(gap, "(").edit(close, ")"));
                 Ok(Ok(Expr { span: whole(self), kind: ExprKind::Call(Box::new(value), args) }))
             }
+            // `key in ages` and `key not in ages`
+            TokenKind::In | TokenKind::Not if self.peek() == &TokenKind::In || self.peek_at(1) == &TokenKind::In => {
+                let not = self.accept(&TokenKind::Not);
+                let word = self.advance().span;
+                let items = self.postfix()?;
+                let span = whole(self);
+                let text = format!("{}{}.contains({})", if not { "not " } else { "" }, self.sources.text(items.span), self.sources.text(value.span));
+                self.errors.push(Diagnostic::with_edit("syntax", word, "a list, map or text is asked with `contains`", span, text));
+                let name = Name { text: "contains".to_string(), span: word };
+                let callee = Expr { kind: ExprKind::Member(Box::new(items), name), span };
+                let call = Expr { kind: ExprKind::Call(Box::new(callee), vec![Arg { mode: Mode::Read, name: None, value }]), span };
+                Ok(Ok(if not { Expr { kind: ExprKind::Unary(UnaryOp::Not, Box::new(call)), span } } else { call }))
+            }
             _ => Ok(Err(value)),
         }
+    }
+
+    /// `{"a": 1}` and `["a": 1]`
+    pub fn no_map_literal<T>(&mut self, span: Span) -> Parsed<T> {
+        let fix = "create an empty one with `Map[str, int]()`, with the types of its keys and values, and add each with `.set(key, value)`";
+        self.fail(Diagnostic::new("syntax", span, "a map has no short form with its content", fix))
     }
 
     /// Whether a `{` is followed by `name:`, possibly on the next line.

@@ -67,6 +67,10 @@ impl Checker<'_> {
             scopes: vec![Vec::new()],
             loops: 0,
             allow_unsafe: false,
+            declaring: None,
+            closure: None,
+            outside: 0..0,
+            used: std::collections::BTreeMap::new(),
         };
         let value = checker.value(&tree, None);
         fn fixed(value: &Value) -> bool {
@@ -131,6 +135,14 @@ impl FunctionChecker<'_, '_> {
         let wanted = self.c.show(want);
         let text = self.c.sources.text(value.span).to_string();
         let wrong = format!("expected {}, found {}", self.c.a(want), self.c.a(&value.ty));
+        if let Ty::Named(id, args) = &value.ty
+            && *id == self.c.prelude_type("MapEntry")
+            && let Some(i) = args.iter().position(|a| fits(want, a))
+        {
+            let part = if i == 0 { ".key" } else { ".value" };
+            self.error(Diagnostic::with_edit("type-mismatch", value.span, wrong, value.span.after(), part));
+            return;
+        }
         let result_error = self.c.arguments_of(&value.ty, "Result").map(|a| a[1].clone());
         let inner = self.c.arguments_of(&value.ty, "Option").or(self.c.arguments_of(&value.ty, "Result")).map(|a| a[0].clone());
         let edit = match want {
@@ -213,6 +225,7 @@ impl FunctionChecker<'_, '_> {
             }
             ExprKind::Binary(op, a, b) => self.binary(*op, a, b, want, span),
             ExprKind::Match(tree) => self.match_value(tree, want, span, true).0,
+            ExprKind::Closure(tree) => self.closure(tree, want, span),
             ExprKind::Type(_) => {
                 self.error(Diagnostic::new("type-mismatch", span, "a type is not a value", "write a value here"));
                 self.failed(span)
@@ -265,7 +278,7 @@ impl FunctionChecker<'_, '_> {
 
     fn name(&mut self, name: &str, want: Option<&Ty>, span: Span) -> Value {
         if let Some(id) = self.find(name) {
-            return Value { kind: ValueKind::Local(id), ty: self.locals[id].ty.clone(), span, owned: false };
+            return self.local(id, span);
         }
         match self.c.lookup(self.module, name) {
             Some(definition) => self.definition(definition, name, want, span),
@@ -305,8 +318,12 @@ impl FunctionChecker<'_, '_> {
         let error = match name {
             "assert" => Diagnostic::new("unknown-name", span, wrong, "write `if not (condition) { panic(\"what is wrong\") }`"),
             "len" => Diagnostic::new("unknown-name", span, wrong, "the length is a method: write `xs.len()`"),
+            "HashSet" | "Set" | "set" => Diagnostic::new("unknown-name", span, wrong, "use a `Map[T, bool]` and ask it with `contains(key)`"),
             "range" => Diagnostic::new("unknown-name", span, wrong, "a range is written `0..n`"),
             "input" | "readline" => Diagnostic::new("unknown-name", span, wrong, "write `use std.io` at the top of the file and call `io.read_line()`"),
+            _ if self.closure.is_some() && self.declaring.as_deref() == Some(name) => {
+                Diagnostic::new("unknown-name", span, "a closure can't use itself, it is only finished after its `}`", format!("declare `fn {name}(...)` outside of this function, with what it needs as parameters"))
+            }
             "self" => Diagnostic::new("unknown-name", span, wrong, "only functions inside a type with `self` as their first parameter have it"),
             _ if crate::library::module(name).is_some() => {
                 let top = Span { start: 0, end: 0, ..span };
@@ -463,6 +480,13 @@ impl FunctionChecker<'_, '_> {
         }
     }
 
+    /// What a program can use of a library type.
+    pub fn public_members(&self, ty: &Ty) -> String {
+        let methods = self.c.methods_of(ty, &self.generics).0;
+        let names: Vec<&str> = methods.iter().filter(|(_, id)| self.c.program.function(*id).public).map(|(n, _)| n.as_str()).collect();
+        format!("use one of its methods: {}", names.join(", "))
+    }
+
     pub fn field(&mut self, value: Value, name: &ast::Name, span: Span) -> Value {
         if value.ty.has_error() {
             return self.failed(span);
@@ -475,6 +499,11 @@ impl FunctionChecker<'_, '_> {
                     let ty = fields[i].ty.substitute(args);
                     if !fields[i].public && !self.same_module(def.module) {
                         let wrong = format!("the field `{}` of `{}` is private to its module", name.text, def.name);
+                        if self.c.modules[def.module].library {
+                            let fix = self.public_members(&value.ty);
+                            self.error(Diagnostic::new("private", name.span, wrong, fix));
+                            return self.failed(span);
+                        }
                         let error = Diagnostic::with_edit("private", name.span, wrong, fields[i].span.before(), "pub ");
                         self.error(error);
                     }
@@ -528,6 +557,10 @@ impl FunctionChecker<'_, '_> {
             return Value { kind: ValueKind::Slice(Box::new(list), Box::new(start), Box::new(end)), ty, span, owned: false };
         }
         let (item, wanted) = match &list.ty {
+            map if self.c.program.map_types(map).is_some() => {
+                let (key, value) = self.c.program.map_types(map).expect("just checked");
+                (value.clone(), key.clone())
+            }
             Ty::List(of) => ((**of).clone(), Ty::INT),
             Ty::Pool(of) => ((**of).clone(), Ty::Id(of.clone())),
             Ty::Error => (Ty::Error, Ty::Error),
@@ -537,7 +570,7 @@ impl FunctionChecker<'_, '_> {
                 let i = self.c.sources.text(arg.span).to_string();
                 let fix = match other {
                     Ty::Str => format!("write `{text}[{i}..{i} + 1]` for one byte, or go through `{text}.chars()`"),
-                    _ => "use a `List` or a `Pool` here".to_string(),
+                    _ => "use a `List`, a `Map` or a `Pool` here".to_string(),
                 };
                 self.error(Diagnostic::new("type-mismatch", span, wrong, fix));
                 return self.failed(span);
@@ -706,7 +739,10 @@ impl FunctionChecker<'_, '_> {
             return self.failed(span);
         }
         let problem = match op {
-            BinaryOp::Equal | BinaryOp::NotEqual => None,
+            BinaryOp::Equal | BinaryOp::NotEqual => (!self.c.comparable(&a.ty, &mut Vec::new())).then(|| {
+                let what = if matches!(a.ty, Ty::Function(_)) { "functions have".to_string() } else { format!("{} holds a function, and functions have", self.c.a(&a.ty)) };
+                (format!("{what} no content that `{sign}` could compare"), "compare a name or number that you keep next to the function".to_string())
+            }),
             BinaryOp::Less | BinaryOp::LessEqual | BinaryOp::Greater | BinaryOp::GreaterEqual => {
                 let order = self.c.prelude_interface("Order");
                 (!self.c.satisfies(&a.ty, order, &self.generics)).then(|| {

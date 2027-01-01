@@ -2,6 +2,7 @@
 //!
 //! After an error the parser skips to the next statement or item and goes on, so one run reports every independent mistake.
 
+mod closures;
 mod expressions;
 mod habits;
 mod items;

@@ -5,6 +5,7 @@
 //! as a pointer. A function that returns a text or a list writes it to its first parameter.
 
 mod files;
+mod hashes;
 mod lists;
 mod memory;
 mod panics;
@@ -15,6 +16,7 @@ mod text;
 mod values;
 
 pub use files::*;
+pub use hashes::*;
 pub use lists::*;
 pub use memory::*;
 pub use panics::*;

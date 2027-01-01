@@ -189,7 +189,10 @@ impl Function<'_, '_> {
 
     fn list_loop(&mut self, local: LocalId, items: &Value, own: bool, body: &[Statement]) {
         let list_ty = self.ty(&items.ty);
-        let Ty::List(item) = list_ty.clone() else { unreachable!("a loop goes over a list") };
+        let Ty::List(item) = list_ty.clone() else {
+            self.map_loop(local, items, &list_ty, body);
+            return;
+        };
         let list = if own { self.take(items) } else { self.read(items) };
         let (data, len) = (self.value(&format!("load ptr, ptr {list}")), self.load_i64(&list, LEN));
         let (counter, size) = (self.stack(8, 8), self.size(&item));
@@ -215,6 +218,36 @@ impl Function<'_, '_> {
         self.start(&after);
         // The scope of the statement frees what is left of the list.
         let _ = rest;
+    }
+
+    /// Goes over the entries of a map and leaves out its gaps.
+    fn map_loop(&mut self, local: LocalId, items: &Value, ty: &Ty, body: &[Statement]) {
+        let map = self.read(items);
+        let (list, place) = self.map_places(&map, ty);
+        let (data, len, size) = (self.value(&format!("load ptr, ptr {list}")), self.load_i64(&list, LEN), self.size(&place));
+        let entry = self.ty(&self.locals[local].ty);
+        let counter = self.stack(8, 8);
+        self.store_i64("0", &counter, 0);
+        let (head, inside, found, after) = (self.label(), self.label(), self.label(), self.label());
+        self.start(&head);
+        let i = self.load_i64(&counter, 0);
+        let more = self.value(&format!("icmp slt i64 {i}, {len}"));
+        self.branch(&more, &inside, &after);
+        self.start(&inside);
+        let next = self.value(&format!("add i64 {i}, 1"));
+        self.store_i64(&next, &counter, 0);
+        let at = self.item(&data, &i, size);
+        let (taken, at) = self.map_entry(&at, &place);
+        self.branch(&taken, &found, &head);
+        self.start(&found);
+        self.loops.push(Loop { next: head.clone(), end: after.clone(), depth: self.scopes.len() });
+        self.open();
+        self.bind(local, &entry, &at);
+        self.statements(body);
+        self.close();
+        self.loops.pop();
+        self.jump(&head);
+        self.start(&after);
     }
 
     /// Gives a variable the value at `at`: taken over, copied or borrowed, as the checker decided.

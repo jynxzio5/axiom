@@ -38,5 +38,5 @@ error[interface] interfaces.ax:35:5-35:16
     users.sort()
     ^^^^^^^^^^^^
 wrong: `sort` needs items that support `Order`, but `Square` doesn't
-fix: sort by a number or text of each item: `xs.sort_by(key)`, where `key` is a function that takes an item and returns it
+fix: sort by a number or text of each item, such as `xs.sort_by(fn(x: Square) -> int { return ... })`
 

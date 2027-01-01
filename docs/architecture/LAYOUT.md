@@ -8,6 +8,7 @@ The root holds folders only, never files. Every file has exactly one right place
 | `docs/spec/` | `SPEC.md`, the language definition. The compiler follows it, not the other way round. |
 | `docs/library/` | `STD.md`, the list of everything in the standard library. |
 | `docs/architecture/` | How the project is built: this layout, the compiler's stages. |
+| `docs/roadmap/` | `ROADMAP.md`, what comes next and in which order. |
 | `assets/logo/` | The logo in its original form. |
 | `compiler/` | The compiler, a Rust workspace with its own `Cargo.toml` and build output (`target/`). |
 | `compiler/crates/` | One crate per compiler stage, see below. |

@@ -63,7 +63,7 @@ fn the_examples_of_the_spec_are_right() {
     for (i, rest) in spec.split("```axiom\n").skip(1).enumerate() {
         let mut example = rest.split("```").next().unwrap().to_string();
         if example.contains("List[User]") {
-            example += "\nstruct User {\n    name: str\n}\n";
+            example += "\nstruct User {\n    name: str\n    age: int\n}\n";
         }
         if !example.contains("fn main()") {
             example += "\nfn main() {\n}\n";

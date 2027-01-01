@@ -19,6 +19,8 @@ pub enum Helper {
     Equal,
     /// `(text, value)`: adds the value to a text.
     Show,
+    /// `(hash, value) -> hash`
+    Hash,
 }
 
 impl Helper {
@@ -29,6 +31,7 @@ impl Helper {
             Helper::Copy => "copy",
             Helper::Equal => "equal",
             Helper::Show => "show",
+            Helper::Hash => "hash",
         }
     }
 }
@@ -130,7 +133,11 @@ impl<'g, 'p> Function<'g, 'p> {
     // ---- writing the helpers
 
     pub fn helper(g: &'g mut Generator<'p>, helper: Helper, ty: &Ty, name: &str) {
-        let result = if helper == Helper::Equal { Ty::Bool } else { Ty::Unit };
+        let result = match helper {
+            Helper::Equal => Ty::Bool,
+            Helper::Hash => Ty::INT,
+            _ => Ty::Unit,
+        };
         let mut f = Function::new(g, Vec::new(), result);
         let pointer = (Mode::Mut, Ty::Unit);
         let params = match helper {
@@ -138,6 +145,7 @@ impl<'g, 'p> Function<'g, 'p> {
             Helper::FreeItems => vec![pointer, (Mode::Own, Ty::INT), (Mode::Own, Ty::INT)],
             Helper::Copy | Helper::Equal => vec![pointer.clone(), pointer],
             Helper::Show => vec![pointer, (Mode::Read, ty.clone())],
+            Helper::Hash => vec![(Mode::Read, Ty::INT), pointer],
         };
         match helper {
             Helper::Free => f.write_free(ty),
@@ -151,13 +159,14 @@ impl<'g, 'p> Function<'g, 'p> {
             Helper::Copy => f.write_copy(ty),
             Helper::Equal => f.write_equal(ty),
             Helper::Show => f.write_show(ty),
+            Helper::Hash => f.write_hash(ty),
         }
         f.end(if helper == Helper::Equal { "ret i1 true" } else { "ret void" });
         f.finish(name, &params);
     }
 
     /// Runs `each` in a block of its own for every variant that needs it, chosen by the value at `at`.
-    fn per_variant(&mut self, ty: &Ty, at: &str, mut each: impl FnMut(&mut Self, Vec<(Ty, u64)>)) {
+    pub fn per_variant(&mut self, ty: &Ty, at: &str, mut each: impl FnMut(&mut Self, Vec<(Ty, u64)>)) {
         let Ty::Named(id, _) = ty else { return };
         let Shape::Enum(variants) = &self.g.program.type_def(*id).shape else { return };
         let tag = self.value(&format!("load i32, ptr {at}"));
@@ -192,6 +201,13 @@ impl<'g, 'p> Function<'g, 'p> {
 
     fn write_free(&mut self, ty: &Ty) {
         match ty {
+            Ty::Function(_) => {
+                let (_, env) = self.load_function("%p0");
+                self.with_table(&env, |f, table| {
+                    let free = f.value(&format!("load ptr, ptr {table}"));
+                    f.line(&format!("call void {free}(ptr {env})"));
+                });
+            }
             Ty::Str | Ty::List(_) | Ty::Pool(_) => {
                 let cap = self.load_i64("%p0", CAP);
                 let owned = self.value(&format!("icmp ne i64 {cap}, 0"));
@@ -237,6 +253,16 @@ impl<'g, 'p> Function<'g, 'p> {
 
     fn write_copy(&mut self, ty: &Ty) {
         match ty {
+            Ty::Function(_) => {
+                let (code, env) = self.load_function("%p1");
+                self.store_function(&code, "null", "%p0");
+                self.with_table(&env, |f, table| {
+                    let at = f.offset(table, 8);
+                    let copy = f.value(&format!("load ptr, ptr {at}"));
+                    let new = f.value(&format!("call ptr {copy}(ptr {env})"));
+                    f.store_function(&code, &new, "%p0");
+                });
+            }
             Ty::List(item) => {
                 let (items, len, size) = (self.value("load ptr, ptr %p1"), self.load_i64("%p1", LEN), self.size(item));
                 self.store_empty(ty, "%p0");
@@ -309,6 +335,21 @@ impl<'g, 'p> Function<'g, 'p> {
 
     fn write_equal(&mut self, ty: &Ty) {
         match ty {
+            // Only generic code gets here: two functions are equal if they are the same one.
+            Ty::Function(_) => {
+                let (a, b) = (self.load_function("%p0"), self.load_function("%p1"));
+                for (a, b) in [(a.0, b.0), (a.1, b.1)] {
+                    let different = self.value(&format!("icmp ne ptr {a}, {b}"));
+                    self.differ_if(&different);
+                }
+            }
+            // The order in which keys were added doesn't matter, so the map compares itself.
+            _ if self.g.program.map_types(ty).is_some() => {
+                let (same, _) = self.method(ty, "same").expect("the prelude has it");
+                let place = self.g.message("==");
+                let same = self.value(&format!("call i1 {same}(ptr %p0, ptr %p1, ptr {place})"));
+                self.end(&format!("ret i1 {same}"));
+            }
             Ty::List(item) => {
                 let (a, b) = (self.load_i64("%p0", LEN), self.load_i64("%p1", LEN));
                 let different = self.value(&format!("icmp ne i64 {a}, {b}"));
@@ -423,6 +464,7 @@ impl<'g, 'p> Function<'g, 'p> {
     /// A function that builds an enum value, such as `AppError.NotFound` used as a value.
     pub fn constructor(g: &'g mut Generator<'p>, ty: &Ty, variant: usize, name: &str) {
         let mut f = Function::new(g, Vec::new(), ty.clone());
+        f.hidden = Some("%env");
         let parts = f.g.layouts.parts(ty, variant);
         let params: Vec<(Mode, Ty)> = parts.iter().map(|(t, _)| (Mode::Own, t.clone())).collect();
         if f.g.layouts.nullable(ty) {
@@ -438,13 +480,14 @@ impl<'g, 'p> Function<'g, 'p> {
         f.finish(name, &params);
     }
 
-    /// A library function without its hidden parameter, so that it can be called through a variable.
+    /// A function with a name as it is called through a value. Library functions also get the place of the call.
     pub fn plain(g: &'g mut Generator<'p>, (id, args): &Instance, name: &str) {
         let def = g.program.function(*id);
         let params: Vec<(Mode, Ty)> = def.params.iter().map(|p| (p.mode, p.ty.substitute(args))).collect();
         let result = def.result.substitute(args);
         let builtin = def.kind == FunctionKind::Builtin;
         let mut f = Function::new(g, args.clone(), result.clone());
+        f.hidden = Some("%env");
         let values: Vec<String> = (0..params.len()).map(|i| format!("%p{i}")).collect();
         let place = f.g.message(&format!("a call of `{}` through a variable", def.name));
         let out = if f.scalar(&result).is_none() { Some("%out".to_string()) } else { None };
@@ -452,7 +495,8 @@ impl<'g, 'p> Function<'g, 'p> {
             f.builtin(&def.name, args, &params, &values, &result, out.as_deref(), &place)
         } else {
             let symbol = f.g.instance(*id, args.clone());
-            f.call_symbol(&symbol, &params, &values, &result, out.as_deref(), Some(&place))
+            let place = f.g.in_library(*id).then_some(place.as_str());
+            f.call_symbol(&symbol, &params, &values, &result, out.as_deref(), place)
         };
         match f.scalar(&result) {
             Some(scalar) if result != Ty::Unit => f.end(&format!("ret {scalar} {value}")),

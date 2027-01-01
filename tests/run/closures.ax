@@ -1,0 +1,201 @@
+// Closures: what they use, who owns it, and where they can be kept.
+
+struct User {
+    name: str
+    age: int
+}
+
+struct Button {
+    label: str
+    on_click: fn(str) -> str
+}
+
+enum Step {
+    Change(fn(int) -> int)
+    Stop
+}
+
+fn apply(x: int, f: fn(int) -> int) -> int {
+    return f(x)
+}
+
+fn twice(f: fn(int) -> int, x: int) -> int {
+    return f(f(x))
+}
+
+fn double(x: int) -> int {
+    return x * 2
+}
+
+fn each[T](items: List[T], f: fn(T)) {
+    for item in items {
+        f(item)
+    }
+}
+
+fn change_all[T](mut items: List[T], f: fn(mut T)) {
+    for i in 0..items.len() {
+        f(mut items[i])
+    }
+}
+
+fn pick[T](items: List[T], good: fn(T) -> bool) -> List[T] {
+    var found = List[T]()
+    for item in items {
+        if good(item) {
+            found.push(item.clone())
+        }
+    }
+    return found
+}
+
+fn adder(n: int) -> fn(int) -> int {
+    return own fn(x: int) -> int { return x + n }
+}
+
+fn greeter(greeting: str) -> fn(str) -> str {
+    let words = greeting.clone()
+    return own fn(name: str) -> str { return "{words}, {name}" }
+}
+
+fn both(own f: fn(int) -> int, own g: fn(int) -> int) -> fn(int) -> int {
+    return own fn(x: int) -> int { return g(f(x)) }
+}
+
+fn holder[T](own value: T) -> fn() -> T {
+    return own fn() -> T { return value.clone() }
+}
+
+fn first_word(f: fn(str) -> str, text: str) -> str {
+    return f(text.split(" ")[0])
+}
+
+fn parse_all(texts: List[str]) -> Result[List[int], str] {
+    var numbers = List[int]()
+    for text in texts {
+        numbers.push(text.parse_int().map_err(fn(own e: ParseError) -> str { return "\"{text}\": {e}" })?)
+    }
+    return ok(numbers)
+}
+
+fn sum_to(n: int) -> int {
+    // A closure may return early and pass errors up inside itself.
+    let half = fn(text: str) -> Option[int] {
+        if text == "" {
+            return none
+        }
+        return some(text.parse_int().ok()? / 2)
+    }
+    var total = 0
+    for i in 0..n {
+        total += half("{i}").unwrap_or(0)
+    }
+    return total + half("x").unwrap_or(100) + half("").unwrap_or(1000)
+}
+
+fn main() {
+    // Looking at variables around it.
+    let limit = 3
+    let names = ["Ada", "Bob", "Christopher"]
+    print("{apply(4, fn(x: int) -> int { return x * limit })}")
+    let over = fn(x: int) -> bool { return x > limit }
+    print("{over(3)} {over(4)}")
+    print("{pick([1, 5, 2, 7], over)}")
+    print("{pick(names, fn(name: str) -> bool { return name.len() > limit })}")
+    each(names, fn(name: str) { print("hello {name}, one of {names.len()}") })
+
+    // Named functions are values too.
+    print("{twice(double, 5)} {twice(fn(x: int) -> int { return x - 1 }, 5)}")
+    let same = double
+    print("{same(21)}")
+
+    // Sorting.
+    var users = [User(name: "Cleo", age: 30), User(name: "Al", age: 41), User(name: "Bea", age: 25)]
+    users.sort_by(fn(u: User) -> int { return u.age })
+    each(users, fn(u: User) { print("{u.name} {u.age}") })
+    users.sort_by(fn(u: User) -> str { return u.name.clone() })
+    print(users[0].name)
+    var words = ["pear", "fig", "banana"]
+    words.sort_by(fn(w: str) -> int { return -w.len() })
+    print("{words}")
+
+    // Changing what it is given.
+    change_all(mut words, fn(mut w: str) { w = "{w}!" })
+    change_all(mut users, fn(mut u: User) { u.age += limit })
+    print("{words} {users[0].age}")
+
+    // Owning what it uses.
+    let add_five = adder(5)
+    let add_six = add_five.clone()
+    print("{add_five(1)} {add_six(2)} {adder(1)(1)}")
+    let greet = greeter("Good morning")
+    print(greet("Ada"))
+    print(first_word(greet, "Bob Smith"))
+    let chain = both(adder(1), both(double, adder(-3)))
+    print("{chain(10)}")
+    print("{holder(names.clone())().len()} {holder(7)()}")
+
+    // Kept in lists, structs and enums.
+    var steps = List[fn(int) -> int]()
+    for i in 1..4 {
+        steps.push(own fn(x: int) -> int { return x * 10 + i })
+    }
+    steps.push(double)
+    var value = 0
+    for step in steps {
+        value = step(value)
+    }
+    print("{value} {steps[0](7)}")
+    let shop = "Books".repeat(2)
+    var buttons = [Button(label: "Buy", on_click: own fn(who: str) -> str { return "{who} buys at {shop}" })]
+    buttons.push(Button(label: "Sell", on_click: greeter("Sold")))
+    let copies = buttons.clone()
+    buttons.clear()
+    for button in copies {
+        print("{button.label}: {button.on_click("Ada")}")
+    }
+    let todo = [Step.Change(adder(2)), Step.Change(double), Step.Stop, Step.Change(double)]
+    var at = 1
+    for step in todo {
+        match step {
+            Step.Change(f) => at = f(at)
+            Step.Stop => break
+        }
+    }
+    print("{at}")
+
+    // Replaced, moved and never used.
+    var f = adder(1)
+    f = adder(2)
+    let before = f
+    f = own fn(x: int) -> int { return before(x) * 100 }
+    print("{f(1)}")
+    let _unused = greeter("nobody")
+    let maybe = some(greeter("Maybe"))
+    match maybe {
+        some(g) => print(g("you"))
+        none => print("nothing")
+    }
+
+    // Closures in closures.
+    let outer = fn(a: int) -> int {
+        let inner = fn(b: int) -> int { return a * b + limit + names.len() }
+        return inner(2) + apply(a, inner)
+    }
+    print("{outer(10)}")
+    let maker = fn(n: int) -> fn(int) -> int {
+        let base = limit
+        return own fn(x: int) -> int { return x * n + base }
+    }
+    print("{maker(4)(5)}")
+
+    // Copies of a closure own what the closure only looked at.
+    let kept = fn() -> int { return names.len() + limit }.clone()
+    print("{kept()}")
+
+    match parse_all(["1", "x2"]) {
+        ok(numbers) => print("{numbers}")
+        err(e) => print(e)
+    }
+    print("{sum_to(10)}")
+}

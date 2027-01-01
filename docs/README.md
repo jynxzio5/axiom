@@ -10,10 +10,11 @@ axiom run main.ax a b   builds and runs it with the arguments a and b
 
 | Read this | For |
 |---|---|
-| [The language](spec/SPEC.md) | every rule, and five examples |
+| [The language](spec/SPEC.md) | every rule, and examples |
 | [The standard library](library/STD.md) | all functions and methods |
 | [Folder layout](architecture/LAYOUT.md) | where everything belongs |
 | [The compiler](architecture/COMPILER.md) | how a program becomes native code |
+| [Roadmap](roadmap/ROADMAP.md) | what comes next |
 | `examples/` | small complete programs |
 
 ## Building the compiler
@@ -30,4 +31,4 @@ cargo test                 every test
 
 ## Limits of the alpha
 
-Windows x64 only. No closures, threads, UI or networking yet, and no map type in the library.
+Windows x64 only. No threads, UI or networking yet.

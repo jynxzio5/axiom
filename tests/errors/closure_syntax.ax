@@ -1,0 +1,35 @@
+// Ways to write closures and maps that other languages have.
+
+fn apply(x: int, f: fn(int) -> int) -> int {
+    return f(x)
+}
+
+fn closures() {
+    let a = apply(1, |x| x + 1)
+    let b = apply(1, x => x + 1)
+    let c = apply(1, (x) => x + 1)
+    let d = apply(1, lambda x: x + 1)
+    let e = apply(1, fn(x: int) -> int => x + 1)
+    let f = apply(1, fn(x: int) -> int => { return x + 1 })
+    let g = apply(1, fn(x: int): int { return x + 1 })
+    let h = fn(xs: List[int]) -> int from xs { return xs[0] }
+    fn helper(x: int) -> int {
+        return x + 1
+    }
+    let i = fn(x: int) -> void { print("{x}") }
+}
+
+fn maps() {
+    let m = {"a": 1}
+    let n = ["a": 1]
+    let empty = {}
+    if "a" in m and "b" not in m {
+        print("{"a" in m}")
+    }
+    for key, value in m {
+        print("{key}")
+    }
+    for (key, value) in m {
+        print("{key}")
+    }
+}

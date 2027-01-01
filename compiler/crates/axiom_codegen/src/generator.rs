@@ -1,6 +1,7 @@
 //! Collects everything a program needs, once each: functions with their type arguments, fixed texts,
 //! helpers per type, and declarations of runtime and C functions.
 
+use crate::closures::Part;
 use crate::function::Function;
 use crate::glue::Helper;
 use crate::layout::Layouts;
@@ -23,8 +24,10 @@ pub enum Todo {
     Helper(Helper, Ty, String),
     /// A function that builds an enum value.
     Constructor(Ty, usize, String),
-    /// A library function as a value, without the hidden place.
+    /// A function with a name as a value: it gets an environment and ignores it.
     Plain(Instance, String),
+    /// A part of a closure with the type arguments of the function around it.
+    Closure(Part, usize, Vec<Ty>, String),
     /// What C calls when it gets an `extern fn`.
     Callback(Instance, String),
 }
@@ -75,6 +78,7 @@ pub fn emit(program: &Program, sources: &SourceMap) -> Result<(String, BTreeSet<
             Todo::Helper(helper, ty, name) => Function::helper(&mut g, helper, &ty, &name),
             Todo::Constructor(ty, variant, name) => Function::constructor(&mut g, &ty, variant, &name),
             Todo::Plain(instance, name) => Function::plain(&mut g, &instance, &name),
+            Todo::Closure(part, number, args, name) => Function::closure(&mut g, part, number, &args, &name),
             Todo::Callback(instance, name) => Function::callback(&mut g, &instance, &name),
         }
     }
@@ -150,8 +154,35 @@ impl<'p> Generator<'p> {
                 self.c_function(&f.name, library, &ty)
             }
             FunctionKind::Callback => self.symbol(format!("callback {}", id.0), format!("callback {name}"), |symbol| Todo::Callback((id, args), symbol)),
-            _ if self.in_library(id) => self.symbol(format!("plain {} {args:?}", id.0), format!("plain {name}"), |symbol| Todo::Plain((id, args), symbol)),
-            _ => self.instance(id, args),
+            _ => self.symbol(format!("plain {} {args:?}", id.0), format!("plain {name}"), |symbol| Todo::Plain((id, args), symbol)),
+        }
+    }
+
+    /// The symbol of a part of a closure.
+    pub fn closure(&mut self, part: Part, number: usize, args: &[Ty]) -> String {
+        let span = self.program.closures[number].span;
+        let types: Vec<String> = args.iter().map(|t| self.program.show(t)).collect();
+        let name = format!("closure {} {part:?} [{}]", self.sources.start_of(span), types.join(", "));
+        self.symbol(format!("closure {number} {part:?} {args:?}"), name, |symbol| Todo::Closure(part, number, args.to_vec(), symbol))
+    }
+
+    /// The table at the start of a closure's environment: how to free it and how to copy it.
+    pub fn closure_table(&mut self, number: usize, args: &[Ty]) -> String {
+        let (free, copy) = (self.closure(Part::Free, number, args), self.closure(Part::Copy, number, args));
+        let key = format!("table {free}");
+        if let Some(name) = self.names.get(&key) {
+            return name.clone();
+        }
+        let name = format!("@table.{}", self.names.len());
+        writeln!(self.globals, "{name} = private unnamed_addr constant [2 x ptr] [ptr {free}, ptr {copy}]").expect("writing to a text never fails");
+        self.names.insert(key, name.clone());
+        name
+    }
+
+    /// Declares the runtime's random number that every hash starts with.
+    pub fn seed(&mut self) {
+        if !self.globals.contains("@ax_seed =") {
+            self.globals += "@ax_seed = external global i64\n";
         }
     }
 

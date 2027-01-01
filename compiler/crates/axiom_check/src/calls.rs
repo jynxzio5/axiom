@@ -138,7 +138,11 @@ impl FunctionChecker<'_, '_> {
             let wrong = "arguments of a function have no names, only the fields of a struct do";
             self.error(Diagnostic::with_edit("one-form", name.span, wrong, Span { end: arg.value.span.start, ..name.span }, ""));
         }
-        let want = filled(&param.ty, slots);
+        let want = match arg.value.kind {
+            // A closure also uses what is known so far: a function with unknown parts.
+            ExprKind::Closure(_) => param.ty.map_params(&mut |i, _| Some(slots.get(i as usize).cloned().flatten().unwrap_or(Ty::Error))),
+            _ => filled(&param.ty, slots),
+        };
         let value = self.value(&arg.value, want.as_ref());
         if param.mode == Mode::Mut && arg.mode != Mode::Mut && !value.ty.has_error() {
             let wrong = format!("the function changes `{}`, so the call has to say `mut`", param.name);
@@ -226,11 +230,15 @@ impl FunctionChecker<'_, '_> {
             let item = self.c.show(&type_args[0]);
             let wrong = format!("`{short}` needs items that support `{interface}`, but `{item}` doesn't");
             let fix = if interface == "Order" {
-                "sort by a number or text of each item: `xs.sort_by(key)`, where `key` is a function that takes an item and returns it".to_string()
+                format!("sort by a number or text of each item, such as `xs.sort_by(fn(x: {item}) -> int {{ return ... }})`")
             } else {
                 self.c.how_to_support(&type_args[0], interface)
             };
             self.error(Diagnostic::new("interface", span, wrong, fix));
+        }
+        if name == "List.contains" && !self.c.comparable(&type_args[0], &mut Vec::new()) {
+            let wrong = "functions have no content that `contains` could compare";
+            self.error(Diagnostic::new("interface", span, wrong, "go through the list with `for` and compare a name or number that you keep next to the function"));
         }
         if raw && !self.c.program.is_copy(&type_args[0]) && !type_args[0].has_error() {
             let wrong = format!("`{short}` copies memory, and {} can't be copied like that", self.c.a(&type_args[0]));
@@ -272,7 +280,8 @@ impl FunctionChecker<'_, '_> {
         if !public && !self.same_module(module) {
             let (wrong, declared) = (format!("the method `{}` is private to its module", name.text), f.span);
             let path = self.c.sources.get(declared.file).path.clone();
-            self.error(Diagnostic::new("private", name.span, wrong, format!("write `pub` in front of it in {path}, or use a public method")));
+            let fix = if self.c.modules[module].library { self.public_members(&receiver.ty) } else { format!("write `pub` in front of it in {path}, or use a public method") };
+            self.error(Diagnostic::new("private", name.span, wrong, fix));
         }
         let receiver = match mode {
             Mode::Read => receiver,
@@ -290,6 +299,8 @@ impl FunctionChecker<'_, '_> {
     fn no_method(&mut self, receiver: &Value, name: &ast::Name, methods: &[(String, FunctionId)], span: Span) {
         let text = self.c.sources.text(receiver.span).to_string();
         let wrong = format!("{} has no method `{}`", self.c.a(&receiver.ty), name.text);
+        let methods: Vec<(String, FunctionId)> = methods.iter().filter(|(_, id)| self.c.program.function(*id).public || self.same_module(self.c.program.function(*id).module)).cloned().collect();
+        let map = self.c.program.map_types(&receiver.ty).is_some();
         let has = |method: &str| methods.iter().any(|(n, _)| n == method);
         let plain = name.text.replace('_', "").to_lowercase();
         let error = match plain.as_str() {
@@ -299,14 +310,17 @@ impl FunctionChecker<'_, '_> {
             "isnone" | "issome" | "isok" | "iserr" if has("expect") => Diagnostic::new("unknown-name", name.span, wrong, "use `match`, or compare: `x == none`"),
             "pushstr" | "append" | "concat" if receiver.ty == Ty::Str => Diagnostic::new("unknown-name", name.span, wrong, format!("build a new text: `{text} = \"{{{text}}}...\"`")),
             "iter" | "into_iter" | "intoiter" if has("push") => Diagnostic::with_edit("unknown-name", name.span, wrong, receiver.span.after().to(span.after()), ""),
-            "map" | "filter" | "foreach" | "fold" | "reduce" | "any" | "all" => Diagnostic::new("unknown-name", name.span, wrong, "write a `for` loop; closures come after version 1"),
+            "items" | "entries" | "iter" | "values" if map => {
+                let fix = format!("go over the map itself: `for entry in {text} {{ ... }}` with `entry.key` and `entry.value`");
+                Diagnostic::new("unknown-name", name.span, wrong, fix)
+            }
+            "getordefault" | "setdefault" | "entry" if map => Diagnostic::new("unknown-name", name.span, wrong, format!("write `{text}.get(key).unwrap_or(...)`, and store a new value with `{text}.set(key, value)`")),
+            "add" | "push" | "append" | "put" if map => Diagnostic::with_edit("unknown-name", name.span, wrong, name.span, "set"),
+            "map" | "filter" | "foreach" | "fold" | "reduce" | "any" | "all" => Diagnostic::new("unknown-name", name.span, wrong, "write a `for` loop, the one way to go over many values; collect results with `push`"),
             _ => match suggestions::closest(&name.text, methods.iter().map(|(n, _)| n.as_str())) {
                 Some(found) => Diagnostic::with_edit("unknown-name", name.span, wrong, name.span, found),
                 None if methods.is_empty() => Diagnostic::new("unknown-name", name.span, wrong, "write a function that takes the value as an argument"),
-                None => {
-                    let names: Vec<&str> = methods.iter().filter(|(_, id)| self.c.program.function(*id).public).map(|(n, _)| n.as_str()).collect();
-                    Diagnostic::new("unknown-name", name.span, wrong, format!("use one of its methods: {}", names.join(", ")))
-                }
+                None => Diagnostic::new("unknown-name", name.span, wrong, self.public_members(&receiver.ty)),
             },
         };
         self.error(error);
@@ -315,6 +329,9 @@ impl FunctionChecker<'_, '_> {
     /// `User(name: "Ada")`, `List[int]()` or `float(n)`.
     fn create(&mut self, callee: &ast::Expr, args: &[ast::Arg], want: Option<&Ty>, span: Span) -> Value {
         if let Some((id, type_args)) = self.user_type_of(callee) {
+            if id == self.c.prelude_type("Map") {
+                return self.create_map(id, type_args, args, want, span, callee.span);
+            }
             return self.create_struct(id, type_args, args, want, span, callee.span);
         }
         if let ExprKind::Name(name) = &callee.kind
@@ -357,6 +374,26 @@ impl FunctionChecker<'_, '_> {
                 self.skip_arguments(args, span)
             }
         }
+    }
+
+    /// `Map[str, int]()`
+    fn create_map(&mut self, id: TypeId, type_args: Option<Vec<Ty>>, args: &[ast::Arg], want: Option<&Ty>, span: Span, name_span: Span) -> Value {
+        let Some(type_args) = type_args else {
+            let text = match want {
+                Some(ty) if self.c.program.map_types(ty).is_some() => self.c.show(ty),
+                _ => "Map[str, int]".to_string(),
+            };
+            let wrong = "nothing here says what the `Map` holds";
+            self.error(Diagnostic::with_edit("type-mismatch", name_span, wrong, name_span, text));
+            return self.skip_arguments(args, span);
+        };
+        let ty = Ty::Named(id, type_args.into());
+        if !args.is_empty() {
+            let wrong = format!("`{}()` creates an empty one and takes no arguments", self.c.show(&ty));
+            self.error(Diagnostic::new("arguments", span, wrong, "add each value with `.set(key, value)`"));
+            return self.skip_arguments(args, span);
+        }
+        self.new_value(ValueKind::List(Vec::new()), ty, span)
     }
 
     fn user_type_of(&mut self, callee: &ast::Expr) -> Option<(TypeId, Option<Vec<Ty>>)> {

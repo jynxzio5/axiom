@@ -26,6 +26,9 @@ impl Function<'_, '_> {
         if let Some(method) = name.strip_prefix("Ptr.") {
             return self.ptr_method(method, &type_args[0], values, out);
         }
+        if name == "hash_of" {
+            return self.hash_of(&type_args[0], &values[0]);
+        }
         if name == "str.len" {
             return self.load_i64(&values[0], LEN);
         }

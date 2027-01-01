@@ -1,0 +1,240 @@
+error[borrow] closures.ax:14:9-14:17
+        self.last(mut self)
+        ^^^^^^^^^
+wrong: the call changes `self`, which `self.last` itself looks into
+fix: call a copy: insert `.clone()` at 14:18
+
+error[type-mismatch] closures.ax:36:22-36:26
+    print("{apply(1, fn(x) { return x + 1 })}")
+                     ^^^^^
+wrong: a closure states its types like every function
+fix: replace 36:22-36:26 with `fn(x: int) -> int`
+
+error[type-mismatch] closures.ax:37:22-37:31
+    print("{apply(1, fn(x: int) { return x + 1 })}")
+                     ^^^^^^^^^^
+wrong: this closure doesn't have the signature that is needed here
+fix: replace 37:22-37:31 with `fn(x: int) -> int`
+
+error[type-mismatch] closures.ax:38:22-38:38
+    print("{apply(1, fn(x: str) -> int { return 1 })}")
+                     ^^^^^^^^^^^^^^^^^
+wrong: this closure doesn't have the signature that is needed here
+fix: replace 38:22-38:38 with `fn(x: int) -> int`
+
+error[type-mismatch] closures.ax:39:22-39:46
+    print("{apply(1, fn(x: int, y: int) -> int { return x + y })}")
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: a closure with 1 parameter is needed here, this one has 2
+fix: start it with `fn(x: int) -> int`
+
+error[duplicate-name] closures.ax:40:25
+    print("{apply(1, fn(n: int) -> int { return n })}")
+                        ^
+wrong: `n` is already declared, and one name means one value
+fix: choose another name, such as `n2`, here and in the closure
+
+error[missing-return] closures.ax:41:42-41:46
+    print("{apply(1, fn(x: int) -> int { x + 1 })}")
+                                         ^^^^^
+wrong: this value is not returned; `return` is always written
+fix: insert `return ` at 41:42
+
+error[one-form] closures.ax:42:22-42:24
+    print("{apply(1, own fn(x: int) -> int { return x + 1 })}")
+                     ^^^
+wrong: this closure uses no variables from outside, so there is nothing to take over
+fix: delete 42:22-42:25
+
+error[syntax] closures.ax:43:16
+    let g = fn(x) { return x }
+               ^
+wrong: the parameter `x` has no type
+fix: write its type after it, such as `x: int`
+
+error[type-mismatch] closures.ax:44:33
+    let h = fn(x: int) { return x }
+                                ^
+wrong: this function has no result type, but returns an `int`
+fix: insert ` -> int` at 44:23
+
+error[missing-return] closures.ax:45:46
+    let i = fn(x: int) -> int { print("{x}") }
+                                             ^
+wrong: this function can reach its end without returning an `int`
+fix: add a `return` with a value before this `}`
+
+error[type-mismatch] closures.ax:47:16-47:20
+    xs.sort_by(fn(x) { return -x })
+               ^^^^^
+wrong: a closure states its types like every function
+fix: replace 47:16-47:20 with `fn(x: int)`
+
+error[type-mismatch] closures.ax:47:31-47:32
+    xs.sort_by(fn(x) { return -x })
+                              ^^
+wrong: this function has no result type, but returns an `int`
+fix: insert ` -> int` at 47:21
+
+error[interface] closures.ax:48:5-48:54
+    xs.sort_by(fn(x: int) -> List[int] { return [x] })
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: `K` must support `Order`, but `List[int]` doesn't
+fix: use a type that supports `Order`
+
+error[unknown-name] closures.ax:49:22-49:24
+    let doubled = xs.map(fn(x: int) -> int { return x * 2 })
+                     ^^^
+wrong: a `List[int]` has no method `map`
+fix: write a `for` loop, the one way to go over many values; collect results with `push`
+
+error[not-changeable] closures.ax:55:16-55:20
+    run(fn() { total += 1 })
+               ^^^^^
+wrong: `total` can't be changed in here, a closure only looks at the variables around it
+fix: give the closure a parameter `mut total2: int` and pass the variable to it, or use a `for` loop instead of a closure
+
+error[loop] closures.ax:57:20-57:24
+        run(fn() { break })
+                   ^^^^^
+wrong: `break` stands outside a loop
+fix: delete it, or use `return` to leave the function
+
+error[borrow] closures.ax:59:43-59:47
+    let give = fn() -> List[str] { return words }
+                                          ^^^^^
+wrong: `words` is only borrowed here and can't be given away
+fix: insert `.clone()` at 59:48
+
+error[unknown-name] closures.ax:60:44-60:48
+    let count = fn(n: int) -> int { return count(n - 1) }
+                                           ^^^^^
+wrong: a closure can't use itself, it is only finished after its `}`
+fix: declare `fn count(...)` outside of this function, with what it needs as parameters
+
+error[type-mismatch] closures.ax:61:16-61:27
+    let same = give == give
+               ^^^^^^^^^^^^
+wrong: functions have no content that `==` could compare
+fix: compare a name or number that you keep next to the function
+
+error[interface] closures.ax:62:13-62:16
+    print("{give} {[give].contains(give)}")
+            ^^^^
+wrong: a `fn() -> List[str]` can't stand in a text, it doesn't support `Show`
+fix: call it, such as `f(...)`, and show the result
+
+error[interface] closures.ax:62:20-62:40
+    print("{give} {[give].contains(give)}")
+                   ^^^^^^^^^^^^^^^^^^^^^
+wrong: functions have no content that `contains` could compare
+fix: go through the list with `for` and compare a name or number that you keep next to the function
+
+error[borrow] closures.ax:62:21-62:24
+    print("{give} {[give].contains(give)}")
+                    ^^^^
+wrong: `give` is only borrowed here and can't be given away
+fix: insert `.clone()` at 62:25
+
+error[type-mismatch] closures.ax:64:18-64:28
+    unsafe qsort(items.ptr(), 2, 4, fn(a: Ptr[i32], b: Ptr[i32]) -> i32 { return 0 })
+                 ^^^^^^^^^^^
+wrong: expected a `Ptr[i32]`, found a `Ptr[int]`
+fix: use a value of type `Ptr[i32]` here
+
+error[c-type] closures.ax:64:37-64:71
+    unsafe qsort(items.ptr(), 2, 4, fn(a: Ptr[i32], b: Ptr[i32]) -> i32 { return 0 })
+                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: C can't call a closure
+fix: declare an `extern fn` with this body outside of the function, and pass its name
+
+error[borrow] closures.ax:70:14-70:47
+    all.push(fn(x: int) -> int { return x + n })
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: this closure only looks at `n`, so it can't be kept
+fix: let it take over what it uses: insert `own ` at 70:14
+
+error[borrow] closures.ax:71:43-71:86
+    let user = User(name: "Ada", handler: fn(x: int) -> int { return x + words.len() })
+                                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: this closure only looks at `words`, so it can't be kept
+fix: write `let words2 = words.clone()` before the closure, use `words2` inside it, and start it with `own fn`
+
+error[borrow] closures.ax:73:14-73:17
+    all.push(look)
+             ^^^^
+wrong: `look` is only borrowed here and can't be given away
+fix: insert `.clone()` at 73:18
+
+error[borrow] closures.ax:74:49-74:53
+    all.push(own fn(x: int) -> int { return x + words.len() })
+                                                ^^^^^
+wrong: `words` is only borrowed here, so the closure can't take it over
+fix: write `let words2 = words.clone()` before the closure, and use `words2` inside it
+
+error[borrow] closures.ax:78:12-78:56
+    return fn(i: int) -> str { return words[i].clone() }
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: this closure only looks at `words`, so it can't be kept
+fix: write `let words2 = words.clone()` before the closure, use `words2` inside it, and start it with `own fn`
+
+error[borrow] closures.ax:82:12-82:56
+    return fn(i: int) -> str { return words[i].clone() }
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: this closure looks at variables of the function, so it ends with it
+fix: remove `from words` from the signature, copy what the closure uses with `.clone()` and start it with `own fn`
+
+error[borrow] closures.ax:87:12-87:15
+    return look
+           ^^^^
+wrong: this borrows from `look`, but the signature says `from words`
+fix: return a part of `words`, or remove `from words` from the signature and return a `.clone()`
+
+error[borrow] closures.ax:95:13-95:15
+    print("{add(1)}")
+            ^^^
+wrong: `add` looks into `n`, which changes at 94:5
+fix: keep a copy from the start: insert `.clone()` at 93:49
+
+error[borrow] closures.ax:98:13-98:17
+    print("{first()}")
+            ^^^^^
+wrong: `first` looks into `xs`, which changes at 97:5
+fix: keep a copy from the start: insert `.clone()` at 96:45
+
+error[borrow] closures.ax:99:12-99:54
+    change(fn(mut ys: List[int]) { ys.push(xs.len()) }, mut xs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: the call changes `xs`, so it can't use `fn(mut ys: List[int]) { ys.push(xs.len()) }` at the same time
+fix: pass a copy: insert `.clone()` at 99:55
+
+error[borrow] closures.ax:101:5-101:8
+    grow(mut xs)
+    ^^^^
+wrong: the call changes `xs`, which `grow` itself looks into
+fix: call a copy: insert `.clone()` at 101:9
+
+error[borrow] closures.ax:105:5-105:19
+    counter.jobs[0](mut counter)
+    ^^^^^^^^^^^^^^^
+wrong: the call changes `counter`, which `counter.jobs[0]` itself looks into
+fix: call a copy: insert `.clone()` at 105:20
+
+error[moved-value] closures.ax:111:13-111:17
+    print("{words} {size()}")
+            ^^^^^
+wrong: `words` was given to a closure at 110:41
+fix: write `let words2 = words.clone()` before the closure there, and use `words2` inside it
+
+error[moved-value] closures.ax:115:43-115:46
+        all.push(own fn() -> int { return text.len() })
+                                          ^^^^
+wrong: `text` is given to a closure in the first round of the loop and is missing in the next one
+fix: write `let text2 = text.clone()` before the closure there, and use `text2` inside it
+
+error[borrow] closures.ax:130:31-130:32
+    bump(mut xs[0], grown(mut xs))
+                              ^^
+wrong: `xs` changes or is given away here, but `xs[0]` before it is still needed
+fix: do this in a statement of its own, before or after
+

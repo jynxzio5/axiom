@@ -1,0 +1,31 @@
+{} 0 false
+{Ada: 36, Bob: 42, Cleo: 26} 36 3
+-1 36
+36 0
+{Bob: 42, Cleo: 26, Ada: 1} [Bob, Cleo, Ada]
+Bob is 42
+Cleo is 26
+Ada is 1
+the 3
+and 2
+cat 1
+dog 1
+bird 1
+{3: [fig, nut], 4: [pear, kiwi, plum, date]} 2 kiwi
+home false
+1 5 3 4
+true false {[1, 2]: true, []: false}
+3833 3334 81 499 111127900861
+[4990, 4991, 4992, 4993, 4994, 4995, 4996, 4997, 4998, 4999]
+true
+false true {a: [1, 9], b: [2, 3]} {a: [1], b: [2, 3]}
+false true
+{} 0 false
+{new: []}
+16
+value 9 value 16 value 9 1
+32
+100
+the
+and
+true

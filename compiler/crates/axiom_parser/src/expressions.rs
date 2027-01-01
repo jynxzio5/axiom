@@ -116,7 +116,7 @@ impl Parser<'_> {
         }
     }
 
-    fn postfix(&mut self) -> Parsed<Expr> {
+    pub fn postfix(&mut self) -> Parsed<Expr> {
         let mut value = self.primary()?;
         loop {
             let start = value.span;
@@ -180,7 +180,9 @@ impl Parser<'_> {
             name = Some(self.name("a field")?);
             self.advance();
         }
-        let mode = self.mode();
+        // `own fn(...)` is a closure that takes its variables over.
+        let closure = self.peek() == &TokenKind::Own && self.peek_at(1) == &TokenKind::Fn;
+        let mode = if closure { Mode::Read } else { self.mode() };
         if mode == Mode::Own {
             let span = self.last_span();
             self.errors.push(Diagnostic::with_edit("syntax", span, "`own` is only written in the signature, not in the call", span, ""));
@@ -208,6 +210,7 @@ impl Parser<'_> {
 
     fn primary(&mut self) -> Parsed<Expr> {
         self.foreign_prefix();
+        self.no_foreign_closure()?;
         let start = self.span();
         let kind = match self.peek().clone() {
             TokenKind::Int(value) => {
@@ -248,19 +251,29 @@ impl Parser<'_> {
                 let mut items = Vec::new();
                 self.list(&TokenKind::CloseBracket, |p| {
                     items.push(p.expression()?);
+                    if items.len() == 1 && p.peek() == &TokenKind::Colon {
+                        return p.no_map_literal(start);
+                    }
                     Ok(())
                 })?;
                 ExprKind::List(items)
             }
             TokenKind::Match => ExprKind::Match(Box::new(self.match_()?)),
+            TokenKind::Own if self.peek_at(1) == &TokenKind::Fn => {
+                self.advance();
+                let word = self.advance().span;
+                self.closure(Some(start), word)?
+            }
+            TokenKind::Fn if self.is_closure() => {
+                self.advance();
+                self.closure(None, start)?
+            }
             TokenKind::Fn | TokenKind::Extern => ExprKind::Type(self.type_()?),
             TokenKind::If => {
                 let wrong = "`if` is a statement and has no value";
                 return self.fail(Diagnostic::new("syntax", start, wrong, "use `match condition { true => a, ... }` with one case per line, or a `var` that the `if` sets"));
             }
-            TokenKind::Pipe => {
-                return self.fail(Diagnostic::new("syntax", start, "Axiom has no closures yet", "declare a function with `fn` and pass its name"));
-            }
+            TokenKind::OpenBrace => return self.no_map_literal(start),
             other => {
                 let wrong = format!("expected a value, found {}", other.describe());
                 return self.fail(Diagnostic::new("syntax", start, wrong, "write a value here, or remove what comes before it"));

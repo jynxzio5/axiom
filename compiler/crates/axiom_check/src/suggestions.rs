@@ -6,11 +6,13 @@ const FOREIGN: &[(&str, &str)] = &[
     ("Some", "some"), ("None", "none"), ("Ok", "ok"), ("Err", "err"), ("null", "none"), ("nil", "none"), ("True", "true"), ("False", "false"), ("this", "self"),
     ("string", "str"), ("String", "str"), ("Int", "int"), ("i64", "int"), ("isize", "int"), ("usize", "int"), ("integer", "int"), ("long", "int"), ("number", "float"),
     ("Float", "float"), ("f64", "float"), ("double", "float"), ("Bool", "bool"), ("boolean", "bool"), ("char", "str"), ("byte", "u8"),
-    ("Vec", "List"), ("list", "List"), ("Array", "List"), ("vector", "List"), ("Optional", "Option"), ("void", "Unit"), ("Arena", "Pool"),
+    ("Vec", "List"), ("list", "List"), ("Hashable", "Hash"), ("Eq", "Hash"), ("Array", "List"), ("vector", "List"), ("Optional", "Option"), ("void", "Unit"), ("Arena", "Pool"),
     ("length", "len"), ("size", "len"), ("count", "len"), ("append", "push"), ("push_back", "push"), ("add", "push"), ("extend", "push"),
     ("upper", "to_upper"), ("lower", "to_lower"), ("to_uppercase", "to_upper"), ("to_lowercase", "to_lower"), ("toUpperCase", "to_upper"), ("toLowerCase", "to_lower"),
     ("strip", "trim"), ("startswith", "starts_with"), ("startsWith", "starts_with"), ("endswith", "ends_with"), ("endsWith", "ends_with"), ("includes", "contains"), ("has", "contains"),
     ("index_of", "find"), ("indexOf", "find"), ("splitlines", "lines"), ("as_bytes", "bytes"), ("as_ptr", "ptr"), ("unwrap", "expect"), ("sorted", "sort"), ("toFixed", "fixed"),
+    ("HashMap", "Map"), ("Dict", "Map"), ("dict", "Map"), ("Dictionary", "Map"), ("BTreeMap", "Map"), ("map", "Map"),
+    ("insert", "set"), ("put", "set"), ("update", "set"), ("contains_key", "contains"), ("containsKey", "contains"), ("has_key", "contains"), ("erase", "remove"),
     ("powi", "pow"), ("powf", "pow"), ("log", "ln"), ("copy", "clone"), ("parse", "parse_int"), ("delete", "remove"), ("insert", "add"),
 ];
 

@@ -55,7 +55,7 @@ fn operators_bind_in_the_usual_order() {
 fn the_examples_of_the_spec_parse() {
     let spec = include_str!("../../../../docs/spec/SPEC.md").replace("\r\n", "\n");
     let examples: Vec<&str> = spec.split("```axiom\n").skip(1).map(|rest| rest.split("```").next().unwrap()).collect();
-    assert_eq!(examples.len(), 7);
+    assert_eq!(examples.len(), 9);
     for example in examples {
         assert!(!tree(example).items.is_empty());
     }
@@ -124,6 +124,13 @@ fn the_edits_of_a_fix_give_the_right_program() {
         ("x = x * 2", "x *= 2"),
         ("match a {\n        1 -> f()\n    }", "match a {\n        1 => f()\n    }"),
         ("# note", "// note"),
+        ("let f = fn(x: int) -> int => x + 1", "let f = fn(x: int) -> int { return x + 1 }"),
+        ("let f = fn(x: int) -> int => { return x }", "let f = fn(x: int) -> int { return x }"),
+        ("let f = fn(x: int): int { return x }", "let f = fn(x: int) -> int { return x }"),
+        ("let f = fn(xs: T) -> U from xs { return xs }", "let f = fn(xs: T) -> U { return xs }"),
+        ("fn inner(x: int) -> int {\n        return x\n    }", "let inner = fn(x: int) -> int {\n        return x\n    }"),
+        ("let a = \"b\" in c and d", "let a = c.contains(\"b\") and d"),
+        ("let a = d not in e.f", "let a = not e.f.contains(d)"),
     ] {
         assert_eq!(repaired(&in_main(foreign)), in_main(own));
     }
@@ -133,7 +140,7 @@ fn the_edits_of_a_fix_give_the_right_program() {
 
 #[test]
 fn forms_that_have_no_short_fix_are_explained_once() {
-    for line in ["try {\n        f()\n    }", "let x = a ? 1 : 2", "for (i, x) in xs {\n    }", "for i, x in xs {\n    }", "while let some(x) = f() {\n    }", "if let some(x) = f() {\n    }", "let y = xs.map(|x| x)", "fn inner() {\n    }"] {
+    for line in ["try {\n        f()\n    }", "let x = a ? 1 : 2", "for (i, x) in xs {\n    }", "for i, x in xs {\n    }", "while let some(x) = f() {\n    }", "if let some(x) = f() {\n    }", "let y = xs.map(|x| x)", "let y = xs.map(x => x)", "let y = xs.map((a, b) => a)", "let y = lambda a: a", "let y = {\"a\": 1}", "let y = [\"a\": 1]", "for k, v in m {\n    }"] {
         let found = errors(&format!("fn main() {{\n    {line}\n}}"));
         assert_eq!(found.len(), 1, "in {line:?}: {found:?}");
     }

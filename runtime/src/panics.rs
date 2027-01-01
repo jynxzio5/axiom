@@ -47,6 +47,17 @@ pub extern "C" fn ax_panic_range(start: i64, end: i64, len: i64, place: Place) -
     stop(&format!("the range {start}..{end} doesn't fit into the list, which has {}", items(len)), Some(place))
 }
 
+/// `map[key]` without an entry. `key` is empty when the key can't be shown.
+#[unsafe(no_mangle)]
+pub extern "C" fn ax_panic_key(key: &Text, quoted: bool, place: Place) -> ! {
+    let message = match key.text() {
+        key if quoted => format!("the map has no key \"{key}\""),
+        "" => "the map doesn't have this key".to_string(),
+        key => format!("the map has no key {key}"),
+    };
+    stop(&message, Some(place))
+}
+
 /// # Safety
 /// `ty` is a zero-ended text.
 #[unsafe(no_mangle)]

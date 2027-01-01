@@ -2,7 +2,7 @@
 
 use crate::generator::{Generator, Instance};
 use axiom_ast::Mode;
-use axiom_check::program::{Local, LocalKind};
+use axiom_check::program::{Local, LocalKind, Statement};
 use axiom_check::types::Ty;
 use axiom_diagnostics::Span;
 use std::fmt::Write;
@@ -45,8 +45,8 @@ pub struct Function<'g, 'p> {
     pub places: Vec<Place>,
     pub loops: Vec<Loop>,
     pub result: Ty,
-    /// The function has the hidden parameter `%place`.
-    pub library: bool,
+    /// A hidden last parameter: `%place` in library functions, `%env` in code that is called through a value.
+    pub hidden: Option<&'static str>,
     pub scopes: Vec<Vec<Cleanup>>,
     /// Memory on the stack, all at the start of the function.
     head: String,
@@ -68,7 +68,7 @@ impl<'g, 'p> Function<'g, 'p> {
             places: Vec::new(),
             loops: Vec::new(),
             result,
-            library: false,
+            hidden: None,
             scopes: vec![Vec::new()],
             head: String::new(),
             body: String::new(),
@@ -85,34 +85,39 @@ impl<'g, 'p> Function<'g, 'p> {
         let program = g.program;
         let def = program.function(*id);
         let body = def.body.as_ref().expect("only functions with a body are written");
-        let library = g.in_library(*id);
+        let hidden = g.in_library(*id).then_some("%place");
         let mut f = Function::new(g, args.clone(), def.result.substitute(args));
         f.locals = &body.locals;
         f.places = vec![Place::default(); body.locals.len()];
-        f.library = library;
-        for (i, param) in def.params.iter().enumerate() {
-            let ty = param.ty.substitute(args);
+        f.hidden = hidden;
+        let params: Vec<(Mode, Ty)> = def.params.iter().map(|p| (p.mode, p.ty.substitute(args))).collect();
+        f.whole(name, &params, &body.block);
+    }
+
+    /// Writes a function from its parameters to its end. The parameters are its first variables.
+    pub fn whole(mut self, name: &str, params: &[(Mode, Ty)], block: &'p [Statement]) {
+        let f = &mut self;
+        for (i, (mode, ty)) in params.iter().enumerate() {
             let value = format!("%p{i}");
-            if param.mode == Mode::Mut || f.scalar(&ty).is_none() {
+            if *mode == Mode::Mut || f.scalar(ty).is_none() {
                 f.places[i].at = value;
             } else {
-                let slot = f.slot(&ty);
-                f.store(&ty, &value, &slot);
+                let slot = f.slot(ty);
+                f.store(ty, &value, &slot);
                 f.places[i].at = slot;
             }
-            if param.mode == Mode::Own {
+            if *mode == Mode::Own {
                 f.own_local(i);
             }
         }
-        f.statements(&body.block);
+        f.statements(block);
         if f.result == Ty::Unit {
             f.leave(0);
             f.end("ret void");
         } else {
             f.end("unreachable");
         }
-        let params: Vec<(Mode, Ty)> = def.params.iter().map(|p| (p.mode, p.ty.substitute(args))).collect();
-        f.finish(name, &params);
+        self.finish(name, params);
     }
 
     /// Puts the function into the module.
@@ -130,9 +135,7 @@ impl<'g, 'p> Function<'g, 'p> {
             let ty = if *mode == Mode::Mut { "ptr" } else { self.scalar(ty).unwrap_or("ptr") };
             list.push(format!("{ty} %p{i}"));
         }
-        if self.library {
-            list.push("ptr %place".to_string());
-        }
+        list.extend(self.hidden.map(|name| format!("ptr {name}")));
         self.finish_as(name, result, &list.join(", "));
     }
 
@@ -320,7 +323,7 @@ impl<'g, 'p> Function<'g, 'p> {
 
     /// The place for a message about a bug.
     pub fn place_of(&mut self, span: Span) -> String {
-        if self.library { "%place".to_string() } else { self.g.place(span) }
+        if self.hidden == Some("%place") { "%place".to_string() } else { self.g.place(span) }
     }
 
     // ---- what has to be freed

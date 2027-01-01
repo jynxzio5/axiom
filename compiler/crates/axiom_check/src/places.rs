@@ -52,6 +52,22 @@ impl FunctionChecker<'_, '_> {
                 value.owned = true;
                 value
             }
+            ValueKind::Closure(number, captures) => {
+                let names: Vec<String> = captures.iter().map(|c| format!("`{}`", self.c.sources.text(c.span))).collect();
+                let wrong = format!("this closure only looks at {}, so it can't be kept", names.join(", "));
+                // What is only borrowed can't be taken over, so the closure needs a copy of it.
+                let borrowed = captures.iter().filter_map(Self::root).find(|&id| self.locals[id].kind != LocalKind::Owned && !self.c.program.is_copy(&self.locals[id].ty));
+                let error = match borrowed {
+                    Some(id) => {
+                        let name = &self.locals[id].name;
+                        let fix = format!("write `let {name}2 = {name}.clone()` before the closure, use `{name}2` inside it, and start it with `own fn`");
+                        Diagnostic::new("borrow", value.span, wrong, fix)
+                    }
+                    None => Diagnostic::new("borrow", value.span, wrong, "let it take over what it uses").edit(value.span.before(), "own "),
+                };
+                self.c.error(error);
+                Value { kind: ValueKind::Closure(number, captures), owned: true, ..head }
+            }
             kind => {
                 let text = self.c.sources.text(value.span).to_string();
                 let what = if text.len() > 40 || text.contains('\n') { "this value".to_string() } else { format!("`{text}`") };
@@ -91,6 +107,13 @@ impl FunctionChecker<'_, '_> {
         }
         let name = local.name.clone();
         let wrong = format!("`{name}` can't be changed");
+        if self.outside.contains(&root) {
+            let wrong = format!("{wrong} in here, a closure only looks at the variables around it");
+            let ty = self.c.show(&local.ty);
+            let fix = format!("give the closure a parameter `mut {name}2: {ty}` and pass the variable to it, or use a `for` loop instead of a closure");
+            self.c.error(Diagnostic::new("not-changeable", place.span, wrong, fix));
+            return false;
+        }
         let error = match (local.word, root < self.parameters) {
             (Some(word), _) if local.kind == LocalKind::Owned || self.c.program.is_copy(&local.ty) => Diagnostic::with_edit("not-changeable", place.span, format!("{wrong}, it is declared with `let`"), word, "var"),
             (_, true) if local.kind == LocalKind::Owned && !self.c.program.is_copy(&local.ty) => {

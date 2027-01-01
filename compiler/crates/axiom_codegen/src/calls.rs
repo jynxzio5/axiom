@@ -53,7 +53,8 @@ impl Function<'_, '_> {
                 if function_ty.external {
                     return self.c_call(function, &function_ty, values, out, span);
                 }
-                return self.call_symbol(function, &function_ty.params, values, ty, out, None);
+                let (code, env) = self.load_function(function);
+                return self.call_symbol(&code, &function_ty.params, values, ty, out, Some(&env));
             }
             Callee::Function(id, type_args) => (*id, type_args.iter().map(|t| self.ty(t)).collect::<Vec<Ty>>()),
         };
@@ -91,8 +92,9 @@ impl Function<'_, '_> {
         }
     }
 
-    /// Calls a function with Axiom's own calling rules.
-    pub fn call_symbol(&mut self, symbol: &str, params: &[(Mode, Ty)], values: &[String], result: &Ty, out: Option<&str>, place: Option<&str>) -> String {
+    /// Calls a function with Axiom's own calling rules. `hidden` is its last parameter, if it has one that
+    /// the program doesn't see.
+    pub fn call_symbol(&mut self, symbol: &str, params: &[(Mode, Ty)], values: &[String], result: &Ty, out: Option<&str>, hidden: Option<&str>) -> String {
         let scalar = self.scalar(result);
         let mut list = Vec::new();
         if scalar.is_none() {
@@ -102,7 +104,7 @@ impl Function<'_, '_> {
             let ty = if *mode == Mode::Mut { "ptr" } else { self.scalar(ty).unwrap_or("ptr") };
             list.push(format!("{ty} {value}"));
         }
-        list.extend(place.map(|p| format!("ptr {p}")));
+        list.extend(hidden.map(|p| format!("ptr {p}")));
         let list = list.join(", ");
         match scalar {
             Some(scalar) if !matches!(result, Ty::Unit | Ty::Never) => self.value(&format!("call {scalar} {symbol}({list})")),

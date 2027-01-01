@@ -68,7 +68,7 @@ impl Function<'_, '_> {
                 match self.ty(&of.ty) {
                     Ty::List(item) => self.list_item(&base, &index, &item, value.span),
                     Ty::Pool(item) => self.pool_item(&base, &index, &item, value.span),
-                    other => unreachable!("{other:?} has no items"),
+                    map => self.map_item(&base, &map, &index, value.span),
                 }
             }
             _ => self.read(value),
@@ -153,6 +153,17 @@ impl Function<'_, '_> {
                 self.call(callee, args, &ty, Some(out), value.span);
             }
             ValueKind::Match(matched) => self.match_value(matched, &ty, Some(out)),
+            ValueKind::Function(id, args) => {
+                let args = args.iter().map(|t| self.ty(t)).collect();
+                let code = self.g.function_value(*id, args);
+                self.store_function(&code, "null", out);
+            }
+            ValueKind::Constructor(of, variant) => {
+                let of = self.ty(of);
+                let code = self.g.constructor(&of, *variant);
+                self.store_function(&code, "null", out);
+            }
+            ValueKind::Closure(number, captures) => self.closure_value(*number, captures, value.owned, out),
             _ => {
                 let result = self.take(value);
                 self.store(&ty, &result, out);
@@ -232,14 +243,7 @@ impl Function<'_, '_> {
                 None => "null".to_string(),
             },
             ValueKind::Call(callee, args) => self.call(callee, args, ty, None, value.span),
-            ValueKind::Function(id, args) => {
-                let args = args.iter().map(|t| self.ty(t)).collect();
-                self.g.function_value(*id, args)
-            }
-            ValueKind::Constructor(of, variant) => {
-                let of = self.ty(of);
-                self.g.constructor(&of, *variant)
-            }
+            ValueKind::Function(id, args) => self.g.function_value(*id, args.clone()),
             ValueKind::Clone(of) => self.read(of),
             ValueKind::Not(of) => {
                 let of = self.read(of);

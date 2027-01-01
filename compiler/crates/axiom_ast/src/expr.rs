@@ -1,4 +1,4 @@
-use crate::{Match, Mode, Name, Type};
+use crate::{Block, Match, Mode, Name, Param, Type};
 use axiom_diagnostics::Span;
 
 #[derive(Clone, Debug)]
@@ -28,8 +28,22 @@ pub enum ExprKind {
     Unary(UnaryOp, Box<Expr>),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
     Match(Box<Match>),
+    Closure(Box<Closure>),
     /// A function type used as a type argument.
     Type(Type),
+}
+
+/// `fn(x: int) -> bool { return x > limit }`
+#[derive(Clone, Debug)]
+pub struct Closure {
+    /// `own fn(...)`: takes over the variables it uses instead of looking at them.
+    pub own: Option<Span>,
+    /// Types that were left out are missing; the checker reports them with the type that is needed.
+    pub params: Vec<Param>,
+    pub result: Option<Type>,
+    pub body: Block,
+    /// From `fn` to the end of the signature.
+    pub head: Span,
 }
 
 #[derive(Clone, Debug)]

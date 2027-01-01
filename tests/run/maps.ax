@@ -1,0 +1,198 @@
+// Maps: adding, looking up, changing, removing, going over, comparing and copying.
+
+struct Point {
+    x: int
+    y: int
+}
+
+enum Kind {
+    Empty
+    Named(str)
+    At(Point, bool)
+}
+
+struct Node {
+    value: int
+    children: Map[str, Node]
+}
+
+struct Cache {
+    hits: int
+    values: Map[int, str]
+
+    fn load(mut self, key: int) -> str {
+        match self.values.get(key) {
+            some(value) => {
+                let found = value.clone()
+                self.hits += 1
+                return found
+            }
+            none => {}
+        }
+        let value = "value {key * key}"
+        self.values.set(key, value.clone())
+        return value
+    }
+}
+
+fn count_words(text: str) -> Map[str, int] {
+    var counts = Map[str, int]()
+    for word in text.split(" ") {
+        let before = counts.get(word).unwrap_or(0)
+        counts.set(word.clone(), before + 1)
+    }
+    return counts
+}
+
+fn group_by[T, K: Hash](items: List[T], key: fn(T) -> K) -> Map[K, List[T]] {
+    var groups = Map[K, List[T]]()
+    for item in items {
+        let k = key(item)
+        if not groups.contains(k) {
+            groups.set(k.clone(), List[T]())
+        }
+        groups[k].push(item.clone())
+    }
+    return groups
+}
+
+fn total(node: Node) -> int {
+    var sum = node.value
+    for entry in node.children {
+        sum += total(entry.value)
+    }
+    return sum
+}
+
+fn main() {
+    var ages = Map[str, int]()
+    print("{ages} {ages.len()} {ages.contains("Ada")}")
+    ages.set("Ada", 36)
+    ages.set("Bob", 41)
+    ages.set("Cleo", 25)
+    ages.set("Bob", 42)
+    ages["Cleo"] += 1
+    print("{ages} {ages["Ada"]} {ages.len()}")
+    print("{ages.get("Dora").unwrap_or(-1)} {ages.get("Ada").unwrap_or(-1)}")
+    print("{ages.remove("Ada").unwrap_or(0)} {ages.remove("Ada").unwrap_or(0)}")
+    ages.set("Ada", 1)
+    print("{ages} {ages.keys()}")
+    for entry in ages {
+        print("{entry.key} is {entry.value}")
+    }
+
+    let counts = count_words("the cat and the dog and the bird")
+    var words = counts.keys()
+    words.sort_by(fn(word: str) -> int { return -counts[word] })
+    for word in words {
+        print("{word} {counts[word]}")
+    }
+
+    let groups = group_by(["fig", "pear", "kiwi", "plum", "date", "nut"], fn(word: str) -> int { return word.len() })
+    print("{groups} {groups[3].len()} {groups[4][1]}")
+
+    // Keys made of several values.
+    var places = Map[Point, str]()
+    places.set(Point(x: 1, y: 2), "home")
+    places.set(Point(x: 2, y: 1), "work")
+    print("{places[Point(x: 1, y: 2)]} {places.contains(Point(x: 1, y: 1))}")
+    var kinds = Map[Kind, int]()
+    kinds.set(Kind.Empty, 1)
+    kinds.set(Kind.Named("a"), 2)
+    kinds.set(Kind.At(Point(x: 0, y: 0), true), 3)
+    kinds.set(Kind.At(Point(x: 0, y: 0), false), 4)
+    kinds.set(Kind.Named("a"), 5)
+    print("{kinds[Kind.Empty]} {kinds[Kind.Named("a")]} {kinds[Kind.At(Point(x: 0, y: 0), true)]} {kinds.len()}")
+    var lists = Map[List[u8], bool]()
+    lists.set([1, 2], true)
+    lists.set(List[u8](), false)
+    print("{lists[[1, 2]]} {lists.contains([1])} {lists}")
+
+    // Many entries, with gaps in between.
+    var squares = Map[int, int]()
+    for i in 0..10_000 {
+        squares.set(i * 7, i * i)
+    }
+    for i in 0..10_000 {
+        if i % 3 != 0 {
+            squares.remove(i * 7)
+        }
+    }
+    for i in 0..500 {
+        squares.set(-i, i)
+    }
+    var sum = 0
+    for entry in squares {
+        sum += entry.value
+    }
+    var found = 0
+    for i in 0..10_000 {
+        if squares.contains(i * 7) {
+            found += 1
+        }
+    }
+    print("{squares.len()} {found} {squares[9 * 7]} {squares[-499]} {sum}")
+
+    // A queue: always the same number of entries.
+    var queue = Map[int, str]()
+    for i in 0..5000 {
+        queue.set(i, "{i}")
+        if i >= 10 {
+            queue.remove(i - 10)
+        }
+    }
+    print("{queue.keys()}")
+
+    // Comparing and copying.
+    var left = Map[str, List[int]]()
+    left.set("a", [1])
+    left.set("b", [2, 3])
+    var right = Map[str, List[int]]()
+    right.set("b", [2, 3])
+    right.set("a", [1])
+    print("{left == right}")
+    let copy = left.clone()
+    left["a"].push(9)
+    print("{left == right} {copy == right} {left} {copy}")
+    right.remove("a")
+    print("{copy == right} {copy != right}")
+    left.clear()
+    print("{left} {left.len()} {left.contains("a")}")
+    left.set("new", List[int]())
+    print("{left}")
+
+    // Maps in other types.
+    var root = Node(value: 1, children: Map[str, Node]())
+    root.children.set("left", Node(value: 2, children: Map[str, Node]()))
+    root.children.set("right", Node(value: 3, children: Map[str, Node]()))
+    root.children["left"].children.set("leaf", Node(value: 10, children: Map[str, Node]()))
+    print("{total(root)}")
+    var cache = Cache(hits: 0, values: Map[int, str]())
+    print("{cache.load(3)} {cache.load(4)} {cache.load(3)} {cache.hits}")
+
+    // Functions by name.
+    let n = 10
+    var commands = Map[str, fn(int) -> int]()
+    commands.set("add", own fn(x: int) -> int { return x + n })
+    commands.set("double", fn(x: int) -> int { return x * 2 })
+    var value = 1
+    for name in ["add", "double", "add"] {
+        value = commands[name](value)
+    }
+    print("{value}")
+    for entry in commands {
+        if entry.key == "double" {
+            print("{entry.value(50)}")
+            break
+        }
+    }
+
+    // `continue` and `return` in a loop.
+    for entry in counts {
+        if entry.value < 2 {
+            continue
+        }
+        print(entry.key)
+    }
+    print("{counts.get("cat") == some(1)}")
+}

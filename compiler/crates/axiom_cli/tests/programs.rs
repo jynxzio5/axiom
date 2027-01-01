@@ -156,6 +156,7 @@ const ANSWERS: &[(&str, &[&str], &str)] = &[
     ("hello", &[], "hello, world\n"),
     ("find", &["Ada", "names.txt"], "1: Ada\n3: Ada B.\n2 matching lines\n"),
     ("find", &["Ada", "missing.txt"], "cannot read missing.txt: missing.txt does not exist\n"),
+    ("words", &["names.txt", "2"], "2 ada\n1 bob\n"),
     ("calculator", &["2 * (3 + 4) - 5 / 2"], "11.5\n"),
     ("calculator", &["-(1.5 - 2)"], "0.5\n"),
     ("calculator", &["2 * (3 + "], "the formula ends too early\n"),

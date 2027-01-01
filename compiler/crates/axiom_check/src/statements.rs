@@ -5,6 +5,7 @@ use crate::program::*;
 use crate::types::{FunctionId, Ty};
 use axiom_ast::{self as ast, BinaryOp, Mode, StmtKind};
 use axiom_diagnostics::{Diagnostic, Span};
+use std::collections::BTreeMap;
 
 pub struct FunctionChecker<'c, 'a> {
     pub c: &'c mut Checker<'a>,
@@ -20,6 +21,14 @@ pub struct FunctionChecker<'c, 'a> {
     pub loops: usize,
     /// Set by `unsafe` for the call directly after it.
     pub allow_unsafe: bool,
+    /// The variable that is being declared, for a closure that wants to call itself.
+    pub declaring: Option<String>,
+    /// The signature, when this is a closure.
+    pub closure: Option<Span>,
+    /// The locals that stand for the variables around a closure.
+    pub outside: std::ops::Range<LocalId>,
+    /// Those that are used, and where first.
+    pub used: BTreeMap<LocalId, Span>,
 }
 
 impl Checker<'_> {
@@ -37,7 +46,8 @@ impl Checker<'_> {
         let def = self.program.function(id);
         let (module, mut generics, result, from, span) = (def.module, def.generics.clone(), def.result.clone(), def.from, def.span);
         if let Some(interface) = crate::checker::needed_of_items(&def.name).filter(|_| module == crate::checker::PRELUDE) {
-            generics[0].bounds.push(self.prelude_interface(interface));
+            let interface = self.prelude_interface(interface);
+            generics.iter_mut().for_each(|g| g.bounds.push(interface));
         }
         let params = def.params.clone();
         let errors = self.errors.len();
@@ -53,6 +63,10 @@ impl Checker<'_> {
             scopes: vec![Vec::new()],
             loops: 0,
             allow_unsafe: false,
+            declaring: None,
+            closure: None,
+            outside: 0..0,
+            used: BTreeMap::new(),
         };
         for p in params {
             let kind = match p.mode {
@@ -63,27 +77,34 @@ impl Checker<'_> {
             f.scopes[0].push((p.name.clone(), f.locals.len()));
             f.locals.push(Local { name: p.name, ty: p.ty, kind, mutable: false, moved: false, span: p.span, word: None });
         }
-        let (block, ends) = f.block(tree, true);
-        if !ends && !matches!(result, Ty::Unit | Ty::Error) {
-            let last = Span { start: tree.span.end - 1, ..tree.span };
-            let wrong = format!("this function can reach its end without returning {}", f.c.a(&result));
-            let error = match tree.statements.last() {
-                // The habit of leaving out the last `return`.
-                Some(ast::Stmt { kind: StmtKind::Expr(_), span }) => Diagnostic::with_edit("missing-return", *span, "this value is not returned; `return` is always written", span.before(), "return "),
-                Some(ast::Stmt { kind: StmtKind::Match(_), span }) => {
-                    Diagnostic::new("missing-return", *span, wrong, "write `return` in front of this `match` if its cases are values, or `return` in every case")
-                }
-                _ => Diagnostic::new("missing-return", last, wrong, "add a `return` with a value before this `}`"),
-            };
-            f.c.errors.retain(|e| !(e.code == "unused-value" && e.span == error.span));
-            f.c.error(error);
-        }
+        let block = f.whole_body(tree);
         let sound = f.c.errors.len() == errors;
         Body { sound, locals: f.locals, block }
     }
 }
 
 impl FunctionChecker<'_, '_> {
+    /// Checks the body of a function or closure, and that it always returns what it should.
+    pub fn whole_body(&mut self, tree: &ast::Block) -> Vec<Statement> {
+        let (block, ends) = self.block(tree, true);
+        if !ends && !matches!(self.result, Ty::Unit | Ty::Error) {
+            let last = Span { start: tree.span.end - 1, ..tree.span };
+            let wrong = format!("this function can reach its end without returning {}", self.c.a(&self.result));
+            let no_value = matches!(block.last(), Some(Statement::Value(value)) if value.ty == Ty::Unit);
+            let error = match tree.statements.last() {
+                // The habit of leaving out the last `return`.
+                Some(ast::Stmt { kind: StmtKind::Expr(_), span }) if !no_value => Diagnostic::with_edit("missing-return", *span, "this value is not returned; `return` is always written", span.before(), "return "),
+                Some(ast::Stmt { kind: StmtKind::Match(_), span }) => {
+                    Diagnostic::new("missing-return", *span, wrong, "write `return` in front of this `match` if its cases are values, or `return` in every case")
+                }
+                _ => Diagnostic::new("missing-return", last, wrong, "add a `return` with a value before this `}`"),
+            };
+            self.c.errors.retain(|e| !(e.code == "unused-value" && e.span == error.span));
+            self.error(error);
+        }
+        block
+    }
+
     pub fn error(&mut self, error: Diagnostic) {
         self.c.error(error);
     }
@@ -137,7 +158,9 @@ impl FunctionChecker<'_, '_> {
     fn statement(&mut self, statement: &ast::Stmt, out: &mut Vec<Statement>) -> bool {
         match &statement.kind {
             StmtKind::Let { mutable, name, value } => {
+                self.declaring = Some(name.text.clone());
                 let value = self.value(value, None);
+                self.declaring = None;
                 let value = if *mutable { self.own(value) } else { self.own_or_borrow(value) };
                 let never = value.ty == Ty::Never;
                 if value.ty == Ty::Unit {
@@ -246,7 +269,13 @@ impl FunctionChecker<'_, '_> {
             if !matches!(value.ty, Ty::Unit | Ty::Never | Ty::Error) {
                 let wrong = format!("this function has no result type, but returns {}", self.c.a(&value.ty));
                 let ty = self.c.show(&value.ty);
-                self.error(Diagnostic::new("type-mismatch", value.span, wrong, format!("write `-> {ty}` after the parameters, or return without a value")));
+                let error = match self.closure {
+                    Some(head) => Diagnostic::with_edit("type-mismatch", value.span, wrong, head.after(), format!(" -> {ty}")),
+                    None => Diagnostic::new("type-mismatch", value.span, wrong, format!("write `-> {ty}` after the parameters, or return without a value")),
+                };
+                // The same mistake at every `return` is one mistake.
+                self.result = Ty::Error;
+                self.error(error);
             }
             return value;
         }
@@ -290,6 +319,19 @@ impl FunctionChecker<'_, '_> {
         let place = self.value(target, None);
         let good = self.changeable(&place, "changing it");
         let value = self.expect(value, &place.ty);
+        if let (None, ValueKind::Index(map, key)) = (op, &place.kind)
+            && self.c.program.map_types(&map.ty).is_some()
+        {
+            let all = target.span.to(value.span);
+            let text = |span: Span| self.c.sources.text(span).to_string();
+            let copy = |v: &Value| {
+                let moves = matches!(v.kind, ValueKind::Local(id) if self.locals[id].kind == LocalKind::Owned && std::ptr::eq(v, &value));
+                if v.owned || moves || self.c.program.is_copy(&v.ty) { "" } else { ".clone()" }
+            };
+            let fixed = format!("{}.set({}{}, {}{})", text(map.span), text(key.span), copy(key), text(value.span), copy(&value));
+            self.error(Diagnostic::with_edit("one-form", all, "a value is put into a map with `set`", all, fixed));
+            return;
+        }
         if let Some(op) = op
             && !place.ty.is_number()
             && !place.ty.has_error()
@@ -332,6 +374,10 @@ impl FunctionChecker<'_, '_> {
         let item = match &list.ty {
             Ty::List(of) => (**of).clone(),
             Ty::Error => Ty::Error,
+            map if self.c.program.map_types(map).is_some() => {
+                self.map_loop(name, own, list, body, out);
+                return;
+            }
             other => {
                 let text = self.c.sources.text(list.span).to_string();
                 let wrong = format!("a loop goes over a `List` or a range, not over {}", self.c.a(other));
@@ -352,6 +398,21 @@ impl FunctionChecker<'_, '_> {
         let local = self.add_local(&name.text, name.span, item, kind, None);
         let body = self.loop_body(body);
         out.push(Statement::ForList { local, items: list, own: owned, body });
+    }
+
+    /// `for entry in map`: looks at each entry, in the order the keys were added.
+    fn map_loop(&mut self, name: &ast::Name, own: Option<Span>, map: Value, body: &ast::Block, out: &mut Vec<Statement>) {
+        if let Some(own) = own {
+            let wrong = "a map can't be taken apart";
+            self.error(Diagnostic::with_edit("one-form", own, wrong, own, ""));
+        }
+        let Ty::Named(_, args) = &map.ty else { unreachable!("a map is a struct") };
+        let entry = Ty::Named(self.c.prelude_type("MapEntry"), args.clone());
+        self.scopes.push(Vec::new());
+        let kind = if self.c.program.is_copy(&entry) { LocalKind::Owned } else { LocalKind::Borrowed };
+        let local = self.add_local(&name.text, name.span, entry, kind, None);
+        let body = self.loop_body(body);
+        out.push(Statement::ForList { local, items: map, own: false, body });
     }
 
     /// For `match` and `for`: `own x` moves the variable, a new value is taken apart anyway.

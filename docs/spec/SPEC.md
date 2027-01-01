@@ -22,7 +22,7 @@ A general-purpose language for AI agents to write. The goal is the fewest total 
 |---|---|
 | `int` and `float` (64-bit), `bool`, `str`, plus `i8 i16 i32 u8 u16 u32 u64 f32` | The common types are one short word; the others state their size. |
 | Function signatures and fields state their types; `let` and `var` never do | Signatures work as documentation, and nothing is written twice. |
-| An empty list names its type: `List[int]()` | There are no elements to infer it from, and `[]` alone would be a guess. |
+| An empty list or map names its type: `List[int]()`, `Map[str, int]()` | There are no elements to infer it from, and `[]` alone would be a guess. |
 | Numbers convert only when written: `float(n)`, `u8(n)`; a literal like `0` takes the integer type needed there, otherwise `int` | No silent rounding or cut-off values, and no `u32(0)` clutter. |
 | `struct` for data, `enum` for "one of these", methods inside the type's braces | Everything about a type is in one place. |
 | No null: a value that may be missing is `Option[T]`, either `some(x)` or `none` | The compiler makes you handle the missing case. |
@@ -53,6 +53,58 @@ fn find_user(users: List[User], name: str) -> Option[User] from users {
         }
     }
     return none
+}
+```
+
+## Closures
+
+| Choice | Why |
+|---|---|
+| A closure is a function without a name: `fn(u: User) -> int { return u.age }` | It is written like every other function, so there is no second form to choose or to mix up. |
+| It states the types of its parameters and its result; the compiler fills in missing ones in its message | You see what it takes and gives without looking up the function it is passed to. |
+| Its type is `fn(User) -> int`, the same as for a function with a name, which is passed by that name | Whoever calls it doesn't have to know which of the two it is. |
+| It can read the variables around it, but never change them; what it should change is a `mut` parameter | No call changes a variable that isn't written in the call. |
+| A plain closure borrows what it reads: it can be passed on or named with `let`, and until its last use those variables can't change, numbers included | It costs no memory, and it never works with an old value. |
+| `own fn(...) ...` takes over what it reads (numbers are copied) and can be stored and returned | You can see where a value moves into a closure, and a stored closure can't outlive its data. |
+| `return` and `?` leave the closure, `break` and `continue` can't; a closure can't call itself | It behaves like the function it is. |
+| Functions can't be compared with `==`; `.clone()` copies one with everything it owns | They have no content that could be equal. |
+| Lists have no `map` or `filter`; that is a `for` loop | One way to go over many values. |
+
+```axiom
+fn at_least(limit: int) -> fn(User) -> bool {
+    return own fn(u: User) -> bool { return u.age >= limit }
+}
+
+fn show_adults(mut users: List[User]) {
+    let adult = at_least(18)
+    users.sort_by(fn(u: User) -> int { return u.age })
+    for user in users {
+        if adult(user) {
+            print(user.name)
+        }
+    }
+}
+```
+
+## Maps
+
+| Choice | Why |
+|---|---|
+| `Map[K, V]` finds a value by its key; `ages.set("Ada", 36)` adds or replaces it | One word, whether the key is new or not. |
+| `ages["Ada"]` is for a key that is there; a missing one is a bug that stops the program and names the key. `ages.get("Ada")` gives an `Option` | The same two ways as for lists. |
+| `ages["Ada"] += 1` and `groups["a"].push(x)` change a value in place, but `ages["Ada"] = 1` is rejected in favour of `set` | A misspelled key never adds an entry by accident. |
+| `for entry in ages` gives `entry.key` and `entry.value`, always in the order in which the keys were added | A program prints the same in every run. |
+| A key is a whole number, `bool`, text, or anything made only of these; generic code asks for it with `[K: Hash]` | No type has to define a hash, and a `float` that is almost equal can't get lost. |
+| There is no form with content such as `{"a": 1}`, and no set type; a set is a `Map[T, bool]` | One way to fill a map. |
+
+```axiom
+fn count_words(text: str) -> Map[str, int] {
+    var counts = Map[str, int]()
+    for word in text.split(" ") {
+        let before = counts.get(word).unwrap_or(0)
+        counts.set(word.clone(), before + 1)
+    }
+    return counts
 }
 ```
 
@@ -116,7 +168,7 @@ fn show_message(text: str) -> bool {
 
 The compiler can't compare a declaration with the C header, so a wrong declaration is a bug it won't report.
 
-**Not in version 1:** closures, threads, macros, operator overloading, and from C: C++ classes, C macros and `printf`-style functions. Each can be added later without breaking existing programs.
+**Not in version 1:** threads, macros, operator overloading, and from C: C++ classes, C macros and `printf`-style functions. Each can be added later without breaking existing programs.
 
 ## Details
 
@@ -133,7 +185,6 @@ These were settled while building the alpha. Each one is checked by the compiler
 | `match x` only looks at `x`; `match own x` and `for item in own items` take it apart | Looking is the normal case, and giving a value up is visible. |
 | A function without a result has no `->`; where a type is needed, as in `Result[Unit, E]`, it is `Unit`, and its value is `ok()` | There is no second way to write "nothing". |
 | `Never` is the result of a function that doesn't come back, such as `panic` and `env.exit` | The compiler knows that no value is needed after it. |
-| A function can be passed by name; its type is `fn(int) -> str` | Sorting and error conversion work without closures. |
 | `?` also works on `Option`, in a function that returns an `Option` | A missing value is passed up like an error. |
 | A field can't be moved out of a struct; copy it with `.clone()` | A struct is always complete. |
 | A `const` is a number, `bool` or text without `{ }`, made from literals, other constants and operators | It is known before the program runs, so nothing happens in secret at the start. |

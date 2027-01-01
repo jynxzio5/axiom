@@ -1,0 +1,234 @@
+error[interface] maps.ax:8:19-8:23
+    by_price: Map[float, str]
+                  ^^^^^
+wrong: `K` must support `Hash`, but `float` doesn't
+fix: use a key made of whole numbers, `bool` and texts; a `float` can be written into a text: `"{x}"`
+
+error[interface] maps.ax:9:19-9:23
+    by_point: Map[Point, str]
+                  ^^^^^
+wrong: `K` must support `Hash`, but `Point` doesn't
+fix: use a key made of whole numbers, `bool` and texts; a `float` can be written into a text: `"{x}"`
+
+error[interface] maps.ax:13:13-13:16
+struct Key: Hash {
+            ^^^^
+wrong: `Hash` is never written for a type: everything made of whole numbers, `bool` and texts has it
+fix: remove `Hash` here
+
+error[interface] maps.ax:17:36
+fn count[T](items: List[T]) -> Map[T, int] {
+                                   ^
+wrong: `K` must support `Hash`, but `T` doesn't
+fix: ask for it where `T` is declared: `[T: Hash]`
+
+error[interface] maps.ax:18:16
+    return Map[T, int]()
+               ^
+wrong: `K` must support `Hash`, but `T` doesn't
+fix: ask for it where `T` is declared: `[T: Hash]`
+
+error[type-mismatch] maps.ax:22:13-22:15
+    let a = Map()
+            ^^^
+wrong: nothing here says what the `Map` holds
+fix: replace 22:13-22:15 with `Map[str, int]`
+
+error[unknown-name] maps.ax:23:13-23:19
+    let b = HashMap[str, int]()
+            ^^^^^^^
+wrong: there is no `HashMap` here
+fix: replace 23:13-23:19 with `Map`
+
+error[arguments] maps.ax:24:13-24:28
+    let c = Map[str, int](1)
+            ^^^^^^^^^^^^^^^^
+wrong: `Map[str, int]()` creates an empty one and takes no arguments
+fix: add each value with `.set(key, value)`
+
+error[interface] maps.ax:25:17-25:30
+    let d = Map[fn(int) -> int, int]()
+                ^^^^^^^^^^^^^^
+wrong: `K` must support `Hash`, but `fn(int) -> int` doesn't
+fix: use a key made of whole numbers, `bool` and texts; a `float` can be written into a text: `"{x}"`
+
+error[interface] maps.ax:26:17-26:29
+    let e = Map[Map[str, int], int]()
+                ^^^^^^^^^^^^^
+wrong: `K` must support `Hash`, but `Map[str, int]` doesn't
+fix: use a key made of whole numbers, `bool` and texts; a `float` can be written into a text: `"{x}"`
+
+error[type-mismatch] maps.ax:27:13-27:20
+    let f = Map[str]()
+            ^^^^^^^^
+wrong: `Map` takes 2 type arguments, found 1
+fix: write all of them, such as `Map[int, int]`
+
+error[one-form] maps.ax:32:5-32:19
+    ages["Ada"] = 1
+    ^^^^^^^^^^^^^^^
+wrong: a value is put into a map with `set`
+fix: replace 32:5-32:19 with `ages.set("Ada", 1)`
+
+error[one-form] maps.ax:33:5-33:33
+    ages["Bob"] = ages["Ada"] + 1
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: a value is put into a map with `set`
+fix: replace 33:5-33:33 with `ages.set("Bob", ages["Ada"] + 1)`
+
+error[unknown-name] maps.ax:34:10-34:15
+    ages.insert("Ada", 3)
+         ^^^^^^
+wrong: a `Map[str, int]` has no method `insert`
+fix: replace 34:10-34:15 with `set`
+
+error[unknown-name] maps.ax:35:10-35:12
+    ages.add("Ada", 3)
+         ^^^
+wrong: a `Map[str, int]` has no method `add`
+fix: replace 35:10-35:12 with `set`
+
+error[type-mismatch] maps.ax:36:18
+    print("{ages[1]} {ages.has("Ada")} {ages.contains_key("Ada")} {ages.size()}")
+                 ^
+wrong: expected a `str`, found an `int`
+fix: replace 36:18 with `"{1}"`
+
+error[unknown-name] maps.ax:36:28-36:30
+    print("{ages[1]} {ages.has("Ada")} {ages.contains_key("Ada")} {ages.size()}")
+                           ^^^
+wrong: a `Map[str, int]` has no method `has`
+fix: replace 36:28-36:30 with `contains`
+
+error[unknown-name] maps.ax:36:46-36:57
+    print("{ages[1]} {ages.has("Ada")} {ages.contains_key("Ada")} {ages.size()}")
+                                             ^^^^^^^^^^^^
+wrong: a `Map[str, int]` has no method `contains_key`
+fix: replace 36:46-36:57 with `contains`
+
+error[unknown-name] maps.ax:36:73-36:76
+    print("{ages[1]} {ages.has("Ada")} {ages.contains_key("Ada")} {ages.size()}")
+                                                                        ^^^^
+wrong: a `Map[str, int]` has no method `size`
+fix: replace 36:73-36:76 with `len`
+
+error[type-mismatch] maps.ax:37:11-37:21
+    print(ages["Ada"])
+          ^^^^^^^^^^^
+wrong: expected a `str`, found an `int`
+fix: replace 37:11-37:21 with `"{ages["Ada"]}"`
+
+error[unknown-name] maps.ax:38:23-38:27
+    for entry in ages.items() {
+                      ^^^^^
+wrong: a `Map[str, int]` has no method `items`
+fix: go over the map itself: `for entry in ages { ... }` with `entry.key` and `entry.value`
+
+error[type-mismatch] maps.ax:42:15-42:17
+        print(key)
+              ^^^
+wrong: expected a `str`, found a `MapEntry[str, int]`
+fix: insert `.key` at 42:18
+
+error[one-form] maps.ax:44:18-44:20
+    for entry in own ages {
+                 ^^^
+wrong: a map can't be taken apart
+fix: delete 44:18-44:20
+
+error[unknown-name] maps.ax:47:18-47:29
+    let x = ages.getOrDefault("Ada", 1)
+                 ^^^^^^^^^^^^
+wrong: a `Map[str, int]` has no method `getOrDefault`
+fix: write `ages.get(key).unwrap_or(...)`, and store a new value with `ages.set(key, value)`
+
+error[private] maps.ax:48:18-48:22
+    print("{ages.slots} {ages.position("Ada")}")
+                 ^^^^^
+wrong: the field `slots` of `Map` is private to its module
+fix: use one of its methods: len, contains, get, set, remove, clear, keys, show
+
+error[private] maps.ax:48:31-48:38
+    print("{ages.slots} {ages.position("Ada")}")
+                              ^^^^^^^^
+wrong: the method `position` is private to its module
+fix: use one of its methods: len, contains, get, set, remove, clear, keys, show
+
+error[not-changeable] maps.ax:50:5-50:9
+    fixed.set("a", 1)
+    ^^^^^
+wrong: `fixed` can't be changed, it is declared with `let`
+fix: replace 49:5-49:7 with `var`
+
+error[interface] maps.ax:52:13-52:19
+    print("{actions} {actions == actions}")
+            ^^^^^^^
+wrong: a `Map[str, fn()]` can't stand in a text, it doesn't support `Show`
+fix: go over it with `for entry in ...` and write out what can be shown
+
+error[type-mismatch] maps.ax:52:23-52:40
+    print("{actions} {actions == actions}")
+                      ^^^^^^^^^^^^^^^^^^
+wrong: a `Map[str, fn()]` holds a function, and functions have no content that `==` could compare
+fix: compare a name or number that you keep next to the function
+
+error[unknown-name] maps.ax:53:16-53:22
+    let seen = HashSet[str]()
+               ^^^^^^^
+wrong: there is no `HashSet` here
+fix: use a `Map[T, bool]` and ask it with `contains(key)`
+
+error[one-form] maps.ax:56:9-56:35
+        lists["copy"] = entry.value
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: a value is put into a map with `set`
+fix: replace 56:9-56:35 with `lists.set("copy", entry.value.clone())`
+
+error[borrow] maps.ax:63:9-63:12
+        ages.set("x", entry.value)
+        ^^^^
+wrong: `ages` changes here while the loop still goes over it
+fix: collect the changes in a second list and make them after the loop, or count with `for i in 0..ages.len()`
+
+error[borrow] maps.ax:64:15-64:19
+        print(entry.key)
+              ^^^^^
+wrong: `entry` looks into `ages`, which changes at 63:9
+fix: use `entry` before that change, or change `ages` later
+
+error[borrow] maps.ax:67:9-67:12
+        ages.remove(entry.key)
+        ^^^^
+wrong: `ages` changes here while the loop still goes over it
+fix: collect the changes in a second list and make them after the loop, or count with `for i in 0..ages.len()`
+
+error[borrow] maps.ax:67:21-67:29
+        ages.remove(entry.key)
+                    ^^^^^^^^^
+wrong: the call changes `ages`, so it can't use `entry.key` at the same time
+fix: pass a copy: insert `.clone()` at 67:30
+
+error[moved-value] maps.ax:71:11-71:14
+    print(name)
+          ^^^^
+wrong: `name` was given away at 70:14
+fix: give away a copy there: insert `.clone()` at 70:18
+
+error[borrow] maps.ax:75:13-75:17
+    print("{first}")
+            ^^^^^
+wrong: `first` looks into `lists`, which changes at 74:5
+fix: keep a copy from the start: insert `.clone()` at 73:27
+
+error[borrow] maps.ax:76:21-76:25
+    lists["a"].push(lists.remove("b").unwrap_or([1]).len())
+                    ^^^^^
+wrong: `lists` changes or is given away here, but `lists["a"]` before it is still needed
+fix: do this in a statement of its own, before or after
+
+error[borrow] maps.ax:82:20-82:24
+    lists.set("c", taken)
+                   ^^^^^
+wrong: `taken` is only borrowed here and can't be given away
+fix: insert `.clone()` at 82:25
+

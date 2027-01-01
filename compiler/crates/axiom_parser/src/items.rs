@@ -271,11 +271,35 @@ impl Parser<'_> {
         if self.peek() != &TokenKind::OpenParen {
             self.expect(&TokenKind::OpenParen, "to start the parameters")?;
         }
+        let params = self.params(false)?;
+        let mut result = None;
+        let mut from = None;
+        self.no_colon_result()?;
+        if self.accept(&TokenKind::Arrow) && !self.no_empty_result() {
+            result = Some(self.type_()?);
+            if self.is_name("from") {
+                self.advance();
+                from = Some(self.name("the parameter that the result borrows from")?);
+            }
+        }
+        Ok(Function { name, generics, params, result, from, body: None, external, span: start.to(self.last_span()) })
+    }
+
+    pub fn no_colon_result(&mut self) -> Parsed<()> {
+        if self.peek() == &TokenKind::Colon {
+            let span = self.span();
+            return self.fail(Diagnostic::with_edit("syntax", span, "the result type is written after `->`", span, " ->"));
+        }
+        Ok(())
+    }
+
+    /// Reads `(a: A, mut b: B)`. A `closure` may leave out types here; the checker knows more about them.
+    pub fn params(&mut self, closure: bool) -> Parsed<Vec<Param>> {
         let mut params = Vec::new();
         self.list(&TokenKind::CloseParen, |p| {
             let mut mode = p.mode();
             let name = p.name("a parameter")?;
-            let ty = if name.text == "self" {
+            let ty = if name.text == "self" || closure && p.peek() != &TokenKind::Colon {
                 None
             } else {
                 if p.peek() != &TokenKind::Colon {
@@ -296,19 +320,6 @@ impl Parser<'_> {
             params.push(Param { mode, name, ty });
             Ok(())
         })?;
-        let mut result = None;
-        let mut from = None;
-        if self.peek() == &TokenKind::Colon {
-            let span = self.span();
-            return self.fail(Diagnostic::with_edit("syntax", span, "the result type is written after `->`", span, " ->"));
-        }
-        if self.accept(&TokenKind::Arrow) && !self.no_empty_result() {
-            result = Some(self.type_()?);
-            if self.is_name("from") {
-                self.advance();
-                from = Some(self.name("the parameter that the result borrows from")?);
-            }
-        }
-        Ok(Function { name, generics, params, result, from, body: None, external, span: start.to(self.last_span()) })
+        Ok(params)
     }
 }

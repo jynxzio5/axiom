@@ -53,6 +53,7 @@ pub extern "C" fn ax_start() {
     }
     state().console = std::io::stdout().is_terminal();
     crate::memory::start_checks();
+    crate::hashes::choose_seed();
 }
 
 /// Called when `main` returns.

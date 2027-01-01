@@ -35,6 +35,10 @@ impl Checker<'_> {
                 self.declare_contents(module, item);
             }
         }
+        self.declared = true;
+        for (ty, generic, generics, span) in std::mem::take(&mut self.keys) {
+            self.check_bounds(&ty, &generic, &generics, span);
+        }
         self.check_interfaces();
         self.check_sizes();
         self.find_main();
@@ -149,6 +153,11 @@ impl Checker<'_> {
                 let wrong = "only numbers and texts have an order";
                 let fix = "remove `Order`, and sort with `xs.sort_by(key)`, where `key` is a function that returns a number or text";
                 self.error(Diagnostic::new("interface", interface.span, wrong, fix));
+                continue;
+            }
+            if found == self.prelude_interface("Hash") {
+                let wrong = "`Hash` is never written for a type: everything made of whole numbers, `bool` and texts has it";
+                self.error(Diagnostic::new("interface", interface.span, wrong, "remove `Hash` here"));
                 continue;
             }
             self.program.types[id.0 as usize].interfaces.push((found, interface.span));
@@ -526,6 +535,11 @@ impl Checker<'_> {
     /// Reports a type argument that lacks an interface its parameter asks for.
     pub fn check_bounds(&mut self, arg: &Ty, generic: &GenericDef, generics: &[GenericDef], span: Span) {
         for &bound in &generic.bounds {
+            if !self.declared && bound == self.prelude_interface("Hash") {
+                let generic = GenericDef { bounds: vec![bound], ..generic.clone() };
+                self.keys.push((arg.clone(), generic, generics.to_vec(), span));
+                continue;
+            }
             if !self.satisfies(arg, bound, generics) {
                 let interface = self.program.interface(bound).name.clone();
                 let wrong = format!("`{}` must support `{interface}`, but `{}` doesn't", generic.name, self.show(arg));
@@ -538,6 +552,9 @@ impl Checker<'_> {
     pub fn how_to_support(&self, ty: &Ty, interface: &str) -> String {
         match ty {
             Ty::Param(_, name) => format!("ask for it where `{name}` is declared: `[{name}: {interface}]`"),
+            Ty::Function(_) if interface == "Show" => "call it, such as `f(...)`, and show the result".to_string(),
+            Ty::Named(..) if interface == "Show" && self.program.map_types(ty).is_some() => "go over it with `for entry in ...` and write out what can be shown".to_string(),
+            _ if interface == "Hash" => "use a key made of whole numbers, `bool` and texts; a `float` can be written into a text: `\"{x}\"`".to_string(),
             Ty::Named(..) if self.arguments_of(ty, "Option").is_some() || self.arguments_of(ty, "Result").is_some() => {
                 "take the value out first with `match`, `?` or `.unwrap_or(...)`".to_string()
             }
@@ -591,6 +608,10 @@ impl Checker<'_> {
             let Ty::Named(id, args) = ty else { return false };
             if *id == target {
                 return true;
+            }
+            // A map keeps its content in lists.
+            if checker.program.map_types(ty).is_some() {
+                return false;
             }
             if args.iter().any(|a| contains(checker, a, target, seen)) {
                 return true;

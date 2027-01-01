@@ -1,0 +1,220 @@
+// Closures with every kind of value, in every kind of place.
+
+extern fn triple(x: i32) -> i32 {
+    return x * 3
+}
+
+enum Shape {
+    Dot
+    Circle(float)
+    Text(str, int)
+}
+
+struct Settings {
+    name: str
+    small: u8
+    half: f32
+    on: bool
+    shape: Shape
+    maybe: Option[str]
+}
+
+struct Rule {
+    name: str
+    check: fn(Settings) -> Result[int, str]
+}
+
+struct Machine {
+    rules: List[Rule]
+    log: List[str]
+
+    fn add(mut self, name: str, own check: fn(Settings) -> Result[int, str]) {
+        self.rules.push(Rule(name: name.clone(), check: check))
+    }
+
+    fn run(mut self, settings: Settings) -> int {
+        var points = 0
+        var log = List[str]()
+        for rule in self.rules {
+            match rule.check(settings) {
+                ok(n) => points += n
+                err(why) => log.push("{rule.name}: {why}")
+            }
+        }
+        self.log = log
+        return points
+    }
+}
+
+fn settings() -> Settings {
+    return Settings(name: "main", small: 200, half: 0.5, on: true, shape: Shape.Text("hi", 3), maybe: some("yes"))
+}
+
+fn describe(shape: Shape) -> str {
+    return match shape {
+        Shape.Dot => "dot"
+        Shape.Circle(r) => "circle {r}"
+        Shape.Text(t, n) => "{t} {n}"
+    }
+}
+
+fn reporter(own all: Settings, own numbers: Map[str, List[int]], own pool: Pool[str], id: Id[str]) -> fn(str) -> str {
+    return own fn(key: str) -> str {
+        let list = numbers.get(key).clone().unwrap_or(List[int]())
+        return "{all.name} {all.small} {all.half} {all.on} {describe(all.shape)} {list} {pool[id]} {all.maybe.clone().unwrap_or("")}"
+    }
+}
+
+fn make_all(words: List[str]) -> List[fn() -> str] {
+    var made = List[fn() -> str]()
+    for word in words {
+        let mine = word.clone()
+        made.push(own fn() -> str { return mine.clone() })
+    }
+    return made
+}
+
+fn choose(kind: str, n: int) -> Option[fn(int) -> int] {
+    return match kind {
+        "add" => some(own fn(x: int) -> int { return x + n })
+        "times" => some(own fn(x: int) -> int { return x * n })
+        "zero" => some(fn(_: int) -> int { return 0 })
+        _ => none
+    }
+}
+
+fn compose[A, B, C](own f: fn(A) -> B, own g: fn(B) -> C) -> fn(A) -> C {
+    return own fn(a: A) -> C {
+        let b = f(a)
+        return g(b)
+    }
+}
+
+fn fill(mut out: List[str], make: fn(int) -> Option[str]) -> Option[int] {
+    for i in 0..10 {
+        out.push(make(i)?)
+    }
+    return some(10)
+}
+
+fn swap_all(mut a: List[str], mut b: List[str], f: fn(mut str, mut str)) {
+    for i in 0..a.len() {
+        f(mut a[i], mut b[i])
+    }
+}
+
+fn use_it(own f: fn(own List[int]) -> int, own xs: List[int]) -> int {
+    return f(xs)
+}
+
+fn main() {
+    var pool = Pool[str]()
+    let id = pool.add("in the pool")
+    var numbers = Map[str, List[int]]()
+    numbers.set("a", [1, 2])
+    let report = reporter(settings(), numbers, pool, id)
+    let again = report.clone()
+    print(report("a"))
+    print(again("b"))
+
+    for make in make_all(["x", "yy"]) {
+        print(make())
+    }
+    for kind in ["add", "times", "zero", "other"] {
+        match choose(kind, 7) {
+            some(f) => print("{kind} {f(3)}")
+            none => print("{kind} is unknown")
+        }
+    }
+
+    let shout = compose(fn(n: int) -> str { return "{n}!" }, fn(s: str) -> str { return "{s}{s}" })
+    print(shout(5))
+    let count = compose(shout, fn(s: str) -> int { return s.len() })
+    print("{count(12)}")
+
+    var out = List[str]()
+    let most = 3
+    let filled = fill(mut out, fn(i: int) -> Option[str] {
+        if i == most {
+            return none
+        }
+        return some("item {i}")
+    })
+    print("{out} {filled == none}")
+
+    var left = ["a", "b"]
+    var right = ["c", "d"]
+    swap_all(mut left, mut right, fn(mut x: str, mut y: str) {
+        let old = x.clone()
+        x = y.clone()
+        y = old
+    })
+    print("{left} {right}")
+
+    let extra = [10, 20]
+    print("{use_it(own fn(own xs: List[int]) -> int { return xs.len() + extra.len() }, [1, 2, 3])}")
+
+    let base = settings()
+    let limit = 100
+    var machine = Machine(rules: List[Rule](), log: List[str]())
+    machine.add("size", own fn(s: Settings) -> Result[int, str] {
+        if int(s.small) > limit {
+            return err("{s.small} is over {limit}")
+        }
+        return ok(1)
+    })
+    machine.add("name", own fn(s: Settings) -> Result[int, str] {
+        if s.name == base.name {
+            return ok(5)
+        }
+        return err("wrong name")
+    })
+    machine.add("on", fn(s: Settings) -> Result[int, str] {
+        return match s.on {
+            true => ok(10)
+            false => err("off")
+        }
+    })
+    let points = machine.run(settings())
+    print("{points} {machine.log}")
+
+    // A pool of functions, and functions that give functions.
+    var jobs = Pool[fn(int) -> fn(int) -> int]()
+    let job = jobs.add(fn(a: int) -> fn(int) -> int { return own fn(b: int) -> int { return a * 10 + b } })
+    print("{jobs[job](4)(2)}")
+    let inner = jobs.remove(job)(5)
+    print("{inner(1)}")
+
+    // Passing a function on, and functions of C.
+    let pass = fn(f: fn(int) -> int, x: int) -> int { return f(f(x)) }
+    print("{pass(fn(x: int) -> int { return x + most }, 1)}")
+    let c_triple = triple
+    let call_c = fn(f: extern fn(i32) -> i32, x: i32) -> i32 { return unsafe f(x) }
+    print("{call_c(c_triple, 14)}")
+
+    // A closure in each round of a loop, and one that is only made when it is needed.
+    var sum = 0
+    for i in 0..5 {
+        let text = "{i}{i}"
+        let value = fn() -> int { return text.len() * i }
+        if i == 3 {
+            continue
+        }
+        sum += value()
+    }
+    print("{sum}")
+    let pick = match sum {
+        0 => double
+        _ => fn(x: int) -> int { return x - 1 }
+    }
+    print("{pick(sum)}")
+    let note = match some("found") {
+        some(word) => fn() -> str { return word.clone() }.clone()
+        none => fn() -> str { return "nothing" }
+    }
+    print(note())
+}
+
+fn double(x: int) -> int {
+    return x * 2
+}

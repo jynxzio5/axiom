@@ -1,0 +1,135 @@
+// Closures: signatures, what they may use and change, and where they can be kept.
+
+struct User {
+    name: str
+    handler: fn(int) -> int
+}
+
+struct Counter {
+    count: int
+    jobs: List[fn(mut Counter)]
+    last: fn(mut Counter)
+
+    fn act(mut self) {
+        self.last(mut self)
+    }
+}
+
+extern "c" {
+    fn qsort(items: Ptr[i32], count: u64, size: u64, order: extern fn(Ptr[i32], Ptr[i32]) -> i32)
+}
+
+fn apply(x: int, f: fn(int) -> int) -> int {
+    return f(x)
+}
+
+fn run(f: fn()) {
+    f()
+}
+
+fn change(f: fn(mut List[int]), mut xs: List[int]) {
+    f(mut xs)
+}
+
+fn signatures() {
+    let n = 1
+    print("{apply(1, fn(x) { return x + 1 })}")
+    print("{apply(1, fn(x: int) { return x + 1 })}")
+    print("{apply(1, fn(x: str) -> int { return 1 })}")
+    print("{apply(1, fn(x: int, y: int) -> int { return x + y })}")
+    print("{apply(1, fn(n: int) -> int { return n })}")
+    print("{apply(1, fn(x: int) -> int { x + 1 })}")
+    print("{apply(1, own fn(x: int) -> int { return x + 1 })}")
+    let g = fn(x) { return x }
+    let h = fn(x: int) { return x }
+    let i = fn(x: int) -> int { print("{x}") }
+    var xs = [3, 1]
+    xs.sort_by(fn(x) { return -x })
+    xs.sort_by(fn(x: int) -> List[int] { return [x] })
+    let doubled = xs.map(fn(x: int) -> int { return x * 2 })
+    print("{g(1)} {h(1)} {i(1)} {doubled}")
+}
+
+fn contents(own words: List[str]) {
+    var total = 0
+    run(fn() { total += 1 })
+    for i in 0..3 {
+        run(fn() { break })
+    }
+    let give = fn() -> List[str] { return words }
+    let count = fn(n: int) -> int { return count(n - 1) }
+    let same = give == give
+    print("{give} {[give].contains(give)}")
+    let items = [1, 2]
+    unsafe qsort(items.ptr(), 2, 4, fn(a: Ptr[i32], b: Ptr[i32]) -> i32 { return 0 })
+}
+
+fn keeping(words: List[str]) {
+    let n = 1
+    var all = List[fn(int) -> int]()
+    all.push(fn(x: int) -> int { return x + n })
+    let user = User(name: "Ada", handler: fn(x: int) -> int { return x + words.len() })
+    let look = fn(x: int) -> int { return x * n }
+    all.push(look)
+    all.push(own fn(x: int) -> int { return x + words.len() })
+}
+
+fn returned(words: List[str]) -> fn(int) -> str {
+    return fn(i: int) -> str { return words[i].clone() }
+}
+
+fn from_here(words: List[str]) -> fn(int) -> str from words {
+    return fn(i: int) -> str { return words[i].clone() }
+}
+
+fn named_first(words: List[str]) -> fn(int) -> str from words {
+    let look = fn(i: int) -> str { return words[i].clone() }
+    return look
+}
+
+fn changes() {
+    var n = 1
+    var xs = [1, 2]
+    let add = fn(x: int) -> int { return x + n }
+    n += 1
+    print("{add(1)}")
+    let first = fn() -> int { return xs[0] }
+    xs.push(3)
+    print("{first()}")
+    change(fn(mut ys: List[int]) { ys.push(xs.len()) }, mut xs)
+    let grow = fn(mut ys: List[int]) { ys.push(xs.len()) }
+    grow(mut xs)
+}
+
+fn own_jobs(mut counter: Counter) {
+    counter.jobs[0](mut counter)
+}
+
+fn moves() {
+    let words = ["a"]
+    let size = own fn() -> int { return words.len() }
+    print("{words} {size()}")
+    var all = List[fn() -> int]()
+    let text = "abc"
+    for _ in 0..2 {
+        all.push(own fn() -> int { return text.len() })
+    }
+}
+
+fn bump(mut x: int, y: int) {
+    x += y
+}
+
+fn grown(mut xs: List[int]) -> int {
+    xs.push(1)
+    return xs.len()
+}
+
+fn places() {
+    var xs = [1, 2]
+    bump(mut xs[0], grown(mut xs))
+}
+
+fn main() {
+    signatures()
+}

@@ -7,12 +7,14 @@
 mod builtins;
 mod c_calls;
 mod calls;
+mod closures;
 mod function;
 mod generator;
 mod glue;
 mod layout;
 mod link;
 mod llvm;
+mod maps;
 mod matches;
 mod numbers;
 mod statements;

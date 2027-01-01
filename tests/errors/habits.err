@@ -128,13 +128,13 @@ error[syntax] habits.ax:34:9
     for i, name in ["a", "b"] {
         ^
 wrong: a loop has one variable
-fix: count with `for i in 0..xs.len()` and use `xs[i]`
+fix: count with `for i in 0..xs.len()` and use `xs[i]`; in a map, `for entry in ages` gives `entry.key` and `entry.value`
 
 error[syntax] habits.ax:36:32
     let names = ["a", "b"].map(|n| n.len())
                                ^
-wrong: Axiom has no closures yet
-fix: declare a function with `fn` and pass its name
+wrong: a closure is a function without a name
+fix: write it as `fn(n: int) -> int { return n + 1 }`, with the types of its parameters and result
 
 error[syntax] habits.ax:39:13-39:15
     let u = new User("Ada", 3)

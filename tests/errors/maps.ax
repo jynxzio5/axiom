@@ -1,0 +1,87 @@
+// Maps: creating, keys, methods of other languages, and changes while something looks into them.
+
+struct Point {
+    x: float
+}
+
+struct Holder {
+    by_price: Map[float, str]
+    by_point: Map[Point, str]
+    by_list: Map[List[str], str]
+}
+
+struct Key: Hash {
+    id: int
+}
+
+fn count[T](items: List[T]) -> Map[T, int] {
+    return Map[T, int]()
+}
+
+fn creating() {
+    let a = Map()
+    let b = HashMap[str, int]()
+    let c = Map[str, int](1)
+    let d = Map[fn(int) -> int, int]()
+    let e = Map[Map[str, int], int]()
+    let f = Map[str]()
+}
+
+fn using() {
+    var ages = Map[str, int]()
+    ages["Ada"] = 1
+    ages["Bob"] = ages["Ada"] + 1
+    ages.insert("Ada", 3)
+    ages.add("Ada", 3)
+    print("{ages[1]} {ages.has("Ada")} {ages.contains_key("Ada")} {ages.size()}")
+    print(ages["Ada"])
+    for entry in ages.items() {
+        print(entry.key)
+    }
+    for key in ages {
+        print(key)
+    }
+    for entry in own ages {
+        print(entry.key)
+    }
+    let x = ages.getOrDefault("Ada", 1)
+    print("{ages.slots} {ages.position("Ada")}")
+    let fixed = Map[str, int]()
+    fixed.set("a", 1)
+    let actions = Map[str, fn()]()
+    print("{actions} {actions == actions}")
+    let seen = HashSet[str]()
+    var lists = Map[str, List[int]]()
+    for entry in lists {
+        lists["copy"] = entry.value
+    }
+}
+
+fn changing() {
+    var ages = Map[str, int]()
+    for entry in ages {
+        ages.set("x", entry.value)
+        print(entry.key)
+    }
+    for entry in ages {
+        ages.remove(entry.key)
+    }
+    let name = "Zoe"
+    ages.set(name, 2)
+    print(name)
+    var lists = Map[str, List[int]]()
+    let first = lists["a"]
+    lists.set("b", [2])
+    print("{first}")
+    lists["a"].push(lists.remove("b").unwrap_or([1]).len())
+}
+
+fn taking() {
+    var lists = Map[str, List[int]]()
+    let taken = lists["a"]
+    lists.set("c", taken)
+}
+
+fn main() {
+    creating()
+}

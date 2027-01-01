@@ -8,18 +8,20 @@ use axiom_diagnostics::{Diagnostic, SourceMap, Span};
 use std::collections::BTreeMap;
 
 pub fn check(program: &Program, sources: &SourceMap, errors: &mut Vec<Diagnostic>) {
-    for f in &program.functions {
-        let Some(body) = f.body.as_ref().filter(|b| b.sound) else { continue };
-        let borrows = body.locals.iter().enumerate().map(|(i, _)| if i < f.params.len() { vec![i] } else { Vec::new() }).collect();
+    let functions = program.functions.iter().filter_map(|f| Some((f.body.as_ref()?, f.params.len(), &[][..], f.from)));
+    let closures = program.closures.iter().map(|c| (&c.body, c.params.len(), &c.captures[..], None));
+    for (body, params, captures, from) in functions.chain(closures).filter(|(body, ..)| body.sound) {
+        let borrows = (0..body.locals.len()).map(|i| if i < params || captures.contains(&i) { vec![i] } else { Vec::new() }).collect();
         let mut flow = Flow {
             program,
             sources,
             body,
             errors,
-            from: f.from,
+            from,
             borrows,
             first_values: BTreeMap::new(),
             state: State { alive: true, ..State::default() },
+            into_closures: Vec::new(),
             changes: Vec::new(),
             loops: Vec::new(),
         };
@@ -33,6 +35,8 @@ enum Root {
     Local(LocalId),
     /// A value without a name, freed at the end of its statement.
     Nameless,
+    /// A closure that looks at variables: it ends with the function that created it.
+    Closure,
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -81,6 +85,8 @@ struct Flow<'p> {
     /// The value each variable was declared with.
     first_values: BTreeMap<LocalId, Span>,
     state: State,
+    /// Moves into a closure, by the place where the closure uses the variable first.
+    into_closures: Vec<Span>,
     /// Every change and move so far, in order.
     changes: Vec<(LocalId, Span)>,
     loops: Vec<Exits>,
@@ -109,7 +115,7 @@ impl Flow<'_> {
                 self.first_values.insert(*id, value.span);
                 if self.body.locals[*id].kind == LocalKind::Borrowed {
                     self.named(&roots, value.span);
-                    self.borrows[*id] = locals(&roots);
+                    self.borrows[*id] = looks_into(*id, &roots);
                 }
             }
             Statement::Assign { target, op, value } => {
@@ -159,7 +165,7 @@ impl Flow<'_> {
             }
             Statement::ForList { local, items, own, body } => {
                 let roots = self.value(items);
-                let sources = if *own { Vec::new() } else { locals(&roots) };
+                let sources = if *own { Vec::new() } else { looks_into(*local, &roots) };
                 // The loop itself keeps looking into the list until it ends.
                 let watcher = self.borrows.len();
                 self.borrows.push(sources.clone());
@@ -246,7 +252,12 @@ impl Flow<'_> {
             } else {
                 format!("`{name}` was given away at {}", self.sources.start_of(moved))
             };
-            let error = Diagnostic::new("moved-value", span, wrong, "give away a copy there").edit(moved.after(), ".clone()");
+            let error = if self.into_closures.contains(&moved) {
+                let fix = format!("write `let {name}2 = {name}.clone()` before the closure there, and use `{name}2` inside it");
+                Diagnostic::new("moved-value", span, wrong.replace("given away", "given to a closure"), fix)
+            } else {
+                Diagnostic::new("moved-value", span, wrong, "give away a copy there").edit(moved.after(), ".clone()")
+            };
             self.errors.push(error);
             self.state.moved.remove(&id);
         } else if let Some(&(source, change)) = self.state.broken.get(&id) {
@@ -280,6 +291,10 @@ impl Flow<'_> {
                     format!("this borrows from `{}`, but the signature says `from {name}`", self.name(*id)),
                     format!("return a part of `{name}`, or remove `from {name}` from the signature and return a `.clone()`"),
                 ),
+                Root::Closure => (
+                    "this closure looks at variables of the function, so it ends with it".to_string(),
+                    format!("remove `from {name}` from the signature, copy what the closure uses with `.clone()` and start it with `own fn`"),
+                ),
                 _ => (
                     "this looks into a value that is freed when the function returns".to_string(),
                     format!("return a part of `{name}`, or remove `from {name}` from the signature and return the value itself"),
@@ -292,13 +307,20 @@ impl Flow<'_> {
 
     /// Checks values that are needed at the same time and returns what each one looks into.
     fn sequence(&mut self, values: &[&Value]) -> Vec<Vec<Root>> {
+        self.sequence_with(&values.iter().map(|&v| (v, Mode::Read)).collect::<Vec<_>>())
+    }
+
+    /// The same for arguments. The place of a `mut` argument is needed until the end, even if it holds a number.
+    fn sequence_with(&mut self, values: &[(&Value, Mode)]) -> Vec<Vec<Root>> {
         let mut found = Vec::new();
-        for value in values {
+        for (value, _) in values {
             let roots = self.value(value);
             found.push((roots, self.changes.len()));
         }
-        for ((roots, after), value) in found.iter().zip(values) {
-            let conflict = self.changes[*after..].iter().find(|(id, _)| roots.contains(&Root::Local(*id))).copied();
+        for ((roots, after), (value, mode)) in found.iter().zip(values) {
+            let place = if *mode == Mode::Mut { root(value) } else { None };
+            let needed = |id: LocalId| roots.contains(&Root::Local(id)) || place == Some(id);
+            let conflict = self.changes[*after..].iter().find(|(id, _)| needed(*id)).copied();
             if let Some((id, span)) = conflict {
                 let text = self.sources.text(value.span).to_string();
                 let wrong = format!("`{}` changes or is given away here, but `{text}` before it is still needed", self.name(id));
@@ -378,17 +400,36 @@ impl Flow<'_> {
                 if value.owned || self.copy(&value.ty) { Vec::new() } else { roots }
             }
             ValueKind::Match(matched) => self.match_value(value, matched),
+            ValueKind::Closure(_, captures) => {
+                let mut roots = self.sequence(&captures.iter().collect::<Vec<_>>());
+                if value.owned {
+                    self.into_closures.extend(captures.iter().map(|c| c.span));
+                    return Vec::new();
+                }
+                // Numbers count too: the closure would go on with the old one.
+                roots.extend(captures.iter().filter_map(root).filter(|id| self.copy(&self.body.locals[*id].ty)).map(|id| vec![Root::Local(id)]));
+                roots.push(vec![Root::Closure]);
+                union(roots)
+            }
             _ => Vec::new(),
         }
     }
 
     fn call(&mut self, value: &Value, callee: &Callee, args: &[Argument]) -> Vec<Root> {
-        if let Callee::Value(function) = callee {
-            self.value(function);
-        }
-        let roots = self.sequence(&args.iter().map(|a| &a.value).collect::<Vec<_>>());
+        // A function that is called through a value is needed until the call ends, like the arguments.
+        let function = if let Callee::Value(function) = callee { Some(&**function) } else { None };
+        let arguments = args.iter().map(|a| (&a.value, a.mode));
+        let mut roots = self.sequence_with(&function.into_iter().map(|f| (f, Mode::Read)).chain(arguments).collect::<Vec<_>>());
+        let function = function.map(|f| (f, roots.remove(0)));
         for (i, arg) in args.iter().enumerate().filter(|(_, a)| a.mode == Mode::Mut) {
             let Some(changed) = root(&arg.value) else { continue };
+            if let Some((function, roots)) = &function
+                && roots.contains(&Root::Local(changed))
+            {
+                let text = self.sources.text(function.span).to_string();
+                let wrong = format!("the call changes `{}`, which `{text}` itself looks into", self.name(changed));
+                self.errors.push(Diagnostic::new("borrow", function.span, wrong, "call a copy").edit(function.span.after(), ".clone()"));
+            }
             for (j, other) in args.iter().enumerate() {
                 let both_change = other.mode == Mode::Mut && j < i && root(&other.value) == Some(changed);
                 let read_too = other.mode != Mode::Mut && roots[j].contains(&Root::Local(changed));
@@ -423,7 +464,7 @@ impl Flow<'_> {
                 self.declare(id);
                 // Numbers are copied out, everything else looks into the subject.
                 let copied = matched.own || self.copy(&self.body.locals[id].ty);
-                self.borrows[id] = if copied { Vec::new() } else { locals(&subject) };
+                self.borrows[id] = if copied { Vec::new() } else { looks_into(id, &subject) };
             }
             self.statements(&arm.body);
             if let Some(result) = &arm.value {
@@ -449,8 +490,14 @@ impl Flow<'_> {
     }
 }
 
-fn locals(roots: &[Root]) -> Vec<LocalId> {
-    roots.iter().filter_map(|r| if let Root::Local(id) = r { Some(*id) } else { None }).collect()
+/// The variables that `id` looks into when it gets a value with these roots. A closure that ends with the
+/// function counts as its own source, so that it can't be returned.
+fn looks_into(id: LocalId, roots: &[Root]) -> Vec<LocalId> {
+    roots.iter().filter_map(|r| match r {
+        Root::Local(source) => Some(*source),
+        Root::Closure => Some(id),
+        Root::Nameless => None,
+    }).collect()
 }
 
 fn union(roots: Vec<Vec<Root>>) -> Vec<Root> {

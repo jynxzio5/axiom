@@ -1,0 +1,92 @@
+// Random changes of a map, each compared with a plain list that does the same slowly.
+
+struct Random {
+    state: u32
+
+    fn below(mut self, limit: int) -> int {
+        // xorshift
+        self.state = self.state ^ u32((int(self.state) << 13) & 4294967295)
+        self.state = self.state ^ (self.state >> 17)
+        self.state = self.state ^ u32((int(self.state) << 5) & 4294967295)
+        return int(self.state) % limit
+    }
+}
+
+struct Row {
+    key: str
+    value: int
+}
+
+fn place_of(rows: List[Row], key: str) -> int {
+    for i in 0..rows.len() {
+        if rows[i].key == key {
+            return i
+        }
+    }
+    return -1
+}
+
+fn same(map: Map[str, int], rows: List[Row]) -> bool {
+    if map.len() != rows.len() {
+        return false
+    }
+    var at = 0
+    for entry in map {
+        if entry.key != rows[at].key or entry.value != rows[at].value {
+            return false
+        }
+        at += 1
+    }
+    return at == rows.len()
+}
+
+fn run(names: int, rounds: int, mut random: Random) -> bool {
+    var map = Map[str, int]()
+    var rows = List[Row]()
+    for round in 0..rounds {
+        let key = "key {random.below(names)}"
+        let at = place_of(rows, key)
+        if map.contains(key) != (at >= 0) {
+            return false
+        }
+        let what = random.below(7)
+        if what < 3 {
+            map.set(key.clone(), round)
+            if at >= 0 {
+                rows[at].value = round
+            } else {
+                rows.push(Row(key: key, value: round))
+            }
+        } else if what < 6 {
+            let removed = map.remove(key)
+            if at >= 0 {
+                let row = rows.remove(at)
+                if removed != some(row.value) {
+                    return false
+                }
+            } else if removed != none {
+                return false
+            }
+        } else if at >= 0 {
+            map[key] += 1
+            rows[at].value += 1
+        }
+        if round % 50 == 0 and not same(map, rows) {
+            return false
+        }
+        if random.below(5000) == 0 {
+            map.clear()
+            rows.clear()
+        }
+    }
+    let copy = map.clone()
+    map.set("new", 1)
+    return same(copy, rows) and copy != map
+}
+
+fn main() {
+    var random = Random(state: 2463534242)
+    print("{run(5, 5000, mut random)}")
+    print("{run(60, 10_000, mut random)}")
+    print("{run(1000, 10_000, mut random)}")
+}

@@ -47,7 +47,7 @@ fn damage_lines(text: &str, random: &mut Random) -> String {
             2 => lines.swap(a, near),
             3 => {
                 let all = lines.join("\n");
-                let removed = [".clone()", "own ", "mut ", "not ", "return ", "some(", "let "][random.below(7)];
+                let removed = [".clone()", "own ", "mut ", "not ", "return ", "some(", "let ", " -> int"][random.below(8)];
                 let places: Vec<usize> = all.match_indices(removed).map(|(i, _)| i).collect();
                 if !places.is_empty() {
                     let at = places[random.below(places.len())];
