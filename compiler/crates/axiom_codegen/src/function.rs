@@ -140,7 +140,7 @@ impl<'g, 'p> Function<'g, 'p> {
     }
 
     pub fn finish_as(self, name: &str, result: &str, params: &str) {
-        write!(self.g.out, "\ndefine internal {result} {name}({params}) #0 {{\nstart:\n{}{}}}\n", self.head, self.body).expect("writing to a text never fails");
+        self.g.define(name, result, params, format!("start:\n{}{}", self.head, self.body));
     }
 
     // ---- instructions

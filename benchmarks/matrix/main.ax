@@ -1,0 +1,29 @@
+// Multiplies two matrices with 500 rows and columns.
+
+const SIZE = 500
+
+fn main() {
+    var a = List[List[float]]()
+    var b = List[List[float]]()
+    for y in 0..SIZE {
+        var row = List[float]()
+        var other = List[float]()
+        for x in 0..SIZE {
+            row.push(float(x + y))
+            other.push(float(x - y))
+        }
+        a.push(row)
+        b.push(other)
+    }
+    var sum = 0.0
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            var cell = 0.0
+            for k in 0..SIZE {
+                cell += a[y][k] * b[k][x]
+            }
+            sum += cell
+        }
+    }
+    print("{sum.fixed(0)}")
+}

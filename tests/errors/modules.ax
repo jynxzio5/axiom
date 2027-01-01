@@ -1,0 +1,9 @@
+use std.thread
+use std.ui.gpu
+use std.threads
+
+fn main() {
+    let thread = thread.start(fn() -> int { return 1 })
+    thread.sleep(3)
+    print("{thread.wait()}")
+}

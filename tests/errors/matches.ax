@@ -1,3 +1,7 @@
+const SMALL = 1
+const HALF = 0.5
+const TWICE = 2 * SMALL
+
 enum Color {
     Red
     Green
@@ -42,5 +46,25 @@ fn main() {
         false => {
             print("no value")
         }
+    }
+    match 7 {
+        SMALL => print("small")
+        1 => print("never")
+        TWICE => print("twice")
+        LARGE => print("large")
+        _ => print("other")
+    }
+    match "text" {
+        SMALL => print("a number")
+        _ => print("other")
+    }
+    match 0.5 {
+        HALF => print("half")
+        _ => print("other")
+    }
+    match 3 {
+        SMALL => print("small")
+        1 => print("never")
+        _ => print("other")
     }
 }

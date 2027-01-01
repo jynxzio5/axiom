@@ -1,0 +1,44 @@
+use std.env
+use std.ui
+
+enum Message {
+    Name(str)
+    Add
+    Pick(int)
+}
+
+struct App {
+    count: int
+}
+
+fn view(app: App) -> ui.View[Message] {
+    return ui.column([
+        ui.text("Count {app.count}"),
+        ui.input("", "Your name", Message.Name),
+        ui.button("Add", Message.Add),
+        ui.button("Later", Message.Add).disabled(true),
+        ui.choice(["One", "Two"], 0, Message.Pick),
+    ])
+}
+
+fn update(mut app: App, message: Message, window: ui.Window[Message]) {
+    match message {
+        Message.Name(_) => {}
+        Message.Add => app.count += 1
+        Message.Pick(number) => app.count = 5 / number
+    }
+}
+
+fn main() {
+    var test = ui.test(300.0, 300.0, App(count: 0), view, update)
+    match env.args()[0] {
+        "1" => test.click("Count 0")
+        "2" => test.click("Later")
+        "3" => test.write("Ada")
+        "4" => {
+            test.click("Two")
+            test.click("One")
+        }
+        _ => test.click("Add")
+    }
+}

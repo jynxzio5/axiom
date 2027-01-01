@@ -1,0 +1,212 @@
+// Addresses in the web: taken apart, and with signs that can't stand in them written as `%20`.
+
+use std.unicode
+
+pub struct Url {
+    pub secure: bool
+    // Empty when the text starts with the path.
+    pub host: str
+    pub port: int
+    // The path and everything after it, such as "/search?q=axiom".
+    pub target: str
+
+    // How the host is written in a request: with the port, unless it is the usual one.
+    pub fn place(self) -> str {
+        let usual = match self.secure {
+            true => 443
+            false => 80
+        }
+        if self.port == usual {
+            return self.host.clone()
+        }
+        return "{self.host}:{self.port}"
+    }
+
+    pub fn show(self) -> str {
+        if self.host == "" {
+            return self.target.clone()
+        }
+        return match self.secure {
+            true => "https://{self.place()}{self.target}"
+            false => "http://{self.place()}{self.target}"
+        }
+    }
+}
+
+// Takes an address apart. The text in `err` says what is wrong.
+pub fn parse(text: str) -> Result[Url, str] {
+    if text.starts_with("/") {
+        return ok(Url(secure: false, host: "", port: 0, target: clean(text)))
+    }
+    let secure = text.to_lower().starts_with("https://")
+    if not secure and not text.to_lower().starts_with("http://") {
+        return err("\"{text}\" is no web address, it has to start with https:// or http://")
+    }
+    let rest = text[text.find("//").unwrap_or(0) + 2..text.len()]
+    var end = 0
+    let bytes = rest.bytes()
+    while end < bytes.len() and bytes[end] != 47 and bytes[end] != 63 and bytes[end] != 35 {
+        end += 1
+    }
+    var host = rest[0..end].clone()
+    if host.contains("@") {
+        return err("\"{text}\" contains a name or password before the @; send it in a header instead")
+    }
+    var port = match secure {
+        true => 443
+        false => 80
+    }
+    // An IPv6 address stands in brackets, because it has colons itself.
+    let after_brackets = host.find("]").unwrap_or(0)
+    match host[after_brackets..host.len()].find(":") {
+        none => {}
+        some(place) => {
+            let number = host[after_brackets + place + 1..host.len()].clone()
+            match number.parse_int() {
+                ok(found) => port = found
+                err(_) => return err("\"{number}\" in \"{text}\" is no port")
+            }
+            host = host[0..after_brackets + place].clone()
+        }
+    }
+    host = host.replace("[", "").replace("]", "")
+    if host == "" {
+        return err("\"{text}\" has no host")
+    }
+    for byte in host.bytes() {
+        if byte <= 32 or byte == 127 {
+            return err("the host in \"{text}\" contains a sign that can't be there")
+        }
+    }
+    var target = clean(rest[end..rest.len()])
+    if not target.starts_with("/") {
+        target = "/{target}"
+    }
+    return ok(Url(secure: secure, host: host, port: port, target: target))
+}
+
+// Where a link leads that was found at `from`.
+pub fn follow(from: Url, link: str) -> Result[Url, str] {
+    if link.starts_with("//") {
+        return parse(match from.secure {
+            true => "https:{link}"
+            false => "http:{link}"
+        })
+    }
+    if link.to_lower().starts_with("http://") or link.to_lower().starts_with("https://") {
+        return parse(link)
+    }
+    var to = from.clone()
+    if link.starts_with("/") {
+        to.target = clean(link)
+        return ok(to)
+    }
+    let path = path_of(from.target)
+    if link.starts_with("?") {
+        to.target = clean("{path}{link}")
+        return ok(to)
+    }
+    let names = path.split("/")
+    to.target = clean("{names[0..names.len() - 1].join("/")}/{link}")
+    return ok(to)
+}
+
+pub fn path_of(target: str) -> str {
+    return target[0..target.find("?").unwrap_or(target.len())].clone()
+}
+
+const HEX = "0123456789ABCDEF"
+
+fn escape(byte: u8, mut out: List[str]) {
+    let number = int(byte)
+    out.push("%{HEX[number / 16..number / 16 + 1]}{HEX[number % 16..number % 16 + 1]}")
+}
+
+// Leaves out what follows `#`, which is only for the reader, and replaces signs that can't be sent.
+fn clean(text: str) -> str {
+    return sendable(text[0..text.find("#").unwrap_or(text.len())])
+}
+
+// Replaces the signs that can't be sent.
+pub fn sendable(text: str) -> str {
+    var out = List[str]()
+    let bytes = text.bytes()
+    for i in 0..bytes.len() {
+        if bytes[i] <= 32 or bytes[i] >= 127 or bytes[i] == 34 or bytes[i] == 60 or bytes[i] == 62 {
+            escape(bytes[i], mut out)
+        } else {
+            out.push(text[i..i + 1].clone())
+        }
+    }
+    return out.join("")
+}
+
+fn is_plain(byte: u8) -> bool {
+    let letter = byte >= 97 and byte <= 122 or byte >= 65 and byte <= 90
+    return letter or byte >= 48 and byte <= 57 or byte == 45 or byte == 46 or byte == 95 or byte == 126
+}
+
+// A text as it can stand in one part of an address: "a b&c" becomes "a%20b%26c".
+pub fn encode(text: str) -> str {
+    var out = List[str]()
+    let bytes = text.bytes()
+    for i in 0..bytes.len() {
+        if is_plain(bytes[i]) {
+            out.push(text[i..i + 1].clone())
+        } else {
+            escape(bytes[i], mut out)
+        }
+    }
+    return out.join("")
+}
+
+fn digit(byte: u8) -> int {
+    let number = int(byte)
+    if number >= 48 and number <= 57 {
+        return number - 48
+    }
+    if number >= 97 and number <= 102 {
+        return number - 87
+    }
+    if number >= 65 and number <= 70 {
+        return number - 55
+    }
+    return -1
+}
+
+// The way back. In a query, `+` stands for a space.
+pub fn decode(text: str, is_query: bool) -> str {
+    let bytes = text.bytes()
+    var out = List[u8]()
+    var i = 0
+    while i < bytes.len() {
+        if bytes[i] == 37 and i + 2 < bytes.len() and digit(bytes[i + 1]) >= 0 and digit(bytes[i + 2]) >= 0 {
+            out.push(u8(digit(bytes[i + 1]) * 16 + digit(bytes[i + 2])))
+            i += 3
+            continue
+        }
+        if bytes[i] == 43 and is_query {
+            out.push(32)
+        } else {
+            out.push(bytes[i])
+        }
+        i += 1
+    }
+    return unicode.repair(out)
+}
+
+// The value behind `name=` after the question mark.
+pub fn query(target: str, name: str) -> Option[str] {
+    match target.find("?") {
+        none => return none
+        some(start) => {
+            for part in target[start + 1..target.len()].split("&") {
+                let end = part.find("=").unwrap_or(part.len())
+                if decode(part[0..end], true) == name {
+                    return some(decode(part[(end + 1).min(part.len())..part.len()], true))
+                }
+            }
+            return none
+        }
+    }
+}

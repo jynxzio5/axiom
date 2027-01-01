@@ -1,0 +1,83 @@
+use std.thread
+
+fn work(n: int) -> int {
+    var x = n
+    for _ in 0..200 {
+        x = (x * 31 + 7) % 1_000_003
+    }
+    return x
+}
+
+fn main() {
+    // Many senders and many receivers on one channel, which closes while some still wait.
+    for round in 0..5 {
+        let jobs = thread.Channel[List[str]]()
+        let total = thread.Shared(0)
+        var senders = List[thread.Thread[int]]()
+        var receivers = List[thread.Thread[int]]()
+        for _ in 0..16 {
+            let mine = jobs.clone()
+            let sum = total.clone()
+            receivers.push(thread.start(own fn() -> int {
+                var count = 0
+                for job in mine {
+                    count += job.len()
+                    sum.change(fn(mut n: int) { n += job.len() })
+                }
+                return count
+            }))
+        }
+        for s in 0..16 {
+            let mine = jobs.clone()
+            senders.push(thread.start(own fn() -> int {
+                for i in 0..200 {
+                    mine.send(["sender {s}", "message {i}"])
+                }
+                return 200
+            }))
+        }
+        var sent = 0
+        for sender in own senders {
+            sent += sender.wait()
+        }
+        jobs.close()
+        var received = 0
+        for receiver in own receivers {
+            received += receiver.wait()
+        }
+        if sent != 3200 or received != 6400 or total.get() != 6400 {
+            panic("round {round}: {sent} {received} {total.get()}")
+        }
+    }
+    // Spreading inside spreading, and starting threads inside both.
+    let rows = thread.map([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], fn(row: int) -> int {
+        let inner = thread.map([row, row + 1, row + 2], work)
+        let other = thread.start(own fn() -> int { return work(row) })
+        return inner[0] + inner[1] + inner[2] + other.wait()
+    })
+    var sum = 0
+    for row in rows {
+        sum += row
+    }
+    print("{sum}")
+    // A message that owns a channel, sent through another one.
+    let calls = thread.Channel[thread.Channel[str]]()
+    let mine = calls.clone()
+    let server = thread.start(own fn() {
+        for reply in mine {
+            reply.send("hello")
+        }
+    })
+    for _ in 0..500 {
+        let reply = thread.Channel[str]()
+        calls.send(reply.clone())
+        if reply.receive() != some("hello") {
+            panic("wrong answer")
+        }
+    }
+    // Still on its way when everything ends.
+    calls.send(thread.Channel[str]())
+    calls.close()
+    server.wait()
+    print("good")
+}

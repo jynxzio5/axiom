@@ -1,0 +1,52 @@
+200 <h1>Hello you</h1>
+200 <h1>Hello Ada & Bob/ä</h1>
+200 new 1 kept
+error: localhost redirects more than 10 times
+200 authorization: key
+200 authorization: none
+201 text/plain; charset=utf-8: again
+200 GET of 0
+201 application/x-thing: A�B
+201 -: 
+200 Ada Lovelace, a=b&c, -
+204 
+200 42
+400 expected a whole number, found "many"
+400 no valid JSON at 1:2: expected a name in quotes
+404 There is no /number.
+500 The server has an answer that can't be sent: the value of the header "name" contains a line break or another sign that can't be there
+500 The server has an answer that can't be sent: 99 can't be the status of an answer
+1000027 text/plain; charset=utf-8
+error: "example.com" is no web address, it has to start with https:// or http://
+error: "ftp://example.com" is no web address, it has to start with https:// or http://
+error: "https://" has no host
+error: "http://a:b@c/" contains a name or password before the @; send it in a header instead
+error: "port" in "http://a:port/" is no port
+error: the host in "http://a b/" contains a sign that can't be there
+error: "/path" has no host; a request needs an address such as https://example.com/path
+error: the value of the header "a" contains a line break or another sign that can't be there
+error: the header name "a b" contains a sign that can't be there
+a%20b%2F%C3%A4~
+HTTP/1.1 200 OK|content-type: text/html; charset=utf-8|connection: close|content-length: 18|
+HTTP/1.1 200 OK|content-type: text/plain; charset=utf-8|connection: keep-alive|content-length: 8||GET of 0HTTP/1.1 201 Created|content-type: text/plain; charset=utf-8|connection: close|content-length: 16||-: abc0123456789
+HTTP/1.1 200 OK|content-type: text/plain; charset=utf-8|set-cookie: a=1|set-cookie: b=2|x: 2|connection: close|content-length: 0|
+HTTP/1.1 400 Bad Request: this is no HTTP request
+HTTP/1.1 400 Bad Request: the header "host" is missing
+HTTP/1.1 505 HTTP Version Not Supported: only HTTP/1.1 is spoken here
+HTTP/1.1 400 Bad Request: a path can't contain ".."
+HTTP/1.1 431 Request Header Fields Too Large: the headers are too long
+HTTP/1.1 413 Content Too Large: the body is larger than 16777216 bytes
+HTTP/1.1 400 Bad Request: the length of the body is not clear
+HTTP/1.1 400 Bad Request: the body is broken
+200 [until the end]
+200 [abc]
+200 [ok]
+closed
+invalid:  sends a broken body
+invalid:  doesn't answer with HTTP
+304 []
+timed out
+<h1>Hello Test</h1>
+404
+0
+gone

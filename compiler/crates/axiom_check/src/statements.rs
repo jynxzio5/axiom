@@ -20,7 +20,9 @@ pub struct FunctionChecker<'c, 'a> {
     pub scopes: Vec<Vec<(String, LocalId)>>,
     pub loops: usize,
     /// Set by `unsafe` for the call directly after it.
-    pub allow_unsafe: bool,
+    /// The calls that the `unsafe` around them covers, and whether one of them needs it.
+    pub marked: Vec<Span>,
+    pub mark_used: bool,
     /// The variable that is being declared, for a closure that wants to call itself.
     pub declaring: Option<String>,
     /// The signature, when this is a closure.
@@ -29,6 +31,10 @@ pub struct FunctionChecker<'c, 'a> {
     pub outside: std::ops::Range<LocalId>,
     /// Those that are used, and where first.
     pub used: BTreeMap<LocalId, Span>,
+    /// The arguments that are being checked go to a function that starts threads.
+    pub to_threads: bool,
+    /// The body belongs to a closure that runs on another thread.
+    pub on_thread: bool,
 }
 
 impl Checker<'_> {
@@ -62,11 +68,14 @@ impl Checker<'_> {
             locals: Vec::new(),
             scopes: vec![Vec::new()],
             loops: 0,
-            allow_unsafe: false,
+            marked: Vec::new(),
+            mark_used: false,
             declaring: None,
             closure: None,
             outside: 0..0,
             used: BTreeMap::new(),
+            to_threads: false,
+            on_thread: false,
         };
         for p in params {
             let kind = match p.mode {
@@ -89,7 +98,7 @@ impl FunctionChecker<'_, '_> {
         let (block, ends) = self.block(tree, true);
         if !ends && !matches!(self.result, Ty::Unit | Ty::Error) {
             let last = Span { start: tree.span.end - 1, ..tree.span };
-            let wrong = format!("this function can reach its end without returning {}", self.c.a(&self.result));
+            let wrong = format!("this function can reach its end without returning {}", self.a(&self.result));
             let no_value = matches!(block.last(), Some(Statement::Value(value)) if value.ty == Ty::Unit);
             let error = match tree.statements.last() {
                 // The habit of leaving out the last `return`.
@@ -181,7 +190,7 @@ impl FunctionChecker<'_, '_> {
             StmtKind::Return(value) => {
                 let value = value.as_ref().map(|v| self.returned(v));
                 if value.is_none() && !matches!(self.result, Ty::Unit | Ty::Error) {
-                    let wrong = format!("this function returns {}, but there is no value here", self.c.a(&self.result));
+                    let wrong = format!("this function returns {}, but there is no value here", self.a(&self.result));
                     self.error(Diagnostic::new("type-mismatch", statement.span, wrong, "write the value after `return`"));
                 }
                 out.push(Statement::Return(value, statement.span));
@@ -246,12 +255,23 @@ impl FunctionChecker<'_, '_> {
             return;
         }
         if let Some(args) = self.c.arguments_of(&value.ty, "Result") {
-            let wrong = format!("this can fail with `{}`, and the failure is ignored", self.c.show(&args[1]));
+            let wrong = format!("this can fail with `{}`, and the failure is ignored", self.show(&args[1]));
             let error = match self.c.arguments_of(&self.result, "Result") {
                 Some(result) if result[1] == args[1] => Diagnostic::with_edit("unused-result", value.span, wrong, value.span.after(), "?"),
                 _ => Diagnostic::new("unused-result", value.span, wrong, "handle both cases: `match ... { ok(_) => ...` and `err(e) => ... }`"),
             };
             self.error(error);
+            return;
+        }
+        let is = |module: &str, name: &str| matches!(&value.ty, Ty::Named(id, _) if self.c.program.is_library_type(*id, module, name));
+        if is("std.http", "Request") {
+            self.error(Diagnostic::with_edit("unused-value", value.span, "nothing sends this request", value.span.after(), ".send()"));
+        } else if is("std.http", "Server") {
+            let wrong = "nothing keeps this server, so the program would wait right here until it was stopped";
+            self.error(Diagnostic::new("unused-value", value.span, wrong, "keep it with `let server = ...`, and call `server.wait()` where the program has nothing else to do"));
+        } else if is("std.thread", "Thread") {
+            let wrong = "nothing keeps this thread, so the program would wait right here until it has ended";
+            self.error(Diagnostic::new("unused-value", value.span, wrong, "keep it, such as in `let worker = ...`, or `push` it to a list; the program waits for it where that is freed"));
         } else if !matches!(value.kind, ValueKind::Call(..) | ValueKind::Try(_) | ValueKind::Match(_)) {
             let wrong = "this value is not used";
             self.error(Diagnostic::new("unused-value", value.span, wrong, "delete it, or use it, such as in `let x = ...` or `return ...`"));
@@ -267,8 +287,8 @@ impl FunctionChecker<'_, '_> {
         if result == Ty::Unit {
             let value = self.value(tree, None);
             if !matches!(value.ty, Ty::Unit | Ty::Never | Ty::Error) {
-                let wrong = format!("this function has no result type, but returns {}", self.c.a(&value.ty));
-                let ty = self.c.show(&value.ty);
+                let wrong = format!("this function has no result type, but returns {}", self.a(&value.ty));
+                let ty = self.show(&value.ty);
                 let error = match self.closure {
                     Some(head) => Diagnostic::with_edit("type-mismatch", value.span, wrong, head.after(), format!(" -> {ty}")),
                     None => Diagnostic::new("type-mismatch", value.span, wrong, format!("write `-> {ty}` after the parameters, or return without a value")),
@@ -317,6 +337,18 @@ impl FunctionChecker<'_, '_> {
             return;
         }
         let place = self.value(target, None);
+        let shared = matches!(&place.ty, Ty::Named(id, _) if self.c.program.is_library_type(*id, "std.thread", "Shared"));
+        if shared {
+            // Changing what is inside is the usual wish; a whole new `Shared` value is allowed in a `var`.
+            let errors = self.c.errors.len();
+            let inner = self.value(value, None);
+            if let Some(text) = self.shared_change(&place, op, &inner).filter(|_| !inner.ty.has_error()) {
+                let all = target.span.to(inner.span);
+                self.error(Diagnostic::with_edit("one-form", all, "a `Shared` value changes in a closure, while no other thread can use it", all, text));
+                return;
+            }
+            self.c.errors.truncate(errors);
+        }
         let good = self.changeable(&place, "changing it");
         let value = self.expect(value, &place.ty);
         if let (None, ValueKind::Index(map, key)) = (op, &place.kind)
@@ -336,7 +368,7 @@ impl FunctionChecker<'_, '_> {
             && !place.ty.is_number()
             && !place.ty.has_error()
         {
-            let (name, wrong) = (self.c.sources.text(place.span).to_string(), format!("`{}=` needs numbers, but this is {}", op.sign(), self.c.a(&place.ty)));
+            let (name, wrong) = (self.c.sources.text(place.span).to_string(), format!("`{}=` needs numbers, but this is {}", op.sign(), self.a(&place.ty)));
             let error = match (&place.ty, op) {
                 (Ty::Str, BinaryOp::Add) => {
                     let all = target.span.to(value.span);
@@ -354,11 +386,22 @@ impl FunctionChecker<'_, '_> {
         }
     }
 
+    /// How `hits += 1` is written for a `Shared` value.
+    fn shared_change(&self, place: &Value, op: Option<BinaryOp>, value: &Value) -> Option<String> {
+        let Ty::Named(id, args) = &place.ty else { return None };
+        if !self.c.program.is_library_type(*id, "std.thread", "Shared") || value.ty == place.ty {
+            return None;
+        }
+        let text = |span: Span| self.c.sources.text(span).to_string();
+        let sign = op.map_or(String::new(), |op| op.sign().to_string());
+        Some(format!("{}.change(fn(mut value: {}) {{ value {sign}= {} }})", text(place.span), self.show(&args[0]), text(value.span)))
+    }
+
     fn for_loop(&mut self, name: &ast::Name, own: Option<Span>, items: &ast::Expr, body: &ast::Block, out: &mut Vec<Statement>) {
         if let ast::ExprKind::Range(start, end) = &items.kind {
             let (start, end) = self.same_numbers(start, end);
             if !start.ty.is_int() && !start.ty.has_error() {
-                let wrong = format!("a loop counts with whole numbers, not with `{}`", self.c.show(&start.ty));
+                let wrong = format!("a loop counts with whole numbers, not with `{}`", self.show(&start.ty));
                 self.error(Diagnostic::new("type-mismatch", start.span.to(end.span), wrong, "convert both ends with `int(...)`"));
             }
             if let Some(own) = own {
@@ -378,14 +421,18 @@ impl FunctionChecker<'_, '_> {
                 self.map_loop(name, own, list, body, out);
                 return;
             }
+            channel if self.c.program.channel_type(channel).is_some() => {
+                self.channel_loop(name, own, list, body, out);
+                return;
+            }
             other => {
                 let text = self.c.sources.text(list.span).to_string();
-                let wrong = format!("a loop goes over a `List` or a range, not over {}", self.c.a(other));
+                let wrong = format!("a loop goes over a `List` or a range, not over {}", self.a(other));
                 let fix = match other {
                     Ty::Str => format!("write `{text}.chars()`, `{text}.lines()` or `{text}.split(\",\")`"),
                     Ty::Int(_) => format!("count from 0 with `0..{text}`"),
                     Ty::Pool(_) => format!("go over the ids with `{text}.ids()` and use `{text}[id]`"),
-                    _ => "make a list of what the loop should go over".to_string(),
+                    _ => self.advice(other, "for", &text).unwrap_or("make a list of what the loop should go over".to_string()),
                 };
                 self.error(Diagnostic::new("type-mismatch", list.span, wrong, fix));
                 Ty::Error
@@ -413,6 +460,35 @@ impl FunctionChecker<'_, '_> {
         let local = self.add_local(&name.text, name.span, entry, kind, None);
         let body = self.loop_body(body);
         out.push(Statement::ForList { local, items: map, own: false, body });
+    }
+
+    /// `for message in channel` is a loop that receives until there is nothing left:
+    /// `while true { match channel.receive() { some(message) => ...  none => break } }`.
+    fn channel_loop(&mut self, name: &ast::Name, own: Option<Span>, channel: Value, body: &ast::Block, out: &mut Vec<Statement>) {
+        let span = channel.span;
+        if let Some(own) = own {
+            let wrong = "every message already belongs to you";
+            self.error(Diagnostic::with_edit("one-form", own, wrong, own, ""));
+        }
+        if channel.owned {
+            let wrong = "this channel has no name, so nobody else can send to it";
+            self.error(Diagnostic::new("borrow", span, wrong, "give it a variable of its own first"));
+        }
+        let message = self.c.program.channel_type(&channel.ty).expect("it is a channel").clone();
+        let receive = self.c.methods_of(&channel.ty, &[]).0.into_iter().find(|(n, _)| n == "receive").expect("the library has it").1;
+        let option = Ty::Named(self.c.prelude_type("Option"), vec![message.clone()].into());
+        let call = ValueKind::Call(Callee::Function(receive, vec![message.clone()]), vec![Argument { mode: Mode::Read, value: channel }]);
+        let subject = self.new_value(call, option, span);
+        self.scopes.push(Vec::new());
+        let local = self.add_local(&name.text, name.span, message, LocalKind::Owned, None);
+        let body = self.loop_body(body);
+        let arms = vec![
+            MatchArm { pattern: Pattern::Variant(0, vec![Pattern::Bind(local)]), body, value: None },
+            MatchArm { pattern: Pattern::Variant(1, Vec::new()), body: vec![Statement::Break(span)], value: None },
+        ];
+        let step = self.new_value(ValueKind::Match(Box::new(MatchValue { subject, own: true, arms })), Ty::Unit, span);
+        let forever = Value { kind: ValueKind::Bool(true), ty: Ty::Bool, span, owned: false };
+        out.push(Statement::While { condition: forever, body: vec![Statement::Value(step)] });
     }
 
     /// For `match` and `for`: `own x` moves the variable, a new value is taken apart anyway.

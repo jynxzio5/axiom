@@ -1,0 +1,102 @@
+error[unused-value] threads.ax:9:5-9:40
+    thread.start(fn() { print("lost") })
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: nothing keeps this thread, so the program would wait right here until it has ended
+fix: keep it, such as in `let worker = ...`, or `push` it to a list; the program waits for it where that is freed
+
+error[borrow] threads.ax:10:26-10:56
+    let a = thread.start(fn() -> int { return xs.len() })
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: this closure only looks at `xs`, so it can't be kept
+fix: let it take over what it uses: insert `own ` at 10:26
+
+error[type-mismatch] threads.ax:13:19-13:32
+    let channel = thread.Channel()
+                  ^^^^^^^^^^^^^^
+wrong: nothing here says what the `thread.Channel` holds
+fix: insert `[str]` at 13:33
+
+error[arguments] threads.ax:14:17-14:40
+    let other = thread.Channel[int]("x")
+                ^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: `Channel` takes 0 arguments, found 1
+fix: call it as `Channel()`
+
+error[arguments] threads.ax:15:18-15:32
+    let shared = thread.Shared()
+                 ^^^^^^^^^^^^^^^
+wrong: `Shared` takes 1 argument, found 0
+fix: call it as `Shared(own value: T)`
+
+error[one-form] threads.ax:17:30-17:34
+    let more = thread.Shared(value: 1)
+                             ^^^^^
+wrong: arguments of a function have no names, only the fields of a struct do
+fix: delete 17:30-17:36
+
+error[type-mismatch] threads.ax:18:8-18:19
+    if hits == more {
+       ^^^^^^^^^^^^
+wrong: other threads can change a `Shared[int]` at any time, so `==` can't compare it
+fix: compare copies of the values with `.get()`
+
+error[interface] threads.ax:19:17-19:20
+        print("{hits}")
+                ^^^^
+wrong: a `thread.Shared[int]` can't stand in a text, it doesn't support `Show`
+fix: show a part of it, or what one of its methods returns
+
+error[type-mismatch] threads.ax:21:48
+    hits.change(fn(mut n: int) -> str { return n })
+                                               ^
+wrong: expected a `str`, found an `int`
+fix: replace 21:48 with `"{n}"`
+
+error[one-form] threads.ax:22:5-22:13
+    hits += 1
+    ^^^^^^^^^
+wrong: a `Shared` value changes in a closure, while no other thread can use it
+fix: replace 22:5-22:13 with `hits.change(fn(mut value: int) { value += 1 })`
+
+error[unknown-name] threads.ax:23:10-23:12
+    hits.set(5)
+         ^^^
+wrong: a `thread.Shared[int]` has no method `set`
+fix: change the value with `hits.change(fn(mut value: int) { ... })`, and get a copy with `hits.get()`
+
+error[unknown-name] threads.ax:24:10-24:13
+    hits.lock()
+         ^^^^
+wrong: a `thread.Shared[int]` has no method `lock`
+fix: change the value with `hits.change(fn(mut value: int) { ... })`, and get a copy with `hits.get()`
+
+error[private] threads.ax:25:10-25:14
+    hits.value.lock()
+         ^^^^^
+wrong: the field `value` of `Shared` is private to its module
+fix: use one of its methods: get, change
+
+error[borrow] threads.ax:29:14-29:34
+    for x in thread.Channel[int]() {
+             ^^^^^^^^^^^^^^^^^^^^^
+wrong: this channel has no name, so nobody else can send to it
+fix: give it a variable of its own first
+
+error[interface] threads.ax:33:13-33:55
+    print("{mine.contains(Mine(hits: thread.Shared(1)))}")
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: a `Mine` holds something that `contains` can't compare, such as a function
+fix: go through the list with `for` and compare a part of it, such as a name or a number
+
+error[not-changeable] threads.ax:35:33-35:37
+    thread.map(xs, fn(x: int) { total += x })
+                                ^^^^^
+wrong: `total` can't be changed in here, a closure only looks at the variables around it
+fix: `return` what this closure finds out and put it into `total` afterwards, or make it a `thread.Shared(total)` and use its `.change(...)`
+
+error[unknown-name] threads.ax:36:12-36:16
+    thread.spawn(fn() { print("x") })
+           ^^^^^
+wrong: the module `std.thread` has no `spawn`
+fix: replace 36:12-36:16 with `start`
+

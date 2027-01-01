@@ -12,6 +12,8 @@ axiom run main.ax a b   builds and runs it with the arguments a and b
 |---|---|
 | [The language](spec/SPEC.md) | every rule, and examples |
 | [The standard library](library/STD.md) | all functions and methods |
+| [User interfaces](library/UI.md) | windows with buttons, inputs and lists |
+| [The network](library/NET.md) | web requests, web servers, JSON and plain connections |
 | [Folder layout](architecture/LAYOUT.md) | where everything belongs |
 | [The compiler](architecture/COMPILER.md) | how a program becomes native code |
 | [Roadmap](roadmap/ROADMAP.md) | what comes next |
@@ -25,10 +27,11 @@ Needed on Windows x64: Rust, Visual Studio's C++ tools with the Windows SDK (for
 cd compiler
 cargo build --release      axiom.exe and axiom_runtime.lib in target/release; they belong together
 cargo test                 every test
+target/release/axiom_benchmark      compares the speed with Rust
 ```
 
 `AXIOM_ACCEPT=1 cargo test` writes the current compiler messages into the `.err` files of `tests/`; read the difference before keeping it. `AXIOM_ROUNDS=2000 cargo test` tries more randomly damaged programs.
 
 ## Limits of the alpha
 
-Windows x64 only. No threads, UI or networking yet.
+Windows x64 only. What the library can't do yet is at the end of each of its documents.

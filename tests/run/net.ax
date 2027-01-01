@@ -1,0 +1,145 @@
+use std.net
+use std.thread
+
+// Sends every row back in capital letters, to each guest on its own thread.
+fn shout(listener: net.Listener) -> Result[int, net.Error] {
+    var guests = List[thread.Thread[Unit]]()
+    while true {
+        match listener.accept()? {
+            none => return ok(guests.len())
+            some(guest) => guests.push(thread.start(own fn() {
+                match answer(guest) {
+                    ok(_) => {}
+                    err(e) => print("guest: {e}")
+                }
+            }))
+        }
+    }
+}
+
+fn answer(guest: net.Connection) -> Result[Unit, net.Error] {
+    while true {
+        match guest.read_line()? {
+            none => return ok()
+            some(line) => guest.write_text("{line.to_upper()}\r\n")?
+        }
+    }
+}
+
+fn talk() -> Result[Unit, net.Error] {
+    let listener = net.listen("localhost", 0)?
+    let port = listener.port()
+    let door = listener.clone()
+    let server = thread.start(own fn() -> Result[int, net.Error] { return shout(door) })
+
+    let first = net.connect("localhost", port)?
+    let second = net.connect("127.0.0.1", port)?
+    first.write_text("one\ntwo\r\n\nthree")?
+    second.write_text("other\n")?
+    print("{second.read_line()?.unwrap_or("end")}")
+    for _ in 0..3 {
+        print("[{first.read_line()?.unwrap_or("end")}]")
+    }
+    first.write_text(" and four\n")?
+    print("{first.read_exact(5)?}")
+    print("{first.read()?.len()} bytes more")
+    // A long row arrives in many pieces.
+    let long = "abcdefghij".repeat(30000)
+    let writer = first.clone()
+    let sender = thread.start(own fn() -> Result[Unit, net.Error] { return writer.write_text("{long}\n") })
+    print("{first.read_line()?.unwrap_or("").len()}")
+    sender.wait()?
+    first.close()
+    second.close()
+    print("{first.read()?.len()} after the end")
+    match first.write_text("more") {
+        ok(_) => print("written")
+        err(e) => print("{e}".replace("{port}", "PORT"))
+    }
+    listener.close()
+    print("{server.wait()?} guests")
+    return ok()
+}
+
+fn waiting() -> Result[Unit, net.Error] {
+    let listener = net.listen("localhost", 0)?
+    let connection = net.connect("localhost", listener.port())?
+    let guest = listener.accept()?.expect("it has connected")
+    connection.set_timeout(100)
+    match connection.read() {
+        ok(_) => print("read")
+        err(e) => print("{e}".replace("{listener.port()}", "PORT"))
+    }
+    // The connection still works afterwards.
+    guest.write_text("late")?
+    print("{connection.read()?.len()}")
+    connection.set_timeout(20000)
+
+    // Another thread ends what this one waits for.
+    let other = connection.clone()
+    let closer = thread.start(own fn() {
+        thread.sleep(100)
+        other.close()
+    })
+    print("{connection.read()?.len()} when closed here")
+    closer.wait()
+    print("{guest.read()?.len()} when closed there")
+    let door = listener.clone()
+    let ender = thread.start(own fn() {
+        thread.sleep(100)
+        door.close()
+    })
+    match listener.accept()? {
+        some(_) => print("a guest")
+        none => print("no more guests")
+    }
+    ender.wait()
+    return ok()
+}
+
+fn packets() -> Result[Unit, net.Error] {
+    let here = net.udp("localhost", 0)?
+    let there = net.udp("localhost", 0)?
+    here.send(here.find("localhost", there.port())?, "ping".bytes())?
+    let packet = there.receive()?.expect("it is open")
+    print("{packet.bytes.len()} {"{packet.from}" == "127.0.0.1:{here.port()}"}")
+    there.send(packet.from, [1, 2, 3])?
+    print("{here.receive()?.expect("it is open").bytes}")
+    match here.send(packet.from, "x".repeat(70000).bytes()) {
+        ok(_) => print("sent")
+        err(e) => print("{e}".replace("{here.port()}", "PORT"))
+    }
+    let other = here.clone()
+    let closer = thread.start(own fn() {
+        thread.sleep(50)
+        other.close()
+    })
+    match here.receive()? {
+        some(_) => print("a packet")
+        none => print("no more packets")
+    }
+    closer.wait()
+    return ok()
+}
+
+fn show(result: Result[net.Connection, net.Error]) {
+    match result {
+        ok(_) => print("connected")
+        err(e) => print("{e}")
+    }
+}
+
+fn main() {
+    talk().expect("talk")
+    waiting().expect("waiting")
+    packets().expect("packets")
+
+    let listener = net.listen("localhost", 0).expect("a free port")
+    match net.listen("localhost", listener.port()) {
+        ok(_) => print("listens")
+        err(net.Error.InUse(_)) => print("in use")
+        err(e) => print("{e}")
+    }
+    show(net.connect("localhost", 0))
+    show(net.connect("not a name", 80))
+}

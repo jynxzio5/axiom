@@ -1,0 +1,41 @@
+struct Writer {
+    words: List[str]
+
+    fn write(mut self, text: str) {
+        self.words.push(text.clone())
+    }
+}
+
+struct Page {
+    lines: List[str]
+    writer: Writer
+
+    fn add(mut self, text: str) {
+        self.lines.push(text.clone())
+    }
+
+    fn newest(self) -> str from self {
+        return self.lines[0]
+    }
+}
+
+fn main() {
+    var page = Page(lines: ["one", "two"], writer: Writer(words: ["x"]))
+    for line in page.lines {
+        page.add(line)
+    }
+    for line in page.lines {
+        page.lines.push("x")
+        print(line)
+    }
+    let word = page.writer.words[0]
+    page.writer.write("a")
+    print(word)
+    let first = page.newest()
+    page.writer.write("b")
+    print(first)
+    let line = page.lines[0]
+    page = Page(lines: ["one"], writer: Writer(words: ["x"]))
+    print(line)
+    page.writer.write(page.writer.words[0])
+}

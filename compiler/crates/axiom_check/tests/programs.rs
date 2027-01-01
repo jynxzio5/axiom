@@ -71,3 +71,12 @@ fn the_examples_of_the_spec_are_right() {
         assert_eq!(messages("spec.ax", &example), "", "in example {}", i + 1);
     }
 }
+
+#[test]
+fn the_examples_of_the_library_documents_are_right() {
+    for (name, document) in [("ui.ax", include_str!("../../../../docs/library/UI.md")), ("net.ax", include_str!("../../../../docs/library/NET.md"))] {
+        for (i, rest) in document.replace("\r\n", "\n").split("```axiom\n").skip(1).enumerate() {
+            assert_eq!(messages(name, rest.split("```").next().unwrap()), "", "in example {} of {name}", i + 1);
+        }
+    }
+}

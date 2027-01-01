@@ -1,0 +1,107 @@
+// A list of tasks in a window of its own.
+
+use std.ui
+
+struct Task {
+    id: int
+    text: str
+    done: bool
+}
+
+struct App {
+    tasks: List[Task]
+    next: int
+    text: str
+    shown: int
+}
+
+enum Message {
+    Write(str)
+    Add
+    Check(int)
+    Delete(int)
+    Show(int)
+    Clean
+}
+
+fn task_row(task: Task) -> ui.View[Message] {
+    let id = task.id
+    return ui.row([
+        ui.checkbox(task.text, task.done, own fn(on: bool) -> Message { return Message.Check(id) }),
+        ui.space(),
+        ui.button("Delete", Message.Delete(id)).quiet(),
+    ]).key("{id}")
+}
+
+fn view(app: App) -> ui.View[Message] {
+    var rows = List[ui.View[Message]]()
+    var open = 0
+    for task in app.tasks {
+        if not task.done {
+            open += 1
+        }
+        if app.shown == 0 or task.done == (app.shown == 2) {
+            rows.push(task_row(task))
+        }
+    }
+    if rows.len() == 0 {
+        rows.push(ui.text("Nothing here.").muted())
+    }
+    return ui.column([
+        ui.title("Tasks"),
+        ui.row([
+            ui.input(app.text, "What needs to be done?", Message.Write).enter(Message.Add).grow(),
+            ui.button("Add", Message.Add).primary().disabled(app.text.trim() == ""),
+        ]),
+        ui.choice(["All", "Open", "Done"], app.shown, Message.Show),
+        ui.card([ui.scroll(rows).gap(4.0)]).grow(),
+        ui.row([
+            ui.text("{open} open").muted(),
+            ui.space(),
+            ui.button("Delete all that are done", Message.Clean).disabled(open == app.tasks.len()),
+        ]),
+    ])
+}
+
+fn update(mut app: App, message: Message, window: ui.Window[Message]) {
+    match message {
+        Message.Write(text) => app.text = text.clone()
+        Message.Show(shown) => app.shown = shown
+        Message.Add => {
+            if app.text.trim() != "" {
+                app.tasks.push(Task(id: app.next, text: app.text.trim().clone(), done: false))
+                app.next += 1
+                app.text = ""
+            }
+        }
+        Message.Check(id) => {
+            for i in 0..app.tasks.len() {
+                if app.tasks[i].id == id {
+                    app.tasks[i].done = not app.tasks[i].done
+                }
+            }
+        }
+        Message.Delete(id) => {
+            for i in 0..app.tasks.len() {
+                if app.tasks[i].id == id {
+                    app.tasks.remove(i)
+                    return
+                }
+            }
+        }
+        Message.Clean => {
+            var rest = List[Task]()
+            for task in app.tasks {
+                if not task.done {
+                    rest.push(task.clone())
+                }
+            }
+            app.tasks = rest
+        }
+    }
+}
+
+fn main() {
+    let app = App(tasks: List[Task](), next: 1, text: "", shown: 0)
+    ui.run("Tasks", 520.0, 480.0, app, view, update)
+}

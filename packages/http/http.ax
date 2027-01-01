@@ -1,0 +1,360 @@
+// The web: requests to servers, and servers of your own.
+//
+//     let answer = http.get("https://example.com/users").with_query("page", "2").send()?
+//     if answer.status == 200 {
+//         print(answer.text())
+//     }
+//
+//     let server = http.serve("localhost", 8080, fn(request: http.Request) -> http.Response {
+//         return http.text(200, "You asked for {request.path}")
+//     })?
+//     server.wait()
+
+use std.http.message
+use std.http.server
+use std.http.url
+use std.json
+use std.net
+use std.thread
+use std.unicode
+
+pub struct Request {
+    // "GET", "POST" and so on.
+    pub method: str
+    // Such as "/users/ada", without what follows a question mark.
+    pub path: str
+    pub body: List[u8]
+    headers: List[message.Header]
+    place: url.Url
+    milliseconds: int
+    // Why the address can't be used.
+    problem: Option[str]
+
+    // The header with this name; large and small letters are the same.
+    pub fn header(self, name: str) -> Option[str] {
+        return message.find(self.headers, name)
+    }
+
+    // The value of `name` in an address such as "/search?name=value".
+    pub fn query(self, name: str) -> Option[str] {
+        return url.query(self.place.target, name)
+    }
+
+    // The body as text. What isn't valid UTF-8 becomes the character U+FFFD.
+    pub fn body_text(self) -> str {
+        return unicode.repair(self.body)
+    }
+
+    // A field of a form that a browser has sent.
+    pub fn field(self, name: str) -> Option[str] {
+        return url.query("?{self.body_text()}", name)
+    }
+
+    pub fn with_header(own self, name: str, value: str) -> Request {
+        var request = self
+        message.set(mut request.headers, name, value)
+        return request
+    }
+
+    // Adds `name=value` to the address, with all signs that are needed for it.
+    pub fn with_query(own self, name: str, value: str) -> Request {
+        var request = self
+        let sign = match request.place.target.contains("?") {
+            true => "&"
+            false => "?"
+        }
+        request.place.target = "{request.place.target}{sign}{url.encode(name)}={url.encode(value)}"
+        return request
+    }
+
+    pub fn with_text(own self, text: str) -> Request {
+        return self.with_body("text/plain; charset=utf-8", text.bytes())
+    }
+
+    pub fn with_json(own self, value: json.Value) -> Request {
+        return self.with_body("application/json", value.show().bytes())
+    }
+
+    // Adds a field of a form to the body, as a browser sends it.
+    pub fn with_field(own self, name: str, value: str) -> Request {
+        let field = "{url.encode(name)}={url.encode(value)}"
+        if self.body.len() == 0 {
+            return self.with_body("application/x-www-form-urlencoded", field.bytes())
+        }
+        let body = "{self.body_text()}&{field}".bytes()
+        return self.with_body("application/x-www-form-urlencoded", body)
+    }
+
+    // Any body. `kind` is its media type, such as "image/png".
+    pub fn with_body(own self, kind: str, own body: List[u8]) -> Request {
+        var request = self.with_header("content-type", kind)
+        request.body = body
+        return request
+    }
+
+    // How long the server may be silent. 30 seconds without it.
+    pub fn with_timeout(own self, milliseconds: int) -> Request {
+        var request = self
+        request.milliseconds = milliseconds.max(1)
+        return request
+    }
+
+    // Sends the request and waits for the whole answer. Any answer is `ok`, also one with the status 404 or 500.
+    // Redirects are followed.
+    pub fn send(self) -> Result[Response, net.Error] {
+        match self.problem {
+            some(problem) => return err(net.Error.Invalid(problem.clone()))
+            none => {}
+        }
+        if self.place.host == "" {
+            return err(net.Error.Invalid("\"{self.place.target}\" has no host; a request needs an address such as https://example.com{self.place.target}"))
+        }
+        var request = self.clone()
+        for _ in 0..MOST_REDIRECTS {
+            let response = once(request)?
+            match next_place(request, response)? {
+                none => return ok(response)
+                some(place) => redirect_to(mut request, response.status, place)
+            }
+        }
+        return err(net.Error.Invalid("{self.place.host} redirects more than {MOST_REDIRECTS} times"))
+    }
+}
+
+const MOST_REDIRECTS = 10
+const PATIENCE = 30000
+
+// A request with this method to an address.
+fn request(method: str, address: str) -> Request {
+    var place = url.Url(secure: false, host: "", port: 0, target: "/")
+    var problem = no_problem()
+    match url.parse(address) {
+        ok(found) => place = found
+        err(text) => problem = some(text)
+    }
+    let path = url.decode(url.path_of(place.target), false)
+    return Request(method: method.clone(), path: path, body: List[u8](), headers: List[message.Header](), place: place, milliseconds: PATIENCE, problem: problem)
+}
+
+fn no_problem() -> Option[str] {
+    return none
+}
+
+// Asks for something. Nothing happens before `.send()`.
+pub fn get(address: str) -> Request {
+    return request("GET", address)
+}
+
+pub fn post(address: str) -> Request {
+    return request("POST", address)
+}
+
+pub fn put(address: str) -> Request {
+    return request("PUT", address)
+}
+
+pub fn patch(address: str) -> Request {
+    return request("PATCH", address)
+}
+
+pub fn delete(address: str) -> Request {
+    return request("DELETE", address)
+}
+
+// A text as it can stand in one part of an address: "a b/c" becomes "a%20b%2Fc".
+pub fn encode(text: str) -> str {
+    return url.encode(text)
+}
+
+fn connect(request: Request) -> Result[net.Connection, net.Error] {
+    if request.place.secure {
+        return net.secured(request.place.host, request.place.port, request.milliseconds)
+    }
+    return net.opened(request.place.host, request.place.port, request.milliseconds)
+}
+
+// One request and its answer.
+fn once(request: Request) -> Result[Response, net.Error] {
+    var headers = request.headers.clone()
+    match message.problem(headers) {
+        some(problem) => return err(net.Error.Invalid(problem.clone()))
+        none => {}
+    }
+    for usual in [message.Header(name: "user-agent", value: "Axiom"), message.Header(name: "accept", value: "*/*")] {
+        if message.find(headers, usual.name) == none {
+            message.set(mut headers, usual.name, usual.value)
+        }
+    }
+    message.set(mut headers, "host", request.place.place())
+    message.set(mut headers, "connection", "close")
+    if request.body.len() > 0 or request.method != "GET" and request.method != "DELETE" {
+        message.set(mut headers, "content-length", "{request.body.len()}")
+    }
+    let connection = connect(request)?
+    connection.set_timeout(request.milliseconds)
+    message.write(connection, "{request.method} {request.place.target} HTTP/1.1", headers, request.body)?
+    return read_response(connection)
+}
+
+fn read_response(connection: net.Connection) -> Result[Response, net.Error] {
+    while true {
+        match message.read_head(connection)? {
+            none => return err(net.Error.Closed(connection.name.clone()))
+            some(head) => {
+                let words = head.first.split(" ")
+                if not head.first.starts_with("HTTP/1.") or words.len() < 2 {
+                    return err(net.Error.Invalid("{connection.name} doesn't answer with HTTP"))
+                }
+                let status = words[1].parse_int().unwrap_or(0)
+                if status < 100 or status > 999 {
+                    return err(net.Error.Invalid("{connection.name} doesn't answer with HTTP"))
+                }
+                // 100 to 199 only say that the real answer is coming.
+                if status >= 200 {
+                    let body = response_body(connection, status, head.headers)?
+                    return ok(Response(status: status, body: body, headers: head.headers.clone()))
+                }
+            }
+        }
+    }
+}
+
+fn response_body(connection: net.Connection, status: int, headers: List[message.Header]) -> Result[List[u8], net.Error] {
+    if status == 204 or status == 304 {
+        return ok(List[u8]())
+    }
+    if message.is_chunked(headers) {
+        return message.read_chunks(connection, 9223372036854775807)
+    }
+    match message.length(connection, headers)? {
+        some(count) => return connection.read_exact(count)
+        none => {}
+    }
+    // Without a length, the body goes on to the end of the connection.
+    var body = List[u8]()
+    while true {
+        let more = connection.read()?
+        if more.len() == 0 {
+            return ok(body)
+        }
+        net.add_all(mut body, more)
+    }
+}
+
+// Where the server sends us, if it does.
+fn next_place(request: Request, response: Response) -> Result[Option[url.Url], net.Error] {
+    if response.status < 301 or response.status > 308 or response.status > 303 and response.status < 307 {
+        return ok(none)
+    }
+    match response.header("location") {
+        none => return ok(none)
+        some(link) => {
+            let place = url.follow(request.place, link).map_err(net.Error.Invalid)?
+            if request.place.secure and not place.secure {
+                return err(net.Error.NotSecure("{request.place.host} redirects to {place.show()}, which is not encrypted"))
+            }
+            return ok(some(place))
+        }
+    }
+}
+
+fn redirect_to(mut request: Request, status: int, place: url.Url) {
+    // What is meant for one server is none of another one's business.
+    if place.host != request.place.host {
+        message.remove(mut request.headers, "authorization")
+        message.remove(mut request.headers, "cookie")
+    }
+    request.place = place.clone()
+    if status == 303 or status < 303 and request.method == "POST" {
+        request.method = "GET"
+        request.body.clear()
+        message.remove(mut request.headers, "content-type")
+    }
+}
+
+pub struct Response {
+    // 200 is success, 404 means that there is nothing at this address.
+    pub status: int
+    pub body: List[u8]
+    headers: List[message.Header]
+
+    // The header with this name; large and small letters are the same.
+    pub fn header(self, name: str) -> Option[str] {
+        return message.find(self.headers, name)
+    }
+
+    // The body as text. What isn't valid UTF-8 becomes the character U+FFFD.
+    pub fn text(self) -> str {
+        return unicode.repair(self.body)
+    }
+
+    pub fn with_header(own self, name: str, value: str) -> Response {
+        var response = self
+        message.set(mut response.headers, name, value)
+        return response
+    }
+}
+
+// An answer with any body. `kind` is its media type, such as "image/png".
+pub fn bytes(status: int, kind: str, own body: List[u8]) -> Response {
+    return Response(status: status, body: body, headers: [message.Header(name: "content-type", value: kind.clone())])
+}
+
+pub fn text(status: int, text: str) -> Response {
+    return bytes(status, "text/plain; charset=utf-8", text.bytes())
+}
+
+pub fn html(status: int, page: str) -> Response {
+    return bytes(status, "text/html; charset=utf-8", page.bytes())
+}
+
+pub fn json(status: int, value: json.Value) -> Response {
+    return bytes(status, "application/json", value.show().bytes())
+}
+
+// An answer without a body, such as 204 when there is nothing to say.
+pub fn empty(status: int) -> Response {
+    return Response(status: status, body: List[u8](), headers: List[message.Header]())
+}
+
+// Sends the browser to another address.
+pub fn redirect(address: str) -> Response {
+    return empty(303).with_header("location", url.sendable(address))
+}
+
+// A server that is running. When it is freed, the program waits until it was stopped. A copy is the same server.
+pub struct Server {
+    listener: net.Listener
+    state: thread.Shared[server.State]
+    ended: thread.Channel[bool]
+    work: thread.Shared[thread.Thread[Unit]]
+
+    // The port. Only interesting after `serve(..., 0, ...)`.
+    pub fn port(self) -> int {
+        return self.listener.port()
+    }
+
+    // Takes no more requests. Those that are being answered get their answer.
+    pub fn stop(self) {
+        self.listener.close()
+        self.state.change(fn(mut state: server.State) {
+            state.stopped = true
+            for guest in state.guests {
+                if not guest.value.busy {
+                    guest.value.connection.close()
+                }
+            }
+        })
+    }
+
+    // Waits until the server was stopped and everything is answered.
+    pub fn wait(self) {
+        self.ended.receive()
+    }
+}
+
+// Answers every request that arrives at a port, several at the same time. With the host "localhost" only programs on
+// this computer can ask, with "0.0.0.0" everyone who can reach this computer. Port 0 takes one that is free.
+pub fn serve(host: str, port: int, own answer: fn(Request) -> Response) -> Result[Server, net.Error] {
+    return server.start(host, port, answer)
+}

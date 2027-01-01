@@ -1,6 +1,7 @@
 //! Checks calls: functions, methods, conversions, and creating structs and variants.
 
 use crate::checker::Definition;
+use crate::declarations::snake_case;
 use crate::expressions::{filled, unify};
 use crate::program::*;
 use crate::statements::FunctionChecker;
@@ -12,22 +13,24 @@ use std::rc::Rc;
 
 impl FunctionChecker<'_, '_> {
     pub fn call(&mut self, callee: &ast::Expr, args: &[ast::Arg], want: Option<&Ty>, span: Span) -> Value {
-        let marked = std::mem::take(&mut self.allow_unsafe);
         if let ExprKind::Member(of, name) = &callee.kind {
             let module = match &of.kind {
                 ExprKind::Name(module) if self.find(module).is_none() => self.c.modules[self.module].uses.get(module).copied(),
                 _ => None,
             };
             if let Some((target, _)) = module {
-                return match self.c.lookup_in(target, name) {
-                    Some(definition) => self.call_definition(definition, callee, args, want, span, marked),
+                return match self.c.lookup_in(self.module, target, name) {
+                    Some(definition) => self.call_definition(definition, callee, args, want, span),
                     None => self.skip_arguments(args, span),
                 };
             }
             if self.is_type_name(of) {
                 return self.variant_member(of, name, Some(args), want, span);
             }
-            return self.method_call(of, name, args, want, span, marked);
+            if self.reports_hidden_module(of, name) {
+                return self.skip_arguments(args, span);
+            }
+            return self.method_call(of, name, args, want, span);
         }
         if let ExprKind::Name(name) = &callee.kind {
             if self.find(name).is_none() {
@@ -36,13 +39,13 @@ impl FunctionChecker<'_, '_> {
                     return self.variant(id, None, i % 2, Some(args), want, span);
                 }
                 if let Some(definition) = self.c.lookup(self.module, name) {
-                    return self.call_definition(definition, callee, args, want, span, marked);
+                    return self.call_definition(definition, callee, args, want, span);
                 }
                 if !self.is_type_name(callee) {
                     if let Some(ty) = suggestions::closest(name, crate::declarations::BUILTIN_TYPES).filter(|t| *t != "List" && *t != "Ptr") {
                         let wrong = format!("there is no `{name}` here");
                         self.error(Diagnostic::with_edit("unknown-name", callee.span, wrong, callee.span, ty));
-                    } else {
+                    } else if !self.reports_short_variant(name, want, callee.span) {
                         self.unknown(name, callee.span);
                     }
                     return self.skip_arguments(args, span);
@@ -60,7 +63,7 @@ impl FunctionChecker<'_, '_> {
             return self.create(callee, args, want, span);
         }
         let function = self.value(callee, None);
-        self.call_value(function, args, span, marked)
+        self.call_value(function, args, span)
     }
 
     /// Checks the arguments of a call that can't be checked itself.
@@ -71,11 +74,11 @@ impl FunctionChecker<'_, '_> {
         self.failed(span)
     }
 
-    fn call_definition(&mut self, definition: Definition, callee: &ast::Expr, args: &[ast::Arg], want: Option<&Ty>, span: Span, marked: bool) -> Value {
+    fn call_definition(&mut self, definition: Definition, callee: &ast::Expr, args: &[ast::Arg], want: Option<&Ty>, span: Span) -> Value {
         match definition {
             Definition::Function(id) => {
                 let slots = vec![None; self.c.program.function(id).generics.len()];
-                self.call_function(id, slots, None, args, want, span, callee.span, marked)
+                self.call_function(id, slots, None, args, want, span, callee.span)
             }
             Definition::Type(_) => self.create(callee, args, want, span),
             _ => {
@@ -87,17 +90,17 @@ impl FunctionChecker<'_, '_> {
     }
 
     /// Calls a function that is stored in a variable or field.
-    fn call_value(&mut self, function: Value, args: &[ast::Arg], span: Span, marked: bool) -> Value {
+    fn call_value(&mut self, function: Value, args: &[ast::Arg], span: Span) -> Value {
         let Ty::Function(ty) = function.ty.clone() else {
             if !function.ty.has_error() {
-                let wrong = format!("{} can't be called", self.c.a(&function.ty));
+                let wrong = format!("{} can't be called", self.a(&function.ty));
                 self.error(Diagnostic::new("type-mismatch", function.span, wrong, "call a function here, or remove the parentheses"));
             }
             return self.skip_arguments(args, span);
         };
-        self.check_mark(ty.external, marked, span, "a C function");
+        self.check_mark(ty.external, span, "a C function");
         let params: Vec<ParamDef> = ty.params.iter().enumerate().map(|(i, (mode, ty))| ParamDef { name: format!("value{}", i + 1), mode: *mode, ty: ty.clone(), span }).collect();
-        if !self.count(&params, args, span, "this function") {
+        if !self.count(&params, args, span, "this function", None) {
             return self.skip_arguments(args, span);
         }
         let mut slots = Vec::new();
@@ -105,30 +108,32 @@ impl FunctionChecker<'_, '_> {
         self.new_value(ValueKind::Call(Callee::Value(Box::new(function)), arguments), ty.result.clone(), span)
     }
 
-    fn check_mark(&mut self, needed: bool, marked: bool, span: Span, what: &str) {
-        if needed && !marked {
-            let wrong = format!("the compiler can't check {what}, so this call has to be marked");
-            self.error(Diagnostic::with_edit("unsafe", span, wrong, span.before(), "unsafe "));
-        } else if marked && !needed {
-            let start = Span { start: span.start.saturating_sub(7), end: span.start, ..span };
-            let wrong = "`unsafe` is only for calls to C and for reading or writing through a `Ptr`";
-            self.error(Diagnostic::with_edit("unsafe", span, wrong, start, ""));
+    /// Reports a call that needs `unsafe` and has none.
+    fn check_mark(&mut self, needed: bool, span: Span, what: &str) {
+        if !needed {
+            return;
         }
+        if self.marked.contains(&span) {
+            self.mark_used = true;
+            return;
+        }
+        let wrong = format!("the compiler can't check {what}, so this call has to be marked");
+        self.error(Diagnostic::with_edit("unsafe", span, wrong, span.before(), "unsafe "));
     }
 
     fn signature_text(&self, name: &str, params: &[ParamDef]) -> String {
-        let list: Vec<String> = params.iter().filter(|p| p.name != "self").map(|p| format!("{}{}: {}", mode_word(p.mode), p.name, self.c.show(&p.ty))).collect();
+        let list: Vec<String> = params.iter().filter(|p| p.name != "self").map(|p| format!("{}{}: {}", mode_word(p.mode), p.name, self.show(&p.ty))).collect();
         format!("{name}({})", list.join(", "))
     }
 
-    fn count(&mut self, params: &[ParamDef], args: &[ast::Arg], span: Span, name: &str) -> bool {
+    fn count(&mut self, params: &[ParamDef], args: &[ast::Arg], span: Span, name: &str, advice: Option<String>) -> bool {
         if params.len() == args.len() {
             return true;
         }
         let count = |n: usize| if n == 1 { "1 argument".to_string() } else { format!("{n} arguments") };
         let wrong = format!("`{name}` takes {}, found {}", count(params.len()), args.len());
         let fix = format!("call it as `{}`", self.signature_text(name, params));
-        self.error(Diagnostic::new("arguments", span, wrong, fix));
+        self.error(Diagnostic::new("arguments", span, wrong, advice.map_or(fix.clone(), |a| format!("{fix}; {a}"))));
         false
     }
 
@@ -175,12 +180,16 @@ impl FunctionChecker<'_, '_> {
         self.failed(value.span)
     }
 
+    fn has_errors_in(&self, span: Span) -> bool {
+        self.c.errors.iter().any(|e| e.span.file == span.file && e.span.start >= span.start && e.span.end <= span.end)
+    }
+
     /// Turns the filled slots into type arguments and checks what the parameters ask for.
     fn finish_slots(&mut self, slots: Vec<Option<Ty>>, generics: &[GenericDef], span: Span, name: &str, fix: &str) -> Option<Vec<Ty>> {
         let mut args = Vec::new();
         for (slot, generic) in slots.into_iter().zip(generics) {
             let Some(ty) = slot else {
-                if !self.c.errors.iter().any(|e| e.span.file == span.file && e.span.start >= span.start && e.span.end <= span.end) {
+                if !self.has_errors_in(span) {
                     let wrong = format!("nothing here says what the type `{}` of `{name}` is", generic.name);
                     self.error(Diagnostic::new("type-mismatch", span, wrong, fix));
                 }
@@ -193,32 +202,55 @@ impl FunctionChecker<'_, '_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn call_function(&mut self, id: FunctionId, mut slots: Vec<Option<Ty>>, receiver: Option<Argument>, args: &[ast::Arg], want: Option<&Ty>, span: Span, name_span: Span, marked: bool) -> Value {
+    fn call_function(&mut self, id: FunctionId, mut slots: Vec<Option<Ty>>, receiver: Option<Argument>, args: &[ast::Arg], want: Option<&Ty>, span: Span, name_span: Span) -> Value {
         let f = self.c.program.function(id);
+        let (module, library) = (self.c.program.modules[f.module].name.clone(), self.c.program.modules[f.module].library);
         let (name, params, generics, result, from) = (f.name.clone(), f.params.clone(), f.generics.clone(), f.result.clone(), f.from);
         let c = matches!(f.kind, FunctionKind::C { .. });
         let callback = f.kind == FunctionKind::Callback;
         let raw = f.kind == FunctionKind::Builtin && matches!(name.as_str(), "Ptr.read" | "Ptr.write");
-        self.check_mark(c || raw, marked, span, if raw { "what a `Ptr` points to" } else { "a C function" });
+        self.check_mark(c || raw, span, if raw { "what a `Ptr` points to" } else { "a C function" });
         if callback {
             let wrong = format!("`{name}` is meant to be called by C");
             self.error(Diagnostic::new("c-type", name_span, wrong, "pass its name to a C function, or move the shared code into a plain `fn`"));
         }
         // A method without `self` was reported where it is declared.
         let Some(own) = params.get(receiver.is_some() as usize..) else { return self.skip_arguments(args, span) };
-        let short = name.rsplit('.').next().unwrap_or(&name).to_string();
-        if !self.count(own, args, span, &short) {
+        let short = match &result {
+            // What the program wrote is the name of the type.
+            Ty::Named(id, _) if name.starts_with("new_") && self.c.modules[self.c.program.type_def(*id).module].library => self.c.program.type_def(*id).name.clone(),
+            _ => name.rsplit('.').next().unwrap_or(&name).to_string(),
+        };
+        let owner = name.rsplit_once('.').map_or(module.as_str(), |(owner, _)| owner);
+        let advice = crate::hints::advice(owner, &format!("{short}()"), "").filter(|_| library && args.len() > own.len());
+        if !self.count(own, args, span, &short, advice) {
             return self.skip_arguments(args, span);
         }
+        let mut misfit = None;
         if let Some(want) = want {
             let mut trial = slots.clone();
             if unify(&result, &mut trial, want) {
                 slots = trial;
+            } else {
+                misfit = Some(want);
             }
         }
         let mut arguments: Vec<Argument> = receiver.into_iter().collect();
+        let threads = matches!((module.as_str(), name.as_str()), ("std.thread", "map" | "start") | ("std.http", "serve"));
+        let before = std::mem::replace(&mut self.to_threads, threads);
         for (param, arg) in own.iter().zip(args) {
             arguments.push(self.argument(param, arg, &mut slots));
+        }
+        self.to_threads = before;
+        if let Some(want) = misfit
+            && slots.contains(&None)
+            && !self.has_errors_in(span)
+        {
+            // The type is open because the result doesn't belong here, and that is what has to change.
+            let open: Vec<Ty> = slots.into_iter().map(|s| s.unwrap_or(Ty::Error)).collect();
+            let value = self.new_value(ValueKind::Error, result.substitute(&open), span);
+            self.mismatch(&value, want);
+            return self.failed(span);
         }
         let Some(type_args) = self.finish_slots(slots, &generics, span, &short, "give it an argument or a place that has a known type") else {
             return self.failed(span);
@@ -227,7 +259,7 @@ impl FunctionChecker<'_, '_> {
             && !self.c.modules[self.module].library
             && !self.c.satisfies(&type_args[0], self.c.prelude_interface(interface), &self.generics)
         {
-            let item = self.c.show(&type_args[0]);
+            let item = self.show(&type_args[0]);
             let wrong = format!("`{short}` needs items that support `{interface}`, but `{item}` doesn't");
             let fix = if interface == "Order" {
                 format!("sort by a number or text of each item, such as `xs.sort_by(fn(x: {item}) -> int {{ return ... }})`")
@@ -237,11 +269,11 @@ impl FunctionChecker<'_, '_> {
             self.error(Diagnostic::new("interface", span, wrong, fix));
         }
         if name == "List.contains" && !self.c.comparable(&type_args[0], &mut Vec::new()) {
-            let wrong = "functions have no content that `contains` could compare";
-            self.error(Diagnostic::new("interface", span, wrong, "go through the list with `for` and compare a name or number that you keep next to the function"));
+            let (wrong, fix) = self.c.why_not_comparable(&type_args[0], "`contains`");
+            self.error(Diagnostic::new("interface", span, wrong, format!("go through the list with `for` and {fix}")));
         }
         if raw && !self.c.program.is_copy(&type_args[0]) && !type_args[0].has_error() {
-            let wrong = format!("`{short}` copies memory, and {} can't be copied like that", self.c.a(&type_args[0]));
+            let wrong = format!("`{short}` copies memory, and {} can't be copied like that", self.a(&type_args[0]));
             self.error(Diagnostic::new("c-type", span, wrong, "use a pointer to numbers or to an `extern struct`"));
         }
         let ty = result.substitute(&type_args);
@@ -249,13 +281,13 @@ impl FunctionChecker<'_, '_> {
         Value { kind: ValueKind::Call(Callee::Function(id, type_args), arguments), ty, span, owned }
     }
 
-    fn method_call(&mut self, of: &ast::Expr, name: &ast::Name, args: &[ast::Arg], want: Option<&Ty>, span: Span, marked: bool) -> Value {
-        let receiver = self.value(of, None);
+    fn method_call(&mut self, of: &ast::Expr, name: &ast::Name, args: &[ast::Arg], want: Option<&Ty>, span: Span) -> Value {
+        let hint = want.filter(|ty| self.keeps_type(ty, &name.text));
+        let receiver = self.value(of, hint);
         if receiver.ty.has_error() {
             return self.skip_arguments(args, span);
         }
         if name.text == "clone" {
-            self.check_mark(false, marked, span, "");
             if !args.is_empty() {
                 self.error(Diagnostic::new("arguments", span, "`clone` takes no arguments", "write `.clone()`"));
             }
@@ -270,7 +302,7 @@ impl FunctionChecker<'_, '_> {
             };
             if is_field {
                 let field = self.field(receiver, name, of.span.to(name.span));
-                return self.call_value(field, args, span, marked);
+                return self.call_value(field, args, span);
             }
             self.no_method(&receiver, name, &methods, span);
             return self.skip_arguments(args, span);
@@ -293,16 +325,24 @@ impl FunctionChecker<'_, '_> {
         };
         let mut slots: Vec<Option<Ty>> = type_args.into_iter().map(Some).collect();
         slots.resize(generics, None);
-        self.call_function(id, slots, Some(Argument { mode, value: receiver }), args, want, span, name.span, marked)
+        self.call_function(id, slots, Some(Argument { mode, value: receiver }), args, want, span, name.span)
     }
 
     fn no_method(&mut self, receiver: &Value, name: &ast::Name, methods: &[(String, FunctionId)], span: Span) {
         let text = self.c.sources.text(receiver.span).to_string();
-        let wrong = format!("{} has no method `{}`", self.c.a(&receiver.ty), name.text);
+        let wrong = format!("{} has no method `{}`", self.a(&receiver.ty), name.text);
         let methods: Vec<(String, FunctionId)> = methods.iter().filter(|(_, id)| self.c.program.function(*id).public || self.same_module(self.c.program.function(*id).module)).cloned().collect();
         let map = self.c.program.map_types(&receiver.ty).is_some();
         let has = |method: &str| methods.iter().any(|(n, _)| n == method);
         let plain = name.text.replace('_', "").to_lowercase();
+        if let Some(fix) = self.advice(&receiver.ty, &name.text, &text) {
+            self.error(Diagnostic::new("unknown-name", name.span, wrong, fix));
+            return;
+        }
+        if let Some(error) = self.inside(receiver, name, &wrong) {
+            self.error(error);
+            return;
+        }
         let error = match plain.as_str() {
             "isempty" if has("len") => Diagnostic::with_edit("unknown-name", name.span, wrong, span, format!("{text}.len() == 0")),
             "tostring" | "tostr" | "str" => Diagnostic::with_edit("unknown-name", name.span, wrong, span, self.text_of(&[receiver])),
@@ -312,6 +352,11 @@ impl FunctionChecker<'_, '_> {
             "iter" | "into_iter" | "intoiter" if has("push") => Diagnostic::with_edit("unknown-name", name.span, wrong, receiver.span.after().to(span.after()), ""),
             "items" | "entries" | "iter" | "values" if map => {
                 let fix = format!("go over the map itself: `for entry in {text} {{ ... }}` with `entry.key` and `entry.value`");
+                Diagnostic::new("unknown-name", name.span, wrong, fix)
+            }
+            "set" | "update" | "modify" | "with" | "lock" | "write" | "store" | "add" | "fetchadd" | "swap" | "replace" if has("change") && has("get") => {
+                let Ty::Named(_, args) = &receiver.ty else { unreachable!("only `Shared` has both") };
+                let fix = format!("change the value with `{text}.change(fn(mut value: {}) {{ ... }})`, and get a copy with `{text}.get()`", self.show(&args[0]));
                 Diagnostic::new("unknown-name", name.span, wrong, fix)
             }
             "getordefault" | "setdefault" | "entry" if map => Diagnostic::new("unknown-name", name.span, wrong, format!("write `{text}.get(key).unwrap_or(...)`, and store a new value with `{text}.set(key, value)`")),
@@ -332,13 +377,16 @@ impl FunctionChecker<'_, '_> {
             if id == self.c.prelude_type("Map") {
                 return self.create_map(id, type_args, args, want, span, callee.span);
             }
+            if let Some(creator) = self.creator(id) {
+                return self.create_with(creator, id, type_args, args, want, span, callee.span);
+            }
             return self.create_struct(id, type_args, args, want, span, callee.span);
         }
         if let ExprKind::Name(name) = &callee.kind
             && matches!(name.as_str(), "List" | "Pool" | "Id" | "Ptr")
         {
             let text = match want {
-                Some(ty @ (Ty::List(_) | Ty::Pool(_))) => self.c.show(ty),
+                Some(ty @ (Ty::List(_) | Ty::Pool(_))) => self.show(ty),
                 _ => format!("{name}[int]"),
             };
             let wrong = format!("nothing here says what the `{name}` holds");
@@ -353,7 +401,7 @@ impl FunctionChecker<'_, '_> {
         match &ty {
             Ty::List(_) | Ty::Pool(_) => {
                 if !args.is_empty() {
-                    let shown = self.c.show(&ty);
+                    let shown = self.show(&ty);
                     let wrong = format!("`{shown}()` creates an empty one and takes no arguments");
                     self.error(Diagnostic::new("arguments", span, wrong, "write a list with items as `[a, b]`, or add them with `push`"));
                     return self.skip_arguments(args, span);
@@ -369,18 +417,60 @@ impl FunctionChecker<'_, '_> {
             }
             Ty::Error => self.skip_arguments(args, span),
             _ => {
-                let wrong = format!("{} can't be created like this", self.c.a(&ty));
+                let wrong = format!("{} can't be created like this", self.a(&ty));
                 self.error(Diagnostic::new("type-mismatch", span, wrong, "use a value that already has this type"));
                 self.skip_arguments(args, span)
             }
         }
     }
 
+    /// Whether a method gives back the type it is called on, as in `column(...).gap(8.0)`. Then the type that is wanted
+    /// here is also wanted in front of the point, where it may be the only hint.
+    fn keeps_type(&self, ty: &Ty, method: &str) -> bool {
+        if method == "clone" {
+            return true;
+        }
+        let Ty::Named(id, _) = ty else { return false };
+        let (methods, type_args) = self.c.methods_of(ty, &self.generics);
+        let Some((_, method)) = methods.iter().find(|(n, _)| n == method) else { return false };
+        let f = self.c.program.function(*method);
+        f.generics.len() == type_args.len()
+            && matches!(&f.result, Ty::Named(result, args) if result == id && args.iter().enumerate().all(|(i, a)| matches!(a, Ty::Param(at, _) if *at as usize == i)))
+    }
+
+    /// The function behind `Name(...)` for a type of the standard library that isn't built from fields:
+    /// `new_channel` for `Channel`.
+    fn creator(&self, id: TypeId) -> Option<FunctionId> {
+        let def = self.c.program.type_def(id);
+        if self.module == def.module || !self.c.modules[def.module].library {
+            return None;
+        }
+        match self.c.modules[def.module].names.get(&format!("new_{}", snake_case(&def.name)))?.0 {
+            Definition::Function(function) => Some(function),
+            _ => None,
+        }
+    }
+
+    /// `thread.Channel[str]()`
+    #[allow(clippy::too_many_arguments)]
+    fn create_with(&mut self, creator: FunctionId, id: TypeId, type_args: Option<Vec<Ty>>, args: &[ast::Arg], want: Option<&Ty>, span: Span, name_span: Span) -> Value {
+        let f = self.c.program.function(creator);
+        let (count, empty) = (f.generics.len(), f.params.is_empty());
+        if type_args.is_none() && empty && count > 0 && !matches!(want, Some(Ty::Named(wanted, _)) if *wanted == id) {
+            let text = self.c.sources.text(name_span).to_string();
+            let wrong = format!("nothing here says what the `{text}` holds");
+            self.error(Diagnostic::with_edit("type-mismatch", name_span, wrong, name_span.after(), "[str]"));
+            return self.skip_arguments(args, span);
+        }
+        let slots = type_args.map_or(vec![None; count], |args| args.into_iter().map(Some).collect());
+        self.call_function(creator, slots, None, args, want, span, name_span)
+    }
+
     /// `Map[str, int]()`
     fn create_map(&mut self, id: TypeId, type_args: Option<Vec<Ty>>, args: &[ast::Arg], want: Option<&Ty>, span: Span, name_span: Span) -> Value {
         let Some(type_args) = type_args else {
             let text = match want {
-                Some(ty) if self.c.program.map_types(ty).is_some() => self.c.show(ty),
+                Some(ty) if self.c.program.map_types(ty).is_some() => self.show(ty),
                 _ => "Map[str, int]".to_string(),
             };
             let wrong = "nothing here says what the `Map` holds";
@@ -389,7 +479,7 @@ impl FunctionChecker<'_, '_> {
         };
         let ty = Ty::Named(id, type_args.into());
         if !args.is_empty() {
-            let wrong = format!("`{}()` creates an empty one and takes no arguments", self.c.show(&ty));
+            let wrong = format!("`{}()` creates an empty one and takes no arguments", self.show(&ty));
             self.error(Diagnostic::new("arguments", span, wrong, "add each value with `.set(key, value)`"));
             return self.skip_arguments(args, span);
         }
@@ -411,7 +501,7 @@ impl FunctionChecker<'_, '_> {
 
     /// `float(n)`, `u8(n)`
     fn convert(&mut self, ty: Ty, args: &[ast::Arg], span: Span) -> Value {
-        let shown = self.c.show(&ty);
+        let shown = self.show(&ty);
         let [arg] = args else {
             let wrong = format!("`{shown}(...)` converts exactly one number");
             self.error(Diagnostic::new("arguments", span, wrong, format!("write `{shown}(x)`")));
@@ -425,7 +515,7 @@ impl FunctionChecker<'_, '_> {
             return self.new_value(ValueKind::Convert(Box::new(value)), ty, span);
         }
         let text = self.c.sources.text(value.span).to_string();
-        let wrong = format!("`{shown}(...)` converts numbers, but this is {}", self.c.a(&value.ty));
+        let wrong = format!("`{shown}(...)` converts numbers, but this is {}", self.a(&value.ty));
         let error = match (&value.ty, ty.is_float()) {
             (Ty::Str, true) => Diagnostic::new("type-mismatch", span, wrong, format!("write `{text}.parse_float()`, which gives a `Result` because the text may not be a number")),
             (Ty::Str, false) => Diagnostic::new("type-mismatch", span, wrong, format!("write `{text}.parse_int()`, which gives a `Result` because the text may not be a number")),
@@ -447,7 +537,7 @@ impl FunctionChecker<'_, '_> {
             return self.skip_arguments(args, span);
         };
         let fields: Vec<(String, Ty, bool)> = fields.iter().map(|f| (f.name.clone(), f.ty.clone(), f.public)).collect();
-        let example = fields.iter().map(|(n, t, _)| format!("{n}: {}", self.c.show(t))).collect::<Vec<_>>().join(", ");
+        let example = fields.iter().map(|(n, t, _)| format!("{n}: {}", self.show(t))).collect::<Vec<_>>().join(", ");
         if let Some((private, ..)) = fields.iter().find(|f| !f.2)
             && !self.same_module(module)
         {
@@ -501,7 +591,7 @@ impl FunctionChecker<'_, '_> {
             let value = self.fit(value, &fields[at].1, &mut slots);
             values.push((at, self.own(value)));
         }
-        let missing: Vec<String> = fields.iter().enumerate().filter(|(i, _)| !values.iter().any(|(at, _)| at == i)).map(|(_, f)| format!("{}: {}", f.0, self.c.show(&f.1))).collect();
+        let missing: Vec<String> = fields.iter().enumerate().filter(|(i, _)| !values.iter().any(|(at, _)| at == i)).map(|(_, f)| format!("{}: {}", f.0, self.show(&f.1))).collect();
         if !missing.is_empty() && args.iter().all(|a| a.name.as_ref().is_some_and(|n| fields.iter().any(|f| f.0 == n.text))) {
             let wrong = format!("`{name}` is missing {}", if missing.len() == 1 { "a field" } else { "fields" });
             self.error(Diagnostic::new("arguments", span, wrong, format!("add `{}` with a value", missing.join(", "))));
@@ -525,13 +615,20 @@ impl FunctionChecker<'_, '_> {
         };
         let self_type = Ty::Named(id, generics.iter().enumerate().map(|(i, g)| Ty::Param(i as u32, g.name.as_str().into())).collect::<Vec<_>>().into());
         if args.is_none() && !fields.is_empty() {
-            let ty = Ty::Function(Rc::new(FunctionType { external: false, params: fields.iter().map(|f| (Mode::Own, f.clone())).collect(), result: self_type.clone() }));
+            // Numbers are copied either way, so the variant also fits where a function only reads them.
+            let wanted = |i: usize| match want {
+                Some(Ty::Function(f)) => f.params.get(i).map_or(Mode::Own, |p| p.0),
+                _ => Mode::Own,
+            };
+            let mode = |i: usize, field: &Ty| if wanted(i) == Mode::Read && self.c.program.is_copy(field) { Mode::Read } else { Mode::Own };
+            let params = fields.iter().enumerate().map(|(i, f)| (mode(i, f), f.clone())).collect();
+            let ty = Ty::Function(Rc::new(FunctionType { external: false, params, result: self_type.clone() }));
             if let Some(want) = want {
                 unify(&ty, &mut slots, want);
             }
             if let Some(Ty::Named(..)) = want {
                 let wrong = format!("`{name}` holds {} value{}", fields.len(), if fields.len() == 1 { "" } else { "s" });
-                let text = format!("({})", fields.iter().map(|f| self.c.show(f)).collect::<Vec<_>>().join(", "));
+                let text = format!("({})", fields.iter().map(|f| self.show(f)).collect::<Vec<_>>().join(", "));
                 self.error(Diagnostic::new("arguments", span, wrong, format!("write the value in parentheses: `{name}{text}`")));
                 return self.failed(span);
             }
@@ -553,7 +650,7 @@ impl FunctionChecker<'_, '_> {
             values.push(self.new_value(ValueKind::Unit, Ty::Unit, span));
         } else if fields.len() != args.len() {
             let wrong = format!("`{name}` holds {} value{}, found {}", fields.len(), if fields.len() == 1 { "" } else { "s" }, args.len());
-            let known: Vec<String> = fields.iter().map(|f| self.c.show(&filled(f, &slots).unwrap_or(f.clone()))).collect();
+            let known: Vec<String> = fields.iter().map(|f| self.show(&filled(f, &slots).unwrap_or(f.clone()))).collect();
             let fix = if fields.is_empty() { format!("write `{name}`") } else { format!("write `{name}({})` with a value for each type", known.join(", ")) };
             self.error(Diagnostic::new("arguments", span, wrong, fix));
             return self.skip_arguments(args, span);
@@ -574,5 +671,21 @@ impl FunctionChecker<'_, '_> {
         let Some(type_args) = self.finish_slots(slots, &generics, span, &name, &fix) else { return self.failed(span) };
         let owned = values.iter().all(|v| v.owned || self.c.program.is_copy(&v.ty));
         Value { kind: ValueKind::Variant(index, values), ty: self_type.substitute(&type_args), span, owned }
+    }
+}
+
+/// The calls one after the other in `f(x).g().h`, which one `unsafe` in front covers. Their arguments are not part of it.
+pub fn chain(tree: &ast::Expr) -> Vec<Span> {
+    let mut calls = Vec::new();
+    let mut at = tree;
+    loop {
+        at = match &at.kind {
+            ExprKind::Call(callee, _) => {
+                calls.push(at.span);
+                callee
+            }
+            ExprKind::Member(of, _) | ExprKind::Index(of, _) | ExprKind::Try(of) => of,
+            _ => return calls,
+        };
     }
 }

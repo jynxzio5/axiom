@@ -7,6 +7,7 @@
 //!   every message must be in the `.err` file. `AXIOM_ACCEPT=1` writes the current messages there.
 //! - Every folder in `examples/` must build, and give the answers listed below.
 
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
@@ -157,6 +158,8 @@ const ANSWERS: &[(&str, &[&str], &str)] = &[
     ("find", &["Ada", "names.txt"], "1: Ada\n3: Ada B.\n2 matching lines\n"),
     ("find", &["Ada", "missing.txt"], "cannot read missing.txt: missing.txt does not exist\n"),
     ("words", &["names.txt", "2"], "2 ada\n1 bob\n"),
+    ("primes", &["1000000"], "78498 prime numbers below 1000000\n"),
+    ("primes", &["2"], "0 prime numbers below 2\n"),
     ("calculator", &["2 * (3 + 4) - 5 / 2"], "11.5\n"),
     ("calculator", &["-(1.5 - 2)"], "0.5\n"),
     ("calculator", &["2 * (3 + "], "the formula ends too early\n"),
@@ -167,6 +170,28 @@ const ANSWERS: &[(&str, &[&str], &str)] = &[
     ("todo", &["done", "2"], ""),
     ("todo", &["list"], "1 - buy milk\n2 x call Ada\n"),
     ("todo", &["done", "7"], "there is no task 7\n"),
+    (
+        "notes_server",
+        &["test"],
+        concat!(
+            "201 {\"number\":1,\"text\":\"buy bread\"}\n",
+            "201 {\"number\":2,\"text\":\"<b>call</b> Ada\"}\n",
+            "400 {\"error\":\"there is no \\\"text\\\" in {\\\"note\\\":1}\"}\n",
+            "400 {\"error\":\"no valid JSON at 1:1: expected a value\"}\n",
+            "204 404\n",
+            "[{\"number\":2,\"text\":\"<b>call</b> Ada\"},{\"number\":3,\"text\":\"from the page\"}]\n",
+            "<!doctype html>\n",
+            "<meta charset=\"utf-8\">\n",
+            "<title>Notes</title>\n",
+            "<h1>Notes</h1>\n",
+            "<ul><li>&lt;b&gt;call&lt;/b&gt; Ada</li><li>from the page</li></ul>\n",
+            "<form method=\"post\" action=\"/\">\n",
+            "<input name=\"text\" autofocus>\n",
+            "<button>Add</button>\n",
+            "</form>\n",
+        ),
+    ),
+    ("notes_server", &[], "usage: notes_server <port>, or notes_server test\n"),
     ("paths", &[], "So#ooooo\n.o#o###o\n#ooo#..o\n..###.#o\n......#E\n15 steps\n"),
 ];
 
@@ -195,4 +220,48 @@ fn the_examples_give_the_right_answers() {
             });
         }
     });
+}
+
+/// A server shows its message at once although nobody watches a pipe, and answers a client that isn't written in Axiom.
+#[test]
+fn a_server_shows_where_it_is_and_answers() {
+    build_runtime();
+    let program = build(&tests_folder().join("../examples/notes_server/main.ax"), "servers").unwrap();
+    let mut server = Command::new(program).arg("0").stdin(Stdio::null()).stdout(Stdio::piped()).spawn().unwrap();
+    let output = server.stdout.take().unwrap();
+    let asked = std::thread::scope(|scope| {
+        let client = scope.spawn(move || {
+            let mut line = String::new();
+            BufReader::new(output).read_line(&mut line).unwrap();
+            let port: u16 = line.split("localhost:").nth(1)?.split(',').next()?.parse().ok()?;
+            let mut connection = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            connection.write_all(b"POST /notes HTTP/1.1\r\nHost: localhost\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"text\": \"hi\"}").unwrap();
+            let mut answer = String::new();
+            connection.read_to_string(&mut answer).unwrap();
+            Some(answer)
+        });
+        // Without the message, the client would wait for ever.
+        for _ in 0..1000 {
+            if client.is_finished() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        server.kill().unwrap();
+        server.wait().unwrap();
+        client.join().unwrap()
+    });
+    let answer = asked.expect("the server says where it is");
+    assert!(answer.starts_with("HTTP/1.1 201 Created\r\n") && answer.ends_with("\r\n\r\n{\"number\":1,\"text\":\"hi\"}"), "{answer}");
+}
+
+/// A program only contains what it uses, without the C library. The runtime of a compiler for release is a bit smaller.
+#[test]
+fn small_programs_stay_small() {
+    build_runtime();
+    for (path, most) in [("../examples/hello/main.ax", 36), ("run/math.ax", 120)] {
+        let program = build(&tests_folder().join(path), "sizes").unwrap();
+        let size = std::fs::metadata(program).unwrap().len();
+        assert!(size <= most * 1024, "{path} has {size} bytes");
+    }
 }

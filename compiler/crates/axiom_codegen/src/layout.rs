@@ -5,6 +5,7 @@
 //! | numbers, `bool` | as in C |
 //! | `str`, `List[T]` | address, length, capacity; capacity 0 means the memory belongs to something else |
 //! | `Pool[T]` | address of the slots, slots used, capacity, values, first free slot |
+//! | `Cell[T]` | address of memory it shares with its copies (see `threads.rs`) |
 //! | `Id[T]` | 64 bits: generation and slot number |
 //! | struct | its fields in order, aligned as in C |
 //! | enum | a 32-bit number for the variant, then the variant's values |
@@ -88,6 +89,7 @@ impl<'p> Layouts<'p> {
             Ty::Str | Ty::List(_) => return Layout { size: 24, align: 8 },
             Ty::Pool(_) => return Layout { size: 40, align: 8 },
             Ty::Function(_) => return Layout { size: 16, align: 8 },
+            Ty::Cell(_) => return Layout { size: 8, align: 8 },
             _ => {}
         }
         if let Some(layout) = self.known.borrow().get(ty) {

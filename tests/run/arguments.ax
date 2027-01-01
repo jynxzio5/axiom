@@ -1,0 +1,37 @@
+struct Box {
+    items: List[int]
+    total: int
+
+    fn take_last(mut self) -> int {
+        return self.items.pop().unwrap_or(0)
+    }
+
+    fn add(mut self, n: int) {
+        self.items.push(n)
+        self.total += n
+    }
+
+    fn twice(mut self) {
+        self.add(self.take_last() * 2)
+        self.items.push(self.take_last() + 100)
+    }
+}
+
+fn change(mut a: int, b: int) {
+    a += b
+}
+
+fn next(mut a: int) -> int {
+    a += 1
+    return a
+}
+
+fn main() {
+    var box = Box(items: [1, 2, 3], total: 0)
+    box.twice()
+    box.add(box.take_last())
+    print("{box.items} {box.total}")
+    var n = 1
+    change(mut n, next(mut n))
+    print("{n}")
+}

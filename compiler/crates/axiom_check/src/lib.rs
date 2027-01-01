@@ -5,6 +5,7 @@ mod checker;
 mod closures;
 mod declarations;
 mod expressions;
+mod hints;
 mod library;
 mod matches;
 mod modules;
@@ -25,11 +26,11 @@ pub type ModuleLoader<'a> = dyn FnMut(&str) -> Option<(String, String)> + 'a;
 pub fn check(sources: &mut SourceMap, main: FileId, load: &mut ModuleLoader) -> (Program, Vec<Diagnostic>) {
     let mut checker = checker::Checker::new(&mut *sources);
     checker.load_modules(main, load);
+    checker.program.modules = checker.modules.iter().map(|m| program::ModuleInfo { name: m.name.clone(), library: m.library }).collect();
     checker.declare();
     checker.check_constants();
     checker.check_functions();
-    let mut program = checker.program;
-    program.modules = checker.modules.iter().map(|m| program::ModuleInfo { name: m.name.clone(), library: m.library }).collect();
+    let program = checker.program;
     let mut errors = checker.errors;
     if let Some(span) = checker.unexplained.filter(|_| errors.is_empty()) {
         errors.push(Diagnostic::new("internal", span, "the compiler can't make sense of this", "write it in a simpler way, in several steps with `let`"));

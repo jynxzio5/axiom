@@ -1,0 +1,316 @@
+// Answers requests. One thread waits for connections, and others talk to them: each connection has a thread of its
+// own as long as it exists, and threads that have nothing to do are used again.
+
+use std.http
+use std.http.message
+use std.http.url
+use std.net
+use std.net.system
+use std.thread
+
+// How long a connection may be silent, in milliseconds.
+const PATIENCE = 30000
+const MOST_WORKERS = 1000
+// The most bytes of a body.
+const LARGEST_BODY = 16777216
+
+struct Guest {
+    connection: net.Connection
+    // The server is working on an answer for it.
+    busy: bool
+}
+
+struct State {
+    guests: Map[int, Guest]
+    // The number of the last guest.
+    next: int
+    workers: int
+    // How many workers have nothing to do. Below 0, so many guests wait for one.
+    idle: int
+    stopped: bool
+}
+
+pub fn start(host: str, port: int, own answer: fn(http.Request) -> http.Response) -> Result[http.Server, net.Error] {
+    let listener = net.listen(host, port)?
+    let state = thread.Shared(State(guests: Map[int, Guest](), next: 0, workers: 0, idle: 0, stopped: false))
+    let ended = thread.Channel[bool]()
+    let door = listener.clone()
+    let shared = state.clone()
+    let end = ended.clone()
+    let work = thread.start(own fn() {
+        welcome(door, shared, answer)
+        end.close()
+    })
+    return ok(http.Server(listener: listener, state: state, ended: ended, work: thread.Shared(work)))
+}
+
+// Gives every connection to a worker until the server is stopped, then waits for the workers.
+fn welcome(listener: net.Listener, shared: thread.Shared[State], answer: fn(http.Request) -> http.Response) {
+    let waiting = thread.Channel[net.Connection]()
+    var workers = List[thread.Thread[Unit]]()
+    while true {
+        match listener.accept() {
+            ok(some(connection)) => {
+                let needs_worker = shared.change(fn(mut state: State) -> bool {
+                    if state.idle > 0 or state.workers == MOST_WORKERS {
+                        state.idle -= 1
+                        return false
+                    }
+                    state.workers += 1
+                    return true
+                })
+                waiting.send(connection)
+                if needs_worker {
+                    workers.push(worker(waiting.clone(), shared.clone(), answer.clone()))
+                }
+            }
+            ok(none) => break
+            // There are too many connections for Windows right now.
+            err(_) => thread.sleep(50)
+        }
+    }
+    waiting.close()
+}
+
+fn worker(own waiting: thread.Channel[net.Connection], own shared: thread.Shared[State], own answer: fn(http.Request) -> http.Response) -> thread.Thread[Unit] {
+    return thread.start(own fn() {
+        for connection in waiting {
+            let number = shared.change(fn(mut state: State) -> int {
+                state.next += 1
+                // After `stop`, nobody would end a connection that is silent.
+                if not state.stopped {
+                    state.guests.set(state.next, Guest(connection: connection.clone(), busy: false))
+                }
+                return state.next
+            })
+            if note(shared, number, false) {
+                talk(connection, number, shared, answer)
+            }
+            shared.change(fn(mut state: State) {
+                state.guests.remove(number)
+                state.idle += 1
+            })
+        }
+    })
+}
+
+// Why a request gets no answer from the program.
+enum Problem {
+    // There is nobody left to talk to.
+    Gone
+    // The answer that says what is wrong.
+    Refused(http.Response)
+}
+
+fn refused(status: int, why: str) -> Problem {
+    return Problem.Refused(http.text(status, why))
+}
+
+fn gone(own _error: net.Error) -> Problem {
+    return Problem.Gone
+}
+
+// Notes whether an answer is on the way. `false` when the server was stopped.
+fn note(shared: thread.Shared[State], number: int, busy: bool) -> bool {
+    return shared.change(fn(mut state: State) -> bool {
+        match state.guests.remove(number) {
+            some(guest) => state.guests.set(number, Guest(connection: guest.connection.clone(), busy: busy))
+            none => {}
+        }
+        return not state.stopped
+    })
+}
+
+// Answers all requests of one connection.
+fn talk(connection: net.Connection, number: int, shared: thread.Shared[State], answer: fn(http.Request) -> http.Response) {
+    connection.set_timeout(PATIENCE)
+    while true {
+        match read_request(connection) {
+            ok(incoming) => {
+                note(shared, number, true)
+                let response = answer(incoming.request)
+                let crowded = shared.change(fn(mut state: State) -> bool { return state.idle < 0 or state.stopped })
+                let stays = incoming.stays and not crowded
+                match respond(connection, response, stays, incoming.only_head) {
+                    ok(_) => {}
+                    err(_) => return
+                }
+                let goes_on = note(shared, number, false)
+                if not stays or not goes_on {
+                    connection.part()
+                    return
+                }
+            }
+            err(Problem.Gone) => return
+            err(Problem.Refused(response)) => {
+                match respond(connection, response, false, false) {
+                    ok(_) => connection.part()
+                    err(_) => {}
+                }
+                return
+            }
+        }
+    }
+}
+
+struct Incoming {
+    request: http.Request
+    // The connection can be used for another request.
+    stays: bool
+    // Asked with HEAD: only the headers are wanted.
+    only_head: bool
+}
+
+fn read_request(connection: net.Connection) -> Result[Incoming, Problem] {
+    var head = message.Head(first: "", headers: List[message.Header]())
+    match message.read_head(connection) {
+        ok(some(found)) => head = found
+        ok(none) => return err(Problem.Gone)
+        err(net.Error.Invalid(why)) => {
+            if why.contains(" too ") {
+                return err(refused(431, "the headers are too long"))
+            }
+            return err(refused(400, "a header isn't one"))
+        }
+        err(_) => return err(Problem.Gone)
+    }
+    let words = head.first.split(" ")
+    if words.len() != 3 or not is_method(words[0]) or not words[2].starts_with("HTTP/") {
+        return err(refused(400, "this is no HTTP request"))
+    }
+    if words[2] != "HTTP/1.1" and words[2] != "HTTP/1.0" {
+        return err(refused(505, "only HTTP/1.1 is spoken here"))
+    }
+    let is_new = words[2] == "HTTP/1.1"
+    if is_new and message.find(head.headers, "host") == none {
+        return err(refused(400, "the header \"host\" is missing"))
+    }
+    var request = http.request(words[0], words[1])
+    match request.problem {
+        some(why) => return err(refused(400, why))
+        none => {}
+    }
+    for name in request.path.replace("\\", "/").split("/") {
+        // Whoever puts such a path behind the name of a folder would leave the folder.
+        if name == ".." {
+            return err(refused(400, "a path can't contain \"..\""))
+        }
+    }
+    request.body = read_body(connection, head.headers, is_new)?
+    let wish = message.find(head.headers, "connection").unwrap_or("").to_lower()
+    let stays = match is_new {
+        true => not wish.contains("close")
+        false => wish.contains("keep-alive")
+    }
+    let only_head = request.method == "HEAD"
+    if only_head {
+        request.method = "GET"
+    }
+    request.headers = head.headers.clone()
+    return ok(Incoming(request: request, stays: stays, only_head: only_head))
+}
+
+fn is_method(word: str) -> bool {
+    for byte in word.bytes() {
+        if byte < 65 or byte > 90 {
+            return false
+        }
+    }
+    return word != ""
+}
+
+fn read_body(connection: net.Connection, headers: List[message.Header], is_new: bool) -> Result[List[u8], Problem] {
+    let form = message.find(headers, "transfer-encoding")
+    if form != none {
+        // With both, two programs in a row could disagree about where the next request starts.
+        if message.find(headers, "content-length") != none or not is_new {
+            return err(refused(400, "the length of the body is not clear"))
+        }
+        if not message.is_chunked(headers) {
+            return err(refused(501, "this form of body isn't supported"))
+        }
+    }
+    let length = message.length(connection, headers).map_err(fn(own _error: net.Error) -> Problem { return refused(400, "the length of the body is not clear") })?.unwrap_or(0)
+    if length > LARGEST_BODY {
+        return err(refused(413, "the body is larger than {LARGEST_BODY} bytes"))
+    }
+    if length == 0 and form == none {
+        return ok(List[u8]())
+    }
+    // Some programs ask before they send a large body.
+    if message.find(headers, "expect").unwrap_or("").to_lower() == "100-continue" {
+        connection.write_text("HTTP/1.1 100 Continue\r\n\r\n").map_err(gone)?
+    }
+    if form == none {
+        return connection.read_exact(length).map_err(gone)
+    }
+    match message.read_chunks(connection, LARGEST_BODY) {
+        ok(body) => return ok(body)
+        err(net.Error.Invalid(why)) => {
+            if why.contains("more than") {
+                return err(refused(413, "the body is larger than {LARGEST_BODY} bytes"))
+            }
+            return err(refused(400, "the body is broken"))
+        }
+        err(_) => return err(Problem.Gone)
+    }
+}
+
+fn respond(connection: net.Connection, response: http.Response, stays: bool, only_head: bool) -> Result[Unit, net.Error] {
+    var status = response.status
+    var headers = response.headers.clone()
+    var body = response.body.clone()
+    var problem = message.problem(headers).unwrap_or("")
+    if status < 200 or status > 599 {
+        problem = "{status} can't be the status of an answer"
+    }
+    if problem != "" {
+        status = 500
+        headers = [message.Header(name: "content-type", value: "text/plain; charset=utf-8")]
+        body = "The server has an answer that can't be sent: {problem}".bytes()
+    }
+    message.remove(mut headers, "transfer-encoding")
+    message.set(mut headers, "date", system.clock())
+    message.set(mut headers, "connection", match stays {
+        true => "keep-alive"
+        false => "close"
+    })
+    if status == 204 or status == 304 {
+        message.remove(mut headers, "content-length")
+        body.clear()
+    } else {
+        message.set(mut headers, "content-length", "{body.len()}")
+    }
+    if only_head {
+        body.clear()
+    }
+    return message.write(connection, "HTTP/1.1 {status} {meaning(status)}", headers, body)
+}
+
+fn meaning(status: int) -> str {
+    return match status {
+        200 => "OK"
+        201 => "Created"
+        202 => "Accepted"
+        204 => "No Content"
+        301 => "Moved Permanently"
+        302 => "Found"
+        303 => "See Other"
+        304 => "Not Modified"
+        400 => "Bad Request"
+        401 => "Unauthorized"
+        403 => "Forbidden"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        409 => "Conflict"
+        413 => "Content Too Large"
+        422 => "Unprocessable Content"
+        429 => "Too Many Requests"
+        431 => "Request Header Fields Too Large"
+        500 => "Internal Server Error"
+        501 => "Not Implemented"
+        503 => "Service Unavailable"
+        505 => "HTTP Version Not Supported"
+        _ => ""
+    }
+}

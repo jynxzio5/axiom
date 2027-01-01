@@ -1,0 +1,15 @@
+// Builds 2 million texts, searches them and joins them.
+
+fn main() {
+    var words = List[str]()
+    for i in 0..2_000_000 {
+        words.push("word {i % 1000}")
+    }
+    var total = 0
+    for word in words {
+        if word.contains("99") {
+            total += word.len()
+        }
+    }
+    print("{total + words.join(" ").len()}")
+}

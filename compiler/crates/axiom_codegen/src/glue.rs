@@ -60,7 +60,8 @@ impl<'g, 'p> Function<'g, 'p> {
         let (from, len, cap) = (self.load_i64(next, 0), self.load_i64(list, LEN), self.load_i64(list, CAP));
         self.free_items(&items, &from, &len, item);
         let owned = self.value(&format!("icmp ne i64 {cap}, 0"));
-        self.when(&owned, |f| f.free_memory(&items));
+        let size = self.size(item);
+        self.when(&owned, |f| f.free_items_memory(&items, &cap, size));
     }
 
     /// Frees all items of a list and keeps its memory.
@@ -73,9 +74,15 @@ impl<'g, 'p> Function<'g, 'p> {
         self.store_i64("0", list, LEN);
     }
 
-    pub fn free_memory(&mut self, items: &str) {
-        self.g.declare("ax_free", "void", "ptr");
-        self.line(&format!("call void @ax_free(ptr {items})"));
+    /// Gives memory back. The size is the one it was asked for with.
+    pub fn free_memory(&mut self, memory: &str, bytes: &str) {
+        self.g.declare("ax_free", "void", "ptr, i64");
+        self.line(&format!("call void @ax_free(ptr {memory}, i64 {bytes})"));
+    }
+
+    fn free_items_memory(&mut self, items: &str, cap: &str, size: u64) {
+        let bytes = self.value(&format!("mul nuw nsw i64 {cap}, {size}"));
+        self.free_memory(items, &bytes);
     }
 
     /// Writes an independent copy of a value to `out`.
@@ -213,18 +220,29 @@ impl<'g, 'p> Function<'g, 'p> {
                 let owned = self.value(&format!("icmp ne i64 {cap}, 0"));
                 self.when(&owned, |f| {
                     let items = f.value("load ptr, ptr %p0");
-                    match ty {
+                    let size = match ty {
                         Ty::List(item) => {
                             let len = f.load_i64("%p0", LEN);
                             f.free_items(&items, "0", &len, item);
+                            f.size(item)
                         }
-                        Ty::Pool(item) if f.owns_memory(item) => f.per_slot("%p0", item, |f, _, _, value| f.free(value, item)),
-                        _ => {}
-                    }
-                    f.free_memory(&items);
+                        Ty::Pool(item) => {
+                            if f.owns_memory(item) {
+                                f.per_slot("%p0", item, |f, _, _, value| f.free(value, item));
+                            }
+                            f.g.layouts.slot(item).1
+                        }
+                        _ => 1,
+                    };
+                    f.free_items_memory(&items, &cap, size);
                 });
             }
+            Ty::Cell(content) => self.free_cell(content),
             _ if self.is_struct(ty) => {
+                if let Some(symbol) = self.own_free(ty) {
+                    let place = self.g.message("the end of a value");
+                    self.line(&format!("call void {symbol}(ptr %p0, ptr {place})"));
+                }
                 for (field, offset) in self.g.layouts.fields(ty) {
                     if self.owns_memory(&field) {
                         let at = self.offset("%p0", offset);
@@ -241,6 +259,15 @@ impl<'g, 'p> Function<'g, 'p> {
                 }
             }),
         }
+    }
+
+    /// The method `free` of a type in the standard library, which runs before its fields are freed.
+    fn own_free(&mut self, ty: &Ty) -> Option<String> {
+        let Ty::Named(id, _) = ty else { return None };
+        if !self.g.program.has_free(*id) {
+            return None;
+        }
+        self.method(ty, "free").map(|(symbol, _)| symbol)
     }
 
     fn copy_parts(&mut self, parts: Vec<(Ty, u64)>) {
@@ -263,6 +290,7 @@ impl<'g, 'p> Function<'g, 'p> {
                     f.store_function(&code, &new, "%p0");
                 });
             }
+            Ty::Cell(_) => self.share_cell(),
             Ty::List(item) => {
                 let (items, len, size) = (self.value("load ptr, ptr %p1"), self.load_i64("%p1", LEN), self.size(item));
                 self.store_empty(ty, "%p0");
@@ -342,6 +370,12 @@ impl<'g, 'p> Function<'g, 'p> {
                     let different = self.value(&format!("icmp ne ptr {a}, {b}"));
                     self.differ_if(&different);
                 }
+            }
+            // The same: only generic code gets here, and two cells are equal if they are the same one.
+            Ty::Cell(_) => {
+                let (a, b) = (self.value("load ptr, ptr %p0"), self.value("load ptr, ptr %p1"));
+                let different = self.value(&format!("icmp ne ptr {a}, {b}"));
+                self.differ_if(&different);
             }
             // The order in which keys were added doesn't matter, so the map compares itself.
             _ if self.g.program.map_types(ty).is_some() => {

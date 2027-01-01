@@ -1,0 +1,12 @@
+error[borrow] arguments.ax:16:30-16:31
+    add(mut xs[0], first(mut xs))
+                             ^^
+wrong: `xs` changes or is given away here, but `xs[0]` before it is still needed
+fix: do this in a statement of its own, before or after
+
+error[borrow] arguments.ax:18:17-18:18
+    ys.push(eat(ys))
+                ^^
+wrong: `ys` changes or is given away here, but `ys` before it is still needed
+fix: do this in a statement of its own, before or after
+

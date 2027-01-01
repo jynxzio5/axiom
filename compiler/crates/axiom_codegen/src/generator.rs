@@ -5,11 +5,14 @@ use crate::closures::Part;
 use crate::function::Function;
 use crate::glue::Helper;
 use crate::layout::Layouts;
+use crate::link::starts_c;
+use crate::units::{Definition, Parts, split};
 use axiom_ast::Mode;
 use axiom_check::program::{FunctionKind, Program};
 use axiom_check::types::{FunctionId, FunctionType, Ty};
 use axiom_diagnostics::{SourceMap, Span};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use std::fmt::Write;
 
 /// Generic functions that call themselves with ever larger types would never end.
@@ -36,9 +39,10 @@ pub struct Generator<'p> {
     pub program: &'p Program,
     pub sources: &'p SourceMap,
     pub layouts: Layouts<'p>,
-    pub out: String,
-    globals: String,
-    declared: BTreeMap<String, String>,
+    parts: Parts,
+    declared: BTreeSet<String>,
+    /// The function that is being written has type arguments, or is a helper for a type.
+    generic: bool,
     fixed: HashMap<Vec<u8>, String>,
     names: HashMap<String, String>,
     taken: BTreeSet<String>,
@@ -47,15 +51,64 @@ pub struct Generator<'p> {
     pub libraries: BTreeSet<String>,
 }
 
-/// Writes a program as LLVM IR. Also returns the C libraries it uses.
-pub fn emit(program: &Program, sources: &SourceMap) -> Result<(String, BTreeSet<String>), String> {
+/// A program in LLVM IR.
+pub struct Written {
+    /// Large programs are split.
+    pub units: Vec<String>,
+    /// The C libraries it uses.
+    pub libraries: BTreeSet<String>,
+    /// It has C code and therefore starts the C library.
+    pub starts_c: bool,
+}
+
+/// What takes the place of parts of the C library in a program that doesn't start it.
+///
+/// Microsoft's math functions report results such as infinity to the C library, which needs large parts of it and
+/// crashes when it isn't started. Without C code nobody wants to hear of it, so these only pass the result on.
+fn without_c() -> String {
+    const TOO_LARGE: [&str; 2] = ["0x7FF0000000000000", "0xFFF0000000000000"];
+    let mut functions: Vec<[String; 4]> = Vec::new();
+    // `pow` uses these. The first three give a result with the sign, the others have it already.
+    for (name, [plus, minus]) in [("oflow", TOO_LARGE), ("divzero", TOO_LARGE), ("uflow", ["0.0", "-0.0"])] {
+        let body = format!("  %plus = icmp eq i32 %sign, 0\n  %result = select i1 %plus, double {plus}, double {minus}\n  ret double %result\n");
+        functions.push(["double".to_string(), format!("__math_{name}"), "i32 %sign".to_string(), body]);
+    }
+    functions.push(["double".to_string(), "__math_invalid".to_string(), "double".to_string(), "  ret double 0x7FF8000000000000\n".to_string()]);
+    for name in ["__math_check_oflow", "__math_check_uflow"] {
+        functions.push(["double".to_string(), name.to_string(), "double %result".to_string(), "  ret double %result\n".to_string()]);
+    }
+    // `tan` and `atan2` also set flags of the processor that nobody reads.
+    functions.push(["void".to_string(), "_set_statfp".to_string(), "i64".to_string(), "  ret void\n".to_string()]);
+    // And the others these. There is a second version of each for FMA. `%bits` is the result.
+    for fma in ["", "_fma"] {
+        for (float, number, whole, quiet) in [("", "double", "i64", 1u64 << 51), ("f", "float", "i32", 1 << 22)] {
+            let short = if float.is_empty() { "  %part = or i64 %bits, 0\n" } else { "  %part = trunc i64 %bits to i32\n" };
+            let back = format!("  %result = bitcast {whole} %all to {number}\n  ret {number} %result\n");
+            let params = format!("ptr, i32, i64 %bits, i32, i32, i32, {number}, {number}, i32");
+            functions.push([number.to_string(), format!("_handle_error{float}{fma}"), params, format!("{short}  %all = or {whole} %part, 0\n{back}")]);
+            functions.push([number.to_string(), format!("_handle_nan{float}{fma}"), "i64 %bits".to_string(), format!("{short}  %all = or {whole} %part, {quiet}\n{back}")]);
+        }
+    }
+    // Rust's own library names this in its tables, but nothing ever unwinds the stack.
+    functions.push(["void".to_string(), "__CxxFrameHandler3".to_string(), String::new(), "  unreachable\n".to_string()]);
+    // No special versions for computers with FMA, whose results can differ in the last digit.
+    let mut ir = String::from("\n$__use_fma3_lib = comdat any\n@__use_fma3_lib = global i32 0, comdat\n");
+    for [result, name, params, body] in &functions {
+        // As a `comdat`, the linker leaves out what isn't used.
+        write!(ir, "\n${name} = comdat any\ndefine {result} @{name}({params}) #0 comdat {{\n{body}}}\n").expect("writing to a text never fails");
+    }
+    ir
+}
+
+/// Writes a program as LLVM IR. `own_libraries` is the program's own `lib` folder.
+pub fn emit(program: &Program, sources: &SourceMap, own_libraries: &Path) -> Result<Written, String> {
     let mut g = Generator {
         program,
         sources,
         layouts: Layouts::new(program),
-        out: String::new(),
-        globals: String::new(),
-        declared: BTreeMap::new(),
+        parts: Parts::default(),
+        declared: BTreeSet::new(),
+        generic: false,
         fixed: HashMap::new(),
         names: HashMap::new(),
         taken: BTreeSet::new(),
@@ -73,6 +126,10 @@ pub fn emit(program: &Program, sources: &SourceMap) -> Result<(String, BTreeSet<
         if g.count > MOST_INSTANCES {
             return Err("a generic function calls itself with ever larger types, so the program has no end".to_string());
         }
+        g.generic = match &todo {
+            Todo::Instance((_, args), _) | Todo::Plain((_, args), _) | Todo::Callback((_, args), _) | Todo::Closure(_, _, args, _) => !args.is_empty(),
+            Todo::Helper(..) | Todo::Constructor(..) => true,
+        };
         match todo {
             Todo::Instance(instance, name) => Function::instance(&mut g, &instance, &name),
             Todo::Helper(helper, ty, name) => Function::helper(&mut g, helper, &ty, &name),
@@ -82,23 +139,38 @@ pub fn emit(program: &Program, sources: &SourceMap) -> Result<(String, BTreeSet<
             Todo::Callback(instance, name) => Function::callback(&mut g, &instance, &name),
         }
     }
-    let mut ir = String::from("target triple = \"x86_64-pc-windows-msvc\"\n\n");
-    ir += &g.globals;
-    ir.push('\n');
-    for declaration in g.declared.values() {
-        ir += declaration;
-        ir.push('\n');
+    let mut start = String::new();
+    for (needed, name) in [(program.is_windowed(), "ax_start_windowed"), (g.names.contains_key("@ax_seed"), "ax_choose_seed")] {
+        if needed {
+            g.declare(name, "void", "");
+            start += &format!("  call void @{name}()\n");
+        }
     }
-    ir += &g.out;
-    write!(
-        ir,
-        "\ndefine i32 @main() #0 {{\n  call void @ax_start()\n  call void {main}()\n  call void @ax_finish()\n  ret i32 0\n}}\n\nattributes #0 = {{ nounwind uwtable }}\nattributes #1 = {{ noreturn nounwind cold }}\n!0 = !{{!\"branch_weights\", i32 1, i32 2000}}\n"
-    )
-    .expect("writing to a text never fails");
-    Ok((ir, g.libraries))
+    g.define("@main", "i32", "", format!("  call void @ax_start()\n{start}  call void {main}()\n  call void @ax_finish()\n  ret i32 0\n"));
+    let end = "\nattributes #0 = { nounwind uwtable }\nattributes #1 = { noreturn nounwind cold }\n!0 = !{!\"branch_weights\", i32 1, i32 2000}\n";
+    let mut units = split(&g.parts, end);
+    let starts_c = starts_c(&g.libraries, own_libraries);
+    if !starts_c {
+        units[0] += &without_c();
+    }
+    Ok(Written { units, libraries: g.libraries, starts_c })
 }
 
 impl<'p> Generator<'p> {
+    pub fn define(&mut self, symbol: &str, result: &str, params: &str, body: String) {
+        self.parts.functions.push(Definition { symbol: symbol.to_string(), result: result.to_string(), params: params.to_string(), body, generic: self.generic });
+    }
+
+    fn global(&mut self, symbol: &str, value: &str) {
+        self.parts.globals.push((symbol.to_string(), format!("{symbol} = {value}")));
+    }
+
+    fn global_once(&mut self, symbol: &str, value: &str) {
+        if self.names.insert(symbol.to_string(), symbol.to_string()).is_none() {
+            self.global(symbol, value);
+        }
+    }
+
     fn symbol(&mut self, key: String, wanted: String, todo: impl FnOnce(String) -> Todo) -> String {
         if let Some(name) = self.names.get(&key) {
             return name.clone();
@@ -174,16 +246,14 @@ impl<'p> Generator<'p> {
             return name.clone();
         }
         let name = format!("@table.{}", self.names.len());
-        writeln!(self.globals, "{name} = private unnamed_addr constant [2 x ptr] [ptr {free}, ptr {copy}]").expect("writing to a text never fails");
+        self.global(&name, &format!("private unnamed_addr constant [2 x ptr] [ptr {free}, ptr {copy}]"));
         self.names.insert(key, name.clone());
         name
     }
 
     /// Declares the runtime's random number that every hash starts with.
     pub fn seed(&mut self) {
-        if !self.globals.contains("@ax_seed =") {
-            self.globals += "@ax_seed = external global i64\n";
-        }
+        self.global_once("@ax_seed", "external global i64");
     }
 
     /// Library functions get the place of their call as a hidden last parameter, so that a bug is
@@ -197,8 +267,8 @@ impl<'p> Generator<'p> {
     }
 
     pub fn declare_with(&mut self, name: &str, result: &str, params: &str, attributes: &str) {
-        if !self.declared.contains_key(name) {
-            self.declared.insert(name.to_string(), format!("declare {result} @{name}({params}) {attributes}"));
+        if self.declared.insert(name.to_string()) {
+            self.parts.declarations.push((format!("@{name}"), format!("declare {result} @{name}({params}) {attributes}")));
         }
     }
 
@@ -223,7 +293,7 @@ impl<'p> Generator<'p> {
                 _ => text.push(byte as char),
             }
         }
-        writeln!(self.globals, "{name} = private unnamed_addr constant [{} x i8] c\"{text}\", align 1", bytes.len()).expect("writing to a text never fails");
+        self.global(&name, &format!("private unnamed_addr constant [{} x i8] c\"{text}\", align 1", bytes.len()));
         self.fixed.insert(bytes.to_vec(), name.clone());
         name
     }
@@ -242,9 +312,7 @@ impl<'p> Generator<'p> {
 
     /// A list of zeros that empty lists point to when C asks for their address.
     pub fn nothing(&mut self) -> String {
-        if !self.globals.contains("@nothing =") {
-            self.globals += "@nothing = private constant [16 x i8] zeroinitializer, align 16\n";
-        }
+        self.global_once("@nothing", "private constant [16 x i8] zeroinitializer, align 16");
         "@nothing".to_string()
     }
 }

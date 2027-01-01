@@ -1,0 +1,490 @@
+// Draws everything on the graphics card. Every box, shadow and letter is one row of numbers, and one call draws
+// them all with one small program on the card.
+
+use std.ui.font
+use std.ui.window
+use std.unicode
+
+// The program on the graphics card: where the corners of each shape are ...
+fn corners() -> str {
+    return [
+        "#version 330 core",
+        "layout(location = 0) in vec4 place;",
+        "layout(location = 1) in vec4 clip;",
+        "layout(location = 2) in vec4 fill;",
+        "layout(location = 3) in vec4 edge;",
+        "layout(location = 4) in vec4 look;",
+        "layout(location = 5) in vec4 image;",
+        "uniform vec2 size;",
+        "out vec2 at;",
+        "out vec2 picture;",
+        "flat out vec4 v_place;",
+        "flat out vec4 v_clip;",
+        "flat out vec4 v_fill;",
+        "flat out vec4 v_edge;",
+        "flat out vec4 v_look;",
+        "void main() {{",
+        "    vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);",
+        "    float more = look.w > 1.5 ? look.z * 3.0 : 0.0;",
+        "    at = place.xy - more + corner * (place.zw + 2.0 * more);",
+        "    picture = image.xy + corner * image.zw;",
+        "    v_place = place;",
+        "    v_clip = clip;",
+        "    v_fill = fill;",
+        "    v_edge = edge;",
+        "    v_look = look;",
+        "    gl_Position = vec4(at.x / size.x * 2.0 - 1.0, 1.0 - at.y / size.y * 2.0, 0.0, 1.0);",
+        "}}",
+    ].join("\n")
+}
+
+// ... and which color each of its pixels has.
+fn colors() -> str {
+    return [
+        "#version 330 core",
+        "in vec2 at;",
+        "in vec2 picture;",
+        "flat in vec4 v_place;",
+        "flat in vec4 v_clip;",
+        "flat in vec4 v_fill;",
+        "flat in vec4 v_edge;",
+        "flat in vec4 v_look;",
+        "uniform sampler2D letters;",
+        "out vec4 color;",
+        "// How far a point is outside of a box with round corners; negative inside.",
+        "float outside(vec2 point, vec2 half_size, float radius) {{",
+        "    vec2 far = abs(point) - half_size + radius;",
+        "    return length(max(far, 0.0)) + min(max(far.x, far.y), 0.0) - radius;",
+        "}}",
+        "vec2 covered(vec2 x) {{",
+        "    vec2 s = sign(x);",
+        "    vec2 a = abs(x);",
+        "    x = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a;",
+        "    x *= x;",
+        "    return s - s / (x * x);",
+        "}}",
+        "// One row of a soft shadow.",
+        "float shadow_row(float x, float y, float soft, float radius, vec2 half_size) {{",
+        "    float bend = min(half_size.y - radius - abs(y), 0.0);",
+        "    float curved = half_size.x - radius + sqrt(max(0.0, radius * radius - bend * bend));",
+        "    vec2 part = 0.5 + 0.5 * covered((x + vec2(-curved, curved)) * (sqrt(0.5) / soft));",
+        "    return part.y - part.x;",
+        "}}",
+        "float shadow(vec2 point, vec2 half_size, float soft, float radius) {{",
+        "    float low = point.y - half_size.y;",
+        "    float high = point.y + half_size.y;",
+        "    float start = clamp(-3.0 * soft, low, high);",
+        "    float end = clamp(3.0 * soft, low, high);",
+        "    float step_size = (end - start) / 4.0;",
+        "    float y = start + step_size * 0.5;",
+        "    float value = 0.0;",
+        "    for (int i = 0; i < 4; i++) {{",
+        "        float weight = exp(-(y * y) / (2.0 * soft * soft)) / (sqrt(2.0 * 3.141592653589793) * soft);",
+        "        value += shadow_row(point.x, point.y - y, soft, radius, half_size) * weight * step_size;",
+        "        y += step_size;",
+        "    }}",
+        "    return value;",
+        "}}",
+        "void main() {{",
+        "    if (at.x < v_clip.x || at.y < v_clip.y || at.x > v_clip.z || at.y > v_clip.w) discard;",
+        "    vec2 half_size = v_place.zw * 0.5;",
+        "    vec2 point = at - v_place.xy - half_size;",
+        "    if (v_look.w > 1.5) {{",
+        "        color = v_fill * shadow(point, half_size, v_look.z, v_look.x);",
+        "    }} else if (v_look.w > 0.5) {{",
+        "        float ink = texture(letters, picture).r;",
+        "        float light = dot(v_fill.rgb, vec3(0.3, 0.6, 0.1)) / max(v_fill.a, 0.001);",
+        "        color = v_fill * mix(ink, pow(ink, 0.8), light);",
+        "    }} else {{",
+        "        float far = outside(point, half_size, v_look.x);",
+        "        float inner = v_look.y > 0.0 ? clamp(0.5 - far - v_look.y, 0.0, 1.0) : 1.0;",
+        "        color = mix(v_edge, v_fill, inner) * clamp(0.5 - far, 0.0, 1.0);",
+        "    }}",
+        "}}",
+    ].join("\n")
+}
+
+// The functions of the graphics driver.
+struct Card {
+    create_shader: extern fn(u32) -> u32
+    shader_source: extern fn(u32, i32, Ptr[Ptr[u8]], u64)
+    compile_shader: extern fn(u32)
+    get_shader: extern fn(u32, u32, Ptr[i32])
+    get_shader_log: extern fn(u32, i32, u64, Ptr[u8])
+    create_program: extern fn() -> u32
+    attach_shader: extern fn(u32, u32)
+    link_program: extern fn(u32)
+    use_program: extern fn(u32)
+    uniform_location: extern fn(u32, Ptr[u8]) -> i32
+    set_uniform: extern fn(i32, f32, f32)
+    create_arrays: extern fn(i32, Ptr[u32])
+    bind_array: extern fn(u32)
+    create_buffers: extern fn(i32, Ptr[u32])
+    bind_buffer: extern fn(u32, u32)
+    fill_buffer: extern fn(u32, u64, Ptr[f32], u32)
+    enable_attribute: extern fn(u32)
+    describe_attribute: extern fn(u32, i32, u32, u8, i32, u64)
+    step_attribute: extern fn(u32, u32)
+    draw: extern fn(u32, i32, i32, i32)
+    create_textures: extern fn(i32, Ptr[u32])
+    bind_texture: extern fn(u32, u32)
+    texture_option: extern fn(u32, u32, i32)
+    create_image: extern fn(u32, i32, i32, i32, i32, i32, u32, u32, u64)
+    change_image: extern fn(u32, i32, i32, i32, i32, i32, u32, u32, Ptr[u8])
+    store_option: extern fn(u32, i32)
+    enable: extern fn(u32)
+    blend: extern fn(u32, u32)
+    viewport: extern fn(i32, i32, i32, i32)
+    clear_color: extern fn(f32, f32, f32, f32)
+    clear: extern fn(u32)
+    create_frames: extern fn(i32, Ptr[u32])
+    bind_frame: extern fn(u32, u32)
+    attach_texture: extern fn(u32, u32, u32, u32, i32)
+    read_pixels: extern fn(i32, i32, i32, i32, u32, u32, Ptr[u8])
+}
+
+const ARRAY = u32(34962)
+const IMAGE = u32(3553)
+const FRAME = u32(36160)
+const FLOAT = u32(5126)
+const BYTE = u32(5121)
+const RED = u32(6403)
+const RGBA = u32(6408)
+
+// How many numbers describe one shape.
+const ROW = 24
+// The size of the picture that holds all letters that were drawn so far.
+const SHEET = 2048
+
+// A color with its opacity, all from 0 to 1.
+pub struct Ink {
+    pub red: float
+    pub green: float
+    pub blue: float
+    pub alpha: float
+}
+
+// A part of the window.
+pub struct Area {
+    pub x: float
+    pub y: float
+    pub width: float
+    pub height: float
+
+    pub fn has(self, x: float, y: float) -> bool {
+        return x >= self.x and y >= self.y and x < self.x + self.width and y < self.y + self.height
+    }
+
+    // The part that lies in both.
+    pub fn shared(self, other: Area) -> Area {
+        let x = self.x.max(other.x)
+        let y = self.y.max(other.y)
+        let right = (self.x + self.width).min(other.x + other.width)
+        let bottom = (self.y + self.height).min(other.y + other.height)
+        return Area(x: x, y: y, width: (right - x).max(0.0), height: (bottom - y).max(0.0))
+    }
+}
+
+// Where a letter lies on the sheet, and where it belongs on the line.
+struct Spot {
+    x: int
+    y: int
+    width: int
+    height: int
+    left: int
+    top: int
+}
+
+pub struct Painter {
+    card: Card
+    program: u32
+    size_at: i32
+    sheet: u32
+    spots: Map[int, Spot]
+    // The next free place on the sheet, and the height of its row.
+    next_x: int
+    next_y: int
+    row_height: int
+    full: bool
+    shapes: List[f32]
+    width: int
+    height: int
+    scale: float
+    // In pixels.
+    pub clip: Area
+
+    // Begins a new picture. `scale` is the number of pixels per unit of the layout.
+    pub fn start(mut self, width: int, height: int, scale: float) {
+        self.shapes.clear()
+        self.width = width
+        self.height = height
+        self.scale = scale
+        self.clip = Area(x: 0.0, y: 0.0, width: float(width), height: float(height))
+    }
+
+    // Shapes are only visible inside of this area from now on.
+    pub fn set_clip(mut self, area: Area) {
+        self.clip = self.on_pixels(area)
+    }
+
+    // Shapes are only visible inside of this area as well, until `clip` is set back.
+    pub fn narrow_clip(mut self, area: Area) {
+        self.clip = self.clip.shared(self.on_pixels(area))
+    }
+
+    // In pixels, with edges between two of them, so that straight lines are sharp.
+    fn on_pixels(self, area: Area) -> Area {
+        let x = (area.x * self.scale).round()
+        let y = (area.y * self.scale).round()
+        return Area(x: x, y: y, width: ((area.x + area.width) * self.scale).round() - x, height: ((area.y + area.height) * self.scale).round() - y)
+    }
+
+    fn add(mut self, area: Area, fill: Ink, edge: Ink, look: List[float], image: List[float]) {
+        for value in [area.x, area.y, area.width, area.height, self.clip.x, self.clip.y, self.clip.x + self.clip.width, self.clip.y + self.clip.height] {
+            self.shapes.push(f32(value))
+        }
+        for ink in [fill, edge] {
+            self.shapes.push(f32(ink.red * ink.alpha))
+            self.shapes.push(f32(ink.green * ink.alpha))
+            self.shapes.push(f32(ink.blue * ink.alpha))
+            self.shapes.push(f32(ink.alpha))
+        }
+        for value in look {
+            self.shapes.push(f32(value))
+        }
+        for value in image {
+            self.shapes.push(f32(value))
+        }
+    }
+
+    // A box with round corners and a line around it, which is part of the area.
+    pub fn box(mut self, area: Area, fill: Ink, edge: Ink, edge_width: float, radius: float) {
+        let place = self.on_pixels(area)
+        var line = 0.0
+        if edge_width > 0.0 {
+            line = (edge_width * self.scale).round().max(1.0)
+        }
+        let round = (radius * self.scale).min(place.width / 2.0).min(place.height / 2.0)
+        self.add(place, fill, edge, [round, line, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0])
+    }
+
+    pub fn shadow(mut self, area: Area, ink: Ink, soft: float, radius: float) {
+        let place = self.on_pixels(area)
+        let round = (radius * self.scale).min(place.width / 2.0).min(place.height / 2.0)
+        self.add(place, ink, ink, [round, 0.0, soft * self.scale, 2.0], [0.0, 0.0, 0.0, 0.0])
+    }
+
+    // A letter whose line is at `y`. `face` is the number of its font.
+    pub fn letter(mut self, used: font.Font, face: int, glyph: int, size: float, x: float, y: float, ink: Ink) {
+        // Four pictures per letter for the places between two pixels are as good as any number of them.
+        let quarter = (x * self.scale * 4.0).floor()
+        let pixel = (quarter / 4.0).floor()
+        let part = int(quarter - pixel * 4.0)
+        let pixels = size * self.scale
+        let key = ((face * 65536 + glyph) * 65536 + int((pixels * 16.0).round())) * 4 + part
+        let spot = match self.spots.get(key) {
+            some(known) => known
+            none => self.place(used.draw(glyph, pixels, float(part) / 4.0), key)
+        }
+        self.stamp(spot, pixel, (y * self.scale).round(), ink)
+    }
+
+    // The sign of a check that is on, in the middle of an area.
+    pub fn check_mark(mut self, area: Area, ink: Ink) {
+        let place = self.on_pixels(area)
+        let key = -int(place.width)
+        let spot = match self.spots.get(key) {
+            some(known) => known
+            none => self.place(font.check_mark(place.width), key)
+        }
+        self.stamp(spot, place.x, place.y + place.height, ink)
+    }
+
+    fn stamp(mut self, spot: Spot, x: float, y: float, ink: Ink) {
+        if spot.width == 0 {
+            return
+        }
+        let side = float(SHEET)
+        let area = Area(x: x + float(spot.left), y: y - float(spot.top), width: float(spot.width), height: float(spot.height))
+        self.add(area, ink, ink, [0.0, 0.0, 0.0, 1.0], [float(spot.x) / side, float(spot.y) / side, float(spot.width) / side, float(spot.height) / side])
+    }
+
+    // Puts a new letter on the sheet.
+    fn place(mut self, picture: font.Picture, key: int) -> Spot {
+        let nothing = Spot(x: 0, y: 0, width: 0, height: 0, left: 0, top: 0)
+        if picture.width == 0 or picture.height == 0 {
+            self.spots.set(key, nothing)
+            return nothing
+        }
+        if self.next_x + picture.width + 1 > SHEET {
+            self.next_x = 0
+            self.next_y += self.row_height + 1
+            self.row_height = 0
+        }
+        if picture.width >= SHEET or self.next_y + picture.height + 1 > SHEET {
+            self.full = picture.width < SHEET and picture.height < SHEET
+            return nothing
+        }
+        let spot = Spot(x: self.next_x, y: self.next_y, width: picture.width, height: picture.height, left: picture.left, top: picture.top)
+        unsafe self.card.bind_texture(IMAGE, self.sheet)
+        unsafe self.card.store_option(3317, 1)
+        unsafe self.card.change_image(IMAGE, 0, i32(spot.x), i32(spot.y), i32(spot.width), i32(spot.height), RED, BYTE, picture.pixels.ptr())
+        self.next_x += picture.width + 1
+        self.row_height = self.row_height.max(picture.height)
+        self.spots.set(key, spot)
+        return spot
+    }
+
+    // Draws everything. `false` when the sheet of letters was full: then it is empty now, and the picture has to be
+    // made again.
+    pub fn finish(mut self, background: Ink) -> bool {
+        if self.full {
+            self.full = false
+            self.spots.clear()
+            self.next_x = 0
+            self.next_y = 0
+            self.row_height = 0
+            return false
+        }
+        let bytes = self.shapes.len() * 4
+        unsafe self.card.viewport(0, 0, i32(self.width), i32(self.height))
+        unsafe self.card.clear_color(f32(background.red), f32(background.green), f32(background.blue), 1.0)
+        unsafe self.card.clear(16384)
+        unsafe self.card.set_uniform(self.size_at, f32(self.width), f32(self.height))
+        unsafe self.card.bind_texture(IMAGE, self.sheet)
+        unsafe self.card.fill_buffer(ARRAY, u64(bytes), self.shapes.ptr(), 35040)
+        unsafe self.card.draw(5, 0, 4, i32(self.shapes.len() / ROW))
+        return true
+    }
+
+    // Lets everything after this go into a picture in memory instead of the window.
+    pub fn draw_hidden(self, width: int, height: int) {
+        let frame = [u32(0)]
+        let picture = [u32(0)]
+        unsafe self.card.create_textures(1, picture.ptr())
+        unsafe self.card.bind_texture(IMAGE, picture[0])
+        unsafe self.card.texture_option(IMAGE, 10241, 9728)
+        unsafe self.card.create_image(IMAGE, 0, 32856, i32(width), i32(height), 0, RGBA, BYTE, 0)
+        unsafe self.card.create_frames(1, frame.ptr())
+        unsafe self.card.bind_frame(FRAME, frame[0])
+        unsafe self.card.attach_texture(FRAME, 36064, IMAGE, picture[0], 0)
+    }
+
+    // The pixels of the finished picture, from the top left: red, green, blue and opacity.
+    pub fn pixels(self) -> List[u8] {
+        let row = self.width * 4
+        var turned = List[u8]()
+        for _ in 0..row * self.height {
+            turned.push(0)
+        }
+        unsafe self.card.store_option(3333, 1)
+        unsafe self.card.read_pixels(0, 0, i32(self.width), i32(self.height), RGBA, BYTE, turned.ptr())
+        // The card starts at the bottom.
+        var pixels = List[u8]()
+        for y in 0..self.height {
+            let start = (self.height - 1 - y) * row
+            for byte in turned[start..start + row] {
+                pixels.push(byte)
+            }
+        }
+        return pixels
+    }
+}
+
+fn load[F](name: str) -> F {
+    return window.function_at(window.graphics_function(name))
+}
+
+fn load_card() -> Card {
+    return Card(
+        create_shader: load("glCreateShader"),
+        shader_source: load("glShaderSource"),
+        compile_shader: load("glCompileShader"),
+        get_shader: load("glGetShaderiv"),
+        get_shader_log: load("glGetShaderInfoLog"),
+        create_program: load("glCreateProgram"),
+        attach_shader: load("glAttachShader"),
+        link_program: load("glLinkProgram"),
+        use_program: load("glUseProgram"),
+        uniform_location: load("glGetUniformLocation"),
+        set_uniform: load("glUniform2f"),
+        create_arrays: load("glGenVertexArrays"),
+        bind_array: load("glBindVertexArray"),
+        create_buffers: load("glGenBuffers"),
+        bind_buffer: load("glBindBuffer"),
+        fill_buffer: load("glBufferData"),
+        enable_attribute: load("glEnableVertexAttribArray"),
+        describe_attribute: load("glVertexAttribPointer"),
+        step_attribute: load("glVertexAttribDivisor"),
+        draw: load("glDrawArraysInstanced"),
+        create_textures: load("glGenTextures"),
+        bind_texture: load("glBindTexture"),
+        texture_option: load("glTexParameteri"),
+        create_image: load("glTexImage2D"),
+        change_image: load("glTexSubImage2D"),
+        store_option: load("glPixelStorei"),
+        enable: load("glEnable"),
+        blend: load("glBlendFunc"),
+        viewport: load("glViewport"),
+        clear_color: load("glClearColor"),
+        clear: load("glClear"),
+        create_frames: load("glGenFramebuffers"),
+        bind_frame: load("glBindFramebuffer"),
+        attach_texture: load("glFramebufferTexture2D"),
+        read_pixels: load("glReadPixels"),
+    )
+}
+
+fn compile(card: Card, kind: u32, source: str) -> u32 {
+    let shader = unsafe card.create_shader(kind)
+    let text = source.to_c()
+    let texts = [text.ptr()]
+    unsafe card.shader_source(shader, 1, texts.ptr(), 0)
+    unsafe card.compile_shader(shader)
+    let good = [i32(0)]
+    unsafe card.get_shader(shader, 35713, good.ptr())
+    if good[0] == 0 {
+        var log = List[u8]()
+        for _ in 0..2000 {
+            log.push(0)
+        }
+        unsafe card.get_shader_log(shader, 2000, 0, log.ptr())
+        var end = 0
+        while log[end] != 0 {
+            end += 1
+        }
+        panic("the graphics driver doesn't accept the shader: {unicode.decode(log[0..end].clone()).unwrap_or("")}")
+    }
+    return shader
+}
+
+// Prepares the graphics card. A window must be open.
+pub fn painter() -> Painter {
+    let card = load_card()
+    let program = unsafe card.create_program()
+    unsafe card.attach_shader(program, compile(card, 35633, corners()))
+    unsafe card.attach_shader(program, compile(card, 35632, colors()))
+    unsafe card.link_program(program)
+    unsafe card.use_program(program)
+    let name = "size".to_c()
+    let size_at = unsafe card.uniform_location(program, name.ptr())
+    let made = [u32(0)]
+    unsafe card.create_arrays(1, made.ptr())
+    unsafe card.bind_array(made[0])
+    unsafe card.create_buffers(1, made.ptr())
+    unsafe card.bind_buffer(ARRAY, made[0])
+    for i in 0..ROW / 4 {
+        unsafe card.enable_attribute(u32(i))
+        unsafe card.describe_attribute(u32(i), 4, FLOAT, 0, i32(ROW * 4), u64(i * 16))
+        unsafe card.step_attribute(u32(i), 1)
+    }
+    unsafe card.enable(3042)
+    unsafe card.blend(1, 771)
+    unsafe card.create_textures(1, made.ptr())
+    let sheet = made[0]
+    unsafe card.bind_texture(IMAGE, sheet)
+    unsafe card.texture_option(IMAGE, 10241, 9728)
+    unsafe card.texture_option(IMAGE, 10240, 9728)
+    unsafe card.create_image(IMAGE, 0, 33321, i32(SHEET), i32(SHEET), 0, RED, BYTE, 0)
+    return Painter(card: card, program: program, size_at: size_at, sheet: sheet, spots: Map[int, Spot](), next_x: 0, next_y: 0, row_height: 0, full: false, shapes: List[f32](), width: 0, height: 0, scale: 1.0, clip: Area(x: 0.0, y: 0.0, width: 0.0, height: 0.0))
+}

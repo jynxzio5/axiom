@@ -50,8 +50,8 @@ fn damaged_programs_never_crash_the_compiler() {
                     axiom_diagnostics::render_text(&sources, &messages);
                     axiom_diagnostics::render_json(&sources, &messages);
                     if messages.is_empty() {
-                        let (ir, _) = axiom_codegen::emit(&program, &sources).unwrap_or_else(|e| panic!("{name}, round {round}: {e}"));
-                        axiom_codegen::compile(&ir, &folder.join(format!("{name}.obj"))).unwrap_or_else(|e| panic!("{name}, round {round}: {e}"));
+                        let written = axiom_codegen::emit(&program, &sources, folder).unwrap_or_else(|e| panic!("{name}, round {round}: {e}"));
+                        axiom_codegen::compile(&written.units, &folder.join(format!("{name}.obj"))).unwrap_or_else(|e| panic!("{name}, round {round}: {e}"));
                     }
                 }
             };

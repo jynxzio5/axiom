@@ -23,7 +23,27 @@ fn names(users: List[User]) -> str {
     return out.join(" ")
 }
 
+// Replaces a list while a loop around it goes on.
+fn in_rows(words: List[str], most: int) -> List[List[str]] {
+    var rows = List[List[str]]()
+    var row = List[str]()
+    for word in words {
+        row.push(word.clone())
+        if row.len() > most {
+            var rest = List[str]()
+            for late in row[most..row.len()] {
+                rest.push(late.clone())
+            }
+            rows.push(row[0..most].clone())
+            row = rest
+        }
+    }
+    rows.push(row)
+    return rows
+}
+
 fn main() {
+    print("{in_rows(["a", "b", "c", "d", "e"], 2)}")
     var xs = [5, 3, 9, 1]
     xs.push(7)
     xs.sort()

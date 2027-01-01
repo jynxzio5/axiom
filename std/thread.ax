@@ -1,0 +1,245 @@
+// Threads: parts of a program that run at the same time.
+
+// Memory with a lock in front of it. A copy refers to the same memory, which is freed with the last copy.
+builtin Cell[T] {
+    fn lock(self)
+    // Wakes nobody (0), one (1) or all (2) of the threads that sleep here.
+    fn unlock(self, wake: int)
+    // Lets go of the lock until another thread wakes this one. `place` is named if that never happens.
+    fn sleep(self, reason: int, place: Ptr[u8])
+    // Runs `action` on the content where it lies.
+    fn look[R](self, action: fn(mut T) -> R) -> R
+    // Moves the content out; until `put`, the cell is empty. Only while the lock is held.
+    fn take(self) -> T
+    fn put(self, own content: T)
+    // A number that C can keep for a callback, see `cell_at`.
+    fn address(self) -> u64
+}
+
+// One more value for the cell with this address. The cell must still exist.
+builtin fn cell_at[T](address: u64) -> Cell[T]
+
+builtin fn new_cell[T](own content: T) -> Cell[T]
+// Where the program called the library, such as "main.ax:12:9".
+builtin fn here() -> Ptr[u8]
+builtin fn launch(own work: fn())
+// Runs `work` with 0 to `count` - 1 on all processor cores.
+builtin fn each(count: int, work: fn(int))
+builtin fn make_room[T](mut list: List[T], count: int)
+// Writes an item into the room behind a list, without making the list longer.
+builtin fn fill[T](list: List[T], index: int, own item: T)
+builtin fn set_length[T](mut list: List[T], count: int)
+
+builtin fn exchange[T](mut a: T, mut b: T)
+
+const WAKE_NOBODY = 0
+const WAKE_ONE = 1
+const WAKE_ALL = 2
+
+// Why a thread sleeps; `Reason` in the runtime has the same numbers.
+const FOR_MESSAGE = 0
+const FOR_RESULT = 1
+const FOR_END = 2
+
+// Lets the current thread pause; not at all for 0 or less.
+pub builtin fn sleep(milliseconds: int)
+
+enum Work[T] {
+    Running
+    Done(T)
+    Taken
+}
+
+// A running thread. When it is freed, the program waits until the thread has ended.
+pub struct Thread[T] {
+    work: Cell[Work[T]]
+    started: Ptr[u8]
+
+    // Waits until the thread has ended and returns its result.
+    pub fn wait(own self) -> T {
+        self.work.lock()
+        while true {
+            match self.work.take() {
+                Work.Done(result) => {
+                    self.work.put(Work.Taken)
+                    self.work.unlock(WAKE_NOBODY)
+                    return result
+                }
+                Work.Running => {
+                    self.work.put(Work.Running)
+                    self.work.sleep(FOR_RESULT, here())
+                }
+                Work.Taken => panic("the result of this thread was already taken through a copy")
+            }
+        }
+    }
+
+    // The compiler calls this before the fields are freed.
+    fn free(self) {
+        self.work.lock()
+        while self.work.look(fn(mut work: Work[T]) -> bool { return is_running(work) }) {
+            self.work.sleep(FOR_END, self.started)
+        }
+        self.work.unlock(WAKE_NOBODY)
+    }
+}
+
+fn is_running[T](work: Work[T]) -> bool {
+    match work {
+        Work.Running => return true
+        _ => return false
+    }
+}
+
+// Runs `work` on a new thread, at the same time as the rest of the program.
+pub fn start[T](own work: fn() -> T) -> Thread[T] {
+    let thread = Thread[T](work: new_cell(Work.Running), started: here())
+    let cell = thread.work.clone()
+    launch(own fn() {
+        let result = work()
+        cell.lock()
+        cell.take()
+        cell.put(Work.Done(result))
+        cell.unlock(WAKE_ALL)
+    })
+    return thread
+}
+
+// What `work` returns for each item, in the same order. The items are spread over all processor cores.
+pub fn map[T, R](items: List[T], work: fn(T) -> R) -> List[R] {
+    let count = items.len()
+    var results = List[R]()
+    make_room(mut results, count)
+    each(count, fn(i: int) { fill(results, i, work(items[i])) })
+    set_length(mut results, count)
+    return results
+}
+
+// A value that several threads may use, one after the other. A copy is the same value.
+pub struct Shared[T] {
+    value: Cell[T]
+
+    // A copy of the value as it is now.
+    pub fn get(self) -> T {
+        return self.change(fn(mut value: T) -> T { return value.clone() })
+    }
+
+    // Runs `action` on the value and returns its result. All others wait until it is done.
+    pub fn change[R](self, action: fn(mut T) -> R) -> R {
+        self.value.lock()
+        let result = self.value.look(action)
+        self.value.unlock(WAKE_NOBODY)
+        return result
+    }
+}
+
+// The compiler calls this for `Shared(value)`, and `new_channel` for `Channel[str]()`.
+fn new_shared[T](own value: T) -> Shared[T] {
+    return Shared[T](value: new_cell(value))
+}
+
+struct Arrived[T] {
+    // The newest message is the last.
+    messages: List[T]
+    closed: bool
+}
+
+// Messages from some threads to others, in the order they were sent. A copy is the same channel.
+//
+// Senders and receivers have a lock each, so that they rarely wait for each other: only when `leaving` is empty, a
+// receiver fetches everything that has arrived. Whoever needs both locks takes the one of `leaving` first.
+pub struct Channel[T] {
+    arrived: Cell[Arrived[T]]
+    // The next message to leave is the last.
+    leaving: Cell[List[T]]
+
+    pub fn send(self, own message: T) {
+        self.arrived.lock()
+        var arrived = self.arrived.take()
+        if arrived.closed {
+            panic("the channel is closed, so nobody would get this message")
+        }
+        arrived.messages.push(message)
+        self.arrived.put(arrived)
+        self.arrived.unlock(WAKE_ONE)
+    }
+
+    // Waits for the next message; `none` when the channel is closed and empty. `for message in channel`
+    // does this until then.
+    pub fn receive(self) -> Option[T] {
+        while true {
+            self.leaving.lock()
+            var leaving = self.leaving.take()
+            if leaving.len() > 0 {
+                let message = leaving.pop()
+                self.leaving.put(leaving)
+                self.leaving.unlock(WAKE_NOBODY)
+                return message
+            }
+            self.arrived.lock()
+            var arrived = self.arrived.take()
+            let closed = arrived.closed
+            // The empty list keeps its memory for the next messages.
+            exchange(mut arrived.messages, mut leaving)
+            self.arrived.put(arrived)
+            if leaving.len() > 0 {
+                self.arrived.unlock(WAKE_NOBODY)
+                leaving.reverse()
+                let message = leaving.pop()
+                self.leaving.put(leaving)
+                self.leaving.unlock(WAKE_NOBODY)
+                return message
+            }
+            self.leaving.put(leaving)
+            self.leaving.unlock(WAKE_NOBODY)
+            if closed {
+                self.arrived.unlock(WAKE_NOBODY)
+                return none
+            }
+            self.arrived.sleep(FOR_MESSAGE, here())
+            self.arrived.unlock(WAKE_NOBODY)
+        }
+    }
+
+    // All messages that are there now, without waiting.
+    fn waiting(self) -> List[T] {
+        self.leaving.lock()
+        self.arrived.lock()
+        var leaving = self.leaving.take()
+        var arrived = self.arrived.take()
+        var found = List[T]()
+        leaving.reverse()
+        exchange(mut leaving, mut found)
+        for message in taken(mut arrived) {
+            found.push(message)
+        }
+        self.arrived.put(arrived)
+        self.leaving.put(leaving)
+        self.arrived.unlock(WAKE_NOBODY)
+        self.leaving.unlock(WAKE_NOBODY)
+        return found
+    }
+
+    // No more messages will come. Those that are still there can be received.
+    pub fn close(self) {
+        self.arrived.lock()
+        self.arrived.look(fn(mut arrived: Arrived[T]) { arrived.closed = true })
+        self.arrived.unlock(WAKE_ALL)
+    }
+}
+
+fn new_channel[T]() -> Channel[T] {
+    return Channel[T](arrived: new_cell(Arrived[T](messages: List[T](), closed: false)), leaving: new_cell(List[T]()))
+}
+
+// Takes the messages out.
+fn taken[T](mut arrived: Arrived[T]) -> List[T] {
+    var messages = List[T]()
+    exchange(mut arrived.messages, mut messages)
+    return messages
+}
+
+// The channel with these addresses, for a callback from C. Some other value must keep it alive.
+fn channel_at[T](arrived: u64, leaving: u64) -> Channel[T] {
+    return Channel[T](arrived: cell_at(arrived), leaving: cell_at(leaving))
+}

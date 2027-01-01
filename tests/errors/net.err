@@ -1,0 +1,66 @@
+error[type-mismatch] net.ax:5:22-5:28
+    connection.write("hello")?
+                     ^^^^^^^
+wrong: expected a `List[u8]`, found a `str`
+fix: replace 5:22-5:28 with `"hello".bytes()`
+
+error[unused-result] net.ax:6:5-6:34
+    connection.write_text("hello")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: this can fail with `net.Error`, and the failure is ignored
+fix: insert `?` at 6:35
+
+error[unknown-name] net.ax:7:16-7:19
+    connection.send("hello".bytes())?
+               ^^^^
+wrong: a `net.Connection` has no method `send`
+fix: replace 7:16-7:19 with `write`
+
+error[unknown-name] net.ax:8:40-8:42
+    let size = connection.read_line()?.len()
+                                       ^^^
+wrong: an `Option[str]` has no method `len`
+fix: take the value out first: with `match`, `.unwrap_or(...)` or `.expect(...)`
+
+error[type-mismatch] net.ax:9:11-9:28
+    print(connection.read()?)
+          ^^^^^^^^^^^^^^^^^^
+wrong: expected a `str`, found a `List[u8]`
+fix: read the bytes as text with `unicode.repair(connection.read()?)` from `std.unicode`
+
+error[unknown-name] net.ax:14:17-14:20
+    let a = net.bind("localhost", 80)
+                ^^^^
+wrong: the module `std.net` has no `bind`
+fix: replace 14:17-14:20 with `listen`
+
+error[unknown-name] net.ax:15:17-15:22
+    let b = net.socket()
+                ^^^^^^
+wrong: the module `std.net` has no `socket`
+fix: replace 15:17-15:22 with `connect`
+
+error[arguments] net.ax:16:13-16:39
+    let c = net.connect("localhost:80")
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: `connect` takes 2 arguments, found 1
+fix: call it as `connect(host: str, port: int)`
+
+error[type-mismatch] net.ax:18:18-18:25
+    for guest in listener {
+                 ^^^^^^^^
+wrong: a loop goes over a `List` or a range, not over a `net.Listener`
+fix: wait for each one in a `while true` loop with `match listener.accept()? { some(guest) => ...` and `none => break }`
+
+error[type-mismatch] net.ax:22:26-22:38
+    let sent = port.send("localhost:5", [1])
+                         ^^^^^^^^^^^^^
+wrong: expected a `net.Address`, found a `str`
+fix: use a value of type `net.Address` here
+
+error[unknown-name] net.ax:23:18-23:24
+    let d = port.send_to([1], "localhost", 5)
+                 ^^^^^^^
+wrong: a `net.Udp` has no method `send_to`
+fix: replace 23:18-23:24 with `send`
+

@@ -1,0 +1,370 @@
+// Encrypted connections, with the operating system's own TLS. So its updates and its list of trusted
+// certificates also count for programs in Axiom.
+
+use std.net.system
+
+extern struct Pair {
+    lower: u64
+    upper: u64
+}
+
+extern struct Settings {
+    version: u32
+    format: u32
+    certificates_count: u32
+    certificates: u64
+    roots: u64
+    mappers_count: u32
+    mappers: u64
+    lifetime: u32
+    flags: u32
+    rules_count: u32
+    rules: Ptr[Rules]
+}
+
+extern struct Rules {
+    names_count: u32
+    names: u64
+    forbidden_versions: u32
+    forbidden_methods_count: u32
+    forbidden_methods: u64
+    flags: u32
+}
+
+extern struct Part {
+    length: u32
+    kind: u32
+    bytes: Option[Ptr[u8]]
+}
+
+extern struct Parts {
+    version: u32
+    count: u32
+    first: Ptr[Part]
+}
+
+extern struct Sizes {
+    header: u32
+    trailer: u32
+    most: u32
+    parts: u32
+    block: u32
+}
+
+extern "secur32" {
+    fn AcquireCredentialsHandleW(owner: u64, package: Ptr[u16], use_for: u32, logon: u64, mut settings: Settings, key_function: u64, key_argument: u64, mut credentials: Pair, mut expiry: int) -> i32
+    fn InitializeSecurityContextW(credentials: Ptr[Pair], context: Option[Ptr[Pair]], target: Ptr[u16], wanted: u32, reserved: u32, form: u32, input: Option[Ptr[Parts]], reserved2: u32, new: Ptr[Pair], mut output: Parts, mut given: u32, mut expiry: int) -> i32
+    fn QueryContextAttributesW(context: Ptr[Pair], what: u32, mut sizes: Sizes) -> i32
+    fn EncryptMessage(context: Ptr[Pair], quality: u32, mut parts: Parts, number: u32) -> i32
+    fn DecryptMessage(context: Ptr[Pair], mut parts: Parts, number: u32, mut quality: u32) -> i32
+    fn ApplyControlToken(context: Ptr[Pair], mut parts: Parts) -> i32
+    fn FreeContextBuffer(memory: Option[Ptr[u8]]) -> i32
+    fn DeleteSecurityContext(context: Ptr[Pair]) -> i32
+    fn FreeCredentialsHandle(credentials: Ptr[Pair]) -> i32
+}
+
+const EMPTY = 0
+const DATA = 1
+const TOKEN = 2
+const EXTRA = 5
+const TRAILER = 6
+const HEADER = 7
+
+// What the functions above answer.
+const DONE = 0
+const GO_ON = 590610
+const EXPIRED = 590615
+const NO_CERTIFICATE_OF_OURS = 590624
+const NEW_KEYS = 590625
+const INCOMPLETE = -2146893032
+const UNKNOWN_ISSUER = -2146893019
+const WRONG_NAME = -2146893022
+const OUT_OF_DATE = -2146893016
+const REVOKED = -2146885616
+const ISSUER_NOT_TRUSTED = -2146762487
+
+// Keep the order, notice what is missing, encrypt, let Windows find the memory, work with a stream.
+const WANTED = u32(33180)
+const CLIENT = u32(2)
+const FULL = 16384 + 2048
+
+pub enum Trouble {
+    // Of the connection below, as Windows numbers it.
+    Network(int)
+    NotSecure(str)
+}
+
+// The keys of an encrypted connection. They are forgotten with their last owner.
+pub struct Keys {
+    credentials: List[Pair]
+    context: List[Pair]
+
+    fn free(self) {
+        if self.context.len() > 0 {
+            unsafe DeleteSecurityContext(self.context.ptr())
+        }
+        if self.credentials.len() > 0 {
+            unsafe FreeCredentialsHandle(self.credentials.ptr())
+        }
+    }
+}
+
+// What is needed to read and write. Right as long as its `Keys` exist.
+pub struct Seal {
+    credentials: Pair
+    context: Pair
+    header: int
+    trailer: int
+    most: int
+}
+
+// What has arrived and isn't decrypted.
+pub struct Raw {
+    bytes: List[u8]
+    count: int
+
+    // Waits for more. `false` at the end of the connection.
+    fn more(mut self, socket: u64) -> Result[bool, Trouble] {
+        while self.bytes.len() < self.count + FULL {
+            self.bytes.push(0)
+        }
+        match system.receive(socket, self.bytes, self.count) {
+            ok(count) => {
+                self.count += count
+                return ok(count > 0)
+            }
+            err(code) => return err(Trouble.Network(code))
+        }
+    }
+
+    // Keeps only the last bytes.
+    fn keep_last(mut self, count: int) {
+        let start = self.count - count
+        for i in 0..count {
+            self.bytes[i] = self.bytes[start + i]
+        }
+        self.count = count
+    }
+}
+
+pub fn raw() -> Raw {
+    return Raw(bytes: List[u8](), count: 0)
+}
+
+pub fn no_keys() -> Keys {
+    return Keys(credentials: List[Pair](), context: List[Pair]())
+}
+
+fn part(kind: int, length: int, bytes: Option[Ptr[u8]]) -> Part {
+    return Part(length: u32(length), kind: u32(kind), bytes: bytes)
+}
+
+fn all(parts: List[Part]) -> Parts {
+    return Parts(version: 0, count: u32(parts.len()), first: parts.ptr())
+}
+
+fn why(code: int) -> Trouble {
+    return Trouble.NotSecure(match code {
+        UNKNOWN_ISSUER => "nobody this computer trusts has signed its certificate"
+        ISSUER_NOT_TRUSTED => "nobody this computer trusts has signed its certificate"
+        WRONG_NAME => "its certificate belongs to another name"
+        OUT_OF_DATE => "its certificate has expired"
+        REVOKED => "its certificate was withdrawn"
+        _ => "both sides found no common encryption (Windows error {code})"
+    })
+}
+
+// Agrees on keys with the other side and checks that it really is `host`.
+pub fn secure(socket: u64, host: str, mut keys: Keys, mut raw: Raw) -> Result[Seal, Trouble] {
+    let package = "Microsoft Unified Security Protocol Provider".to_c16()
+    // Nothing older than TLS 1.2, which can be broken.
+    let rules = [Rules(names_count: 0, names: 0, forbidden_versions: 680, forbidden_methods_count: 0, forbidden_methods: 0, flags: 0)]
+    // Check the certificate, offer none of ours, no weak methods.
+    var settings = Settings(version: 5, format: 0, certificates_count: 0, certificates: 0, roots: 0, mappers_count: 0, mappers: 0, lifetime: 0, flags: 4194352, rules_count: 1, rules: rules.ptr())
+    var credentials = Pair(lower: 0, upper: 0)
+    var expiry = 0
+    let code = int(unsafe AcquireCredentialsHandleW(0, package.ptr(), CLIENT, 0, mut settings, 0, 0, mut credentials, mut expiry))
+    if code != DONE {
+        return err(why(code))
+    }
+    keys.credentials.push(credentials)
+    let target = host.to_c16()
+    shake_hands(socket, mut keys, mut raw, target)?
+    var sizes = Sizes(header: 0, trailer: 0, most: 0, parts: 0, block: 0)
+    unsafe QueryContextAttributesW(keys.context.ptr(), 4, mut sizes)
+    return ok(Seal(credentials: credentials, context: keys.context[0], header: int(sizes.header), trailer: int(sizes.trailer), most: int(sizes.most)))
+}
+
+// Sends and receives until both sides have the keys, or new ones when they already had some.
+fn shake_hands(socket: u64, mut keys: Keys, mut raw: Raw, target: List[u16]) -> Result[Unit, Trouble] {
+    var is_first = keys.context.len() == 0
+    while true {
+        let input = [part(TOKEN, raw.count, some(raw.bytes.ptr())), part(EMPTY, 0, none)]
+        let arrived = [all(input)]
+        let output = [part(TOKEN, 0, none)]
+        var sent = all(output)
+        var given = u32(0)
+        var expiry = 0
+        let context = [Pair(lower: 0, upper: 0)]
+        let code = match is_first {
+            true => int(unsafe InitializeSecurityContextW(keys.credentials.ptr(), none, target.ptr(), WANTED, 0, 0, none, 0, context.ptr(), mut sent, mut given, mut expiry))
+            false => int(unsafe InitializeSecurityContextW(keys.credentials.ptr(), some(keys.context.ptr()), target.ptr(), WANTED, 0, 0, some(arrived.ptr()), 0, keys.context.ptr(), mut sent, mut given, mut expiry))
+        }
+        if is_first and code == GO_ON {
+            keys.context.push(context[0])
+        }
+        if code == INCOMPLETE {
+            if not raw.more(socket)? {
+                return err(Trouble.Network(system.RESET))
+            }
+            continue
+        }
+        // Also when it failed: then it tells the other side why.
+        if output[0].length > 0 {
+            let token = copied(output[0])
+            unsafe FreeContextBuffer(output[0].bytes)
+            match system.send_all(socket, token) {
+                ok(_) => {}
+                err(problem) => {
+                    if code >= 0 {
+                        return err(Trouble.Network(problem))
+                    }
+                }
+            }
+        }
+        if code < 0 {
+            return err(why(code))
+        }
+        if is_first {
+            is_first = false
+        } else if int(input[1].kind) == EXTRA {
+            raw.keep_last(int(input[1].length))
+        } else if code != NO_CERTIFICATE_OF_OURS {
+            raw.count = 0
+        }
+        if code == DONE {
+            return ok()
+        }
+        if code == GO_ON and raw.count == 0 and not raw.more(socket)? {
+            return err(Trouble.Network(system.RESET))
+        }
+    }
+}
+
+fn copied(part: Part) -> List[u8] {
+    return match part.bytes {
+        none => List[u8]()
+        some(first) => system.copied(first, int(part.length))
+    }
+}
+
+// The same bytes, encrypted for the other side.
+pub fn encrypt(seal: Seal, bytes: List[u8]) -> Result[List[u8], Trouble] {
+    let context = [seal.context]
+    var out = List[u8]()
+    var start = 0
+    while start < bytes.len() {
+        let count = (bytes.len() - start).min(seal.most)
+        let first = out.len()
+        for _ in 0..seal.header {
+            out.push(0)
+        }
+        for byte in bytes[start..start + count] {
+            out.push(byte)
+        }
+        for _ in 0..seal.trailer {
+            out.push(0)
+        }
+        let place = out.ptr().offset(first)
+        let parts = [
+            part(HEADER, seal.header, some(place)),
+            part(DATA, count, some(place.offset(seal.header))),
+            part(TRAILER, seal.trailer, some(place.offset(seal.header + count))),
+            part(EMPTY, 0, none),
+        ]
+        var message = all(parts)
+        let code = int(unsafe EncryptMessage(context.ptr(), 0, mut message, 0))
+        if code != DONE {
+            return err(why(code))
+        }
+        // The last part may have become shorter.
+        for _ in 0..seal.trailer - int(parts[2].length) {
+            out.pop()
+        }
+        start += count
+    }
+    return ok(out)
+}
+
+// Waits for the next bytes and decrypts them; empty at the end. The other side has to say that this is the end, or
+// somebody in between could cut something off.
+pub fn read(socket: u64, seal: Seal, mut raw: Raw) -> Result[List[u8], Trouble] {
+    let context = [seal.context]
+    while true {
+        if raw.count == 0 and not raw.more(socket)? {
+            return err(Trouble.Network(system.RESET))
+        }
+        let parts = [part(DATA, raw.count, some(raw.bytes.ptr())), part(EMPTY, 0, none), part(EMPTY, 0, none), part(EMPTY, 0, none)]
+        var message = all(parts)
+        var quality = u32(0)
+        let code = int(unsafe DecryptMessage(context.ptr(), mut message, 0, mut quality))
+        if code == INCOMPLETE {
+            if not raw.more(socket)? {
+                return err(Trouble.Network(system.RESET))
+            }
+            continue
+        }
+        if code == EXPIRED {
+            return ok(List[u8]())
+        }
+        if code != DONE and code != NEW_KEYS {
+            return err(why(code))
+        }
+        var found = List[u8]()
+        var rest = 0
+        for one in parts {
+            if int(one.kind) == DATA and found.len() == 0 {
+                found = copied(one)
+            }
+            if int(one.kind) == EXTRA {
+                rest = int(one.length)
+            }
+        }
+        raw.keep_last(rest)
+        if code == NEW_KEYS {
+            var keys = Keys(credentials: [seal.credentials], context: [seal.context])
+            let result = shake_hands(socket, mut keys, mut raw, [u16(0)])
+            // They still belong to the connection.
+            keys.credentials.clear()
+            keys.context.clear()
+            result?
+        }
+        if found.len() > 0 {
+            return ok(found)
+        }
+    }
+}
+
+// Tells the other side that nothing more will come.
+pub fn say_goodbye(socket: u64, seal: Seal) {
+    let context = [seal.context]
+    let credentials = [seal.credentials]
+    let code = [u8(1), 0, 0, 0]
+    let parts = [part(TOKEN, 4, some(code.ptr()))]
+    var message = all(parts)
+    unsafe ApplyControlToken(context.ptr(), mut message)
+    let output = [part(TOKEN, 0, none)]
+    var sent = all(output)
+    var given = u32(0)
+    var expiry = 0
+    let target = [u16(0)]
+    unsafe InitializeSecurityContextW(credentials.ptr(), some(context.ptr()), target.ptr(), WANTED, 0, 0, none, 0, context.ptr(), mut sent, mut given, mut expiry)
+    if output[0].length > 0 {
+        match system.send_all(socket, copied(output[0])) {
+            ok(_) => {}
+            // The other side has already gone.
+            err(_) => {}
+        }
+        unsafe FreeContextBuffer(output[0].bytes)
+    }
+}

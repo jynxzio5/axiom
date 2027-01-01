@@ -1,0 +1,15 @@
+int: 78 lists, 0 wrong
+small int: 78 lists, 0 wrong
+i8: 78 lists, 0 wrong
+i16: 78 lists, 0 wrong
+i32: 78 lists, 0 wrong
+u8: 78 lists, 0 wrong
+u16: 78 lists, 0 wrong
+u32: 78 lists, 0 wrong
+u64: 78 lists, 0 wrong
+float: 78 lists, 0 wrong
+f32: 78 lists, 0 wrong
+zeros: 78 lists, 0 wrong
+text: 78 lists, 0 wrong
+[-inf, -1.0, 0.0, 2.5, inf, NaN]
+[, Zebra, app, apple, apple pie, fig, pear]

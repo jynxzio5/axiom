@@ -1,0 +1,122 @@
+use std.env
+use std.thread
+
+struct Request {
+    number: int
+    reply: thread.Channel[int]
+}
+
+fn answer(requests: thread.Channel[Request]) {
+    for request in requests {
+        request.reply.send(request.number * 2)
+    }
+}
+
+fn nobody_closes() {
+    let jobs = thread.Channel[int]()
+    let mine = jobs.clone()
+    let worker = thread.start(own fn() -> int {
+        var sum = 0
+        for job in mine {
+            sum += job
+        }
+        return sum
+    })
+    jobs.send(1)
+    print("sum {worker.wait()}")
+}
+
+fn forgotten_worker() {
+    let jobs = thread.Channel[int]()
+    var workers = List[thread.Thread[Unit]]()
+    for _ in 0..3 {
+        let mine = jobs.clone()
+        workers.push(thread.start(own fn() {
+            for job in mine {
+                print("{job}")
+            }
+        }))
+    }
+}
+
+fn main() {
+    let args = env.args()
+    match args[0] {
+        "1" => nobody_closes()
+        "2" => forgotten_worker()
+        "3" => {
+            let empty = thread.Channel[str]()
+            print("{empty.receive().unwrap_or("nothing")}")
+        }
+        "4" => {
+            let channel = thread.Channel[str]()
+            channel.close()
+            channel.send("too late")
+        }
+        "5" => {
+            let count = thread.Shared(1)
+            count.change(fn(mut n: int) { n += count.get() })
+        }
+        "6" => {
+            let worker = thread.start(fn() -> int { return [1, 2, 3][3] })
+            print("{worker.wait()}")
+        }
+        "7" => {
+            let worker = thread.start(fn() -> int { return 1 })
+            let copy = worker.clone()
+            print("{worker.wait()}")
+            print("{copy.wait()}")
+        }
+        "8" => {
+            let numbers = thread.map([1, 2, 0, 4], fn(n: int) -> int { return 12 / n })
+            print("{numbers}")
+        }
+        "9" => {
+            // Two values, locked in the opposite order.
+            let a = thread.Shared(1)
+            let b = thread.Shared(2)
+            let a2 = a.clone()
+            let b2 = b.clone()
+            let worker = thread.start(own fn() {
+                a2.change(fn(mut x: int) {
+                    thread.sleep(50)
+                    b2.change(fn(mut y: int) { y += 1 })
+                    x += 1
+                })
+            })
+            b.change(fn(mut y: int) {
+                thread.sleep(50)
+                a.change(fn(mut x: int) { x += 1 })
+                y += 1
+            })
+            worker.wait()
+        }
+        "10" => {
+            // The worker calls itself without an end on its own stack.
+            let worker = thread.start(fn() -> int { return endless(1) })
+            print("{worker.wait()}")
+        }
+        "11" => {
+            let requests = thread.Channel[Request]()
+            let mine = requests.clone()
+            let worker = thread.start(own fn() { answer(mine) })
+            let reply = thread.Channel[int]()
+            requests.send(Request(number: 21, reply: reply.clone()))
+            print("{reply.receive().expect("there is an answer")}")
+            requests.close()
+            worker.wait()
+            print("{reply.receive().unwrap_or(0)}")
+        }
+        "12" => {
+            var workers = List[thread.Thread[Unit]]()
+            while true {
+                workers.push(thread.start(fn() { thread.sleep(60_000) }))
+            }
+        }
+        _ => print("done")
+    }
+}
+
+fn endless(n: int) -> int {
+    return endless(n + 1) + n
+}

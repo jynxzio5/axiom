@@ -169,8 +169,8 @@ fix: go over it with `for entry in ...` and write out what can be shown
 error[type-mismatch] maps.ax:52:23-52:40
     print("{actions} {actions == actions}")
                       ^^^^^^^^^^^^^^^^^^
-wrong: a `Map[str, fn()]` holds a function, and functions have no content that `==` could compare
-fix: compare a name or number that you keep next to the function
+wrong: a `Map[str, fn()]` holds something that `==` can't compare, such as a function
+fix: compare a part of it, such as a name or a number
 
 error[unknown-name] maps.ax:53:16-53:22
     let seen = HashSet[str]()

@@ -1,0 +1,21 @@
+// Eight threads add 8 million times to one shared number.
+
+use std.thread
+
+fn main() {
+    let total = thread.Shared(0)
+    var threads = List[thread.Thread[bool]]()
+    for _ in 0..8 {
+        let sum = total.clone()
+        threads.push(thread.start(own fn() -> bool {
+            for _ in 0..1_000_000 {
+                sum.change(fn(mut n: int) { n += 1 })
+            }
+            return true
+        }))
+    }
+    for one in own threads {
+        one.wait()
+    }
+    print("{total.get()}")
+}

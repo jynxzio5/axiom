@@ -1,0 +1,151 @@
+// Sets texts in rows: which letter of which font stands where.
+
+use std.ui.font
+use std.ui.window
+use std.unicode
+
+// The fonts a window uses: normal, medium and bold letters, and symbols the others don't have.
+const SYMBOLS = 3
+const NOT_OPENED = -1
+const MISSING = -2
+
+// `face` is the position of its font in the list of the writer.
+pub struct Letter {
+    pub face: int
+    pub glyph: int
+    pub x: float
+    pub width: float
+    pub is_space: bool
+}
+
+// One row of a text. It has one letter per character, so that the caret finds its place.
+pub struct Row {
+    pub letters: List[Letter]
+    pub width: float
+}
+
+pub struct Writer {
+    pub fonts: List[font.Font]
+    // Where each of the four fonts is in the list. They are opened on first use.
+    places: List[int]
+
+    // The position of a font in the list; the normal one if the system doesn't have the wanted one.
+    pub fn face(mut self, wanted: int) -> int {
+        if self.places[wanted] == NOT_OPENED {
+            let file = window.font_files()[wanted].clone()
+            self.places[wanted] = match font.open(file) {
+                some(opened) => {
+                    self.fonts.push(opened)
+                    self.places[wanted] = self.fonts.len() - 1
+                    return self.places[wanted]
+                }
+                none => MISSING
+            }
+        }
+        if self.places[wanted] != MISSING {
+            return self.places[wanted]
+        }
+        if wanted == 0 {
+            panic("the font {window.font_files()[0]} is missing")
+        }
+        return self.face(0)
+    }
+
+    // Where the line lies on which the letters stand, in a row of this height.
+    pub fn base(mut self, weight: int, size: float, height: float) -> float {
+        let face = self.face(weight)
+        let ascent = self.fonts[face].ascent
+        return (height - (ascent + self.fonts[face].descent) * size) / 2.0 + ascent * size
+    }
+
+    fn letter(mut self, face: int, character: int) -> Letter {
+        var used = face
+        var glyph = self.fonts[face].glyph(character)
+        if glyph == 0 {
+            let symbols = self.face(SYMBOLS)
+            let symbol = self.fonts[symbols].glyph(character)
+            if symbol != 0 {
+                used = symbols
+                glyph = symbol
+            }
+        }
+        return Letter(face: used, glyph: glyph, x: 0.0, width: self.fonts[used].advance(glyph), is_space: character == 32)
+    }
+
+    // Breaks a text into rows that are at most this wide, between words where possible.
+    pub fn rows(mut self, text: str, size: float, weight: int, width: float) -> List[Row] {
+        let face = self.face(weight)
+        var rows = List[Row]()
+        var letters = List[Letter]()
+        var x = 0.0
+        // Where the current word starts, and the last letter before it.
+        var word = 0
+        var last = 0
+        for code in unicode.codes(text) {
+            let character = int(code)
+            if character == 10 {
+                rows.push(row(letters.clone()))
+                letters.clear()
+                x = 0.0
+                word = 0
+                last = 0
+                continue
+            }
+            var next = self.letter(face, character)
+            next.width *= size
+            if character < 32 {
+                next.width = 0.0
+                next.glyph = 0
+            }
+            if next.face == face and last != 0 {
+                x += self.fonts[face].kerning(last, next.glyph) * size
+            }
+            if x + next.width > width + 0.01 and letters.len() > 0 and character != 32 {
+                if word == 0 {
+                    word = letters.len()
+                }
+                rows.push(row(letters[0..word].clone()))
+                var moved = List[Letter]()
+                var start = x
+                if word < letters.len() {
+                    start = letters[word].x
+                }
+                for letter in letters[word..letters.len()] {
+                    moved.push(Letter(face: letter.face, glyph: letter.glyph, x: letter.x - start, width: letter.width, is_space: letter.is_space))
+                }
+                letters = moved
+                x -= start
+                word = 0
+            }
+            next.x = x
+            x += next.width
+            last = next.glyph
+            letters.push(next)
+            if character == 32 {
+                word = letters.len()
+            }
+        }
+        rows.push(row(letters))
+        return rows
+    }
+
+    // How wide a text in one row is.
+    pub fn width(mut self, text: str, size: float, weight: int) -> float {
+        return self.rows(text, size, weight, 1000000.0)[0].width
+    }
+}
+
+pub fn writer() -> Writer {
+    return Writer(fonts: List[font.Font](), places: [NOT_OPENED, NOT_OPENED, NOT_OPENED, NOT_OPENED])
+}
+
+fn row(own letters: List[Letter]) -> Row {
+    var width = 0.0
+    // Spaces at the end don't count, or a centered row would stand too far left.
+    for letter in letters {
+        if not letter.is_space {
+            width = letter.x + letter.width
+        }
+    }
+    return Row(letters: letters, width: width)
+}

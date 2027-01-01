@@ -15,6 +15,11 @@ pub fn fits(want: &Ty, got: &Ty) -> bool {
     want == got || *got == Ty::Never || want.has_error() || got.has_error()
 }
 
+/// The same type, or the same one with parts that aren't known yet.
+fn same_kind(a: &Ty, b: &Ty) -> bool {
+    a == b || matches!((a, b), (Ty::Named(a, _), Ty::Named(b, _)) if a == b)
+}
+
 /// The parts of `a + b + c`.
 fn chain<'t>(tree: &'t ast::Expr, parts: &mut Vec<&'t ast::Expr>) {
     match &tree.kind {
@@ -42,7 +47,7 @@ impl Checker<'_> {
     }
 
     /// The value of a constant, checked on first use.
-    fn constant(&mut self, index: usize) -> Value {
+    pub fn constant(&mut self, index: usize) -> Value {
         let Constant { module, tree, value, running, name } = &self.constants[index];
         if let Some(value) = value {
             return value.clone();
@@ -66,11 +71,14 @@ impl Checker<'_> {
             locals: Vec::new(),
             scopes: vec![Vec::new()],
             loops: 0,
-            allow_unsafe: false,
+            marked: Vec::new(),
+            mark_used: false,
             declaring: None,
             closure: None,
             outside: 0..0,
             used: std::collections::BTreeMap::new(),
+            to_threads: false,
+            on_thread: false,
         };
         let value = checker.value(&tree, None);
         fn fixed(value: &Value) -> bool {
@@ -132,9 +140,9 @@ impl FunctionChecker<'_, '_> {
 
     /// Reports a value of the wrong type with the most exact fix there is.
     pub fn mismatch(&mut self, value: &Value, want: &Ty) {
-        let wanted = self.c.show(want);
+        let wanted = self.show(want);
         let text = self.c.sources.text(value.span).to_string();
-        let wrong = format!("expected {}, found {}", self.c.a(want), self.c.a(&value.ty));
+        let wrong = format!("expected {}, found {}", self.a(want), self.a(&value.ty));
         if let Ty::Named(id, args) = &value.ty
             && *id == self.c.prelude_type("MapEntry")
             && let Some(i) = args.iter().position(|a| fits(want, a))
@@ -143,13 +151,25 @@ impl FunctionChecker<'_, '_> {
             self.error(Diagnostic::with_edit("type-mismatch", value.span, wrong, value.span.after(), part));
             return;
         }
+        if let (Some(wanted), Some(found)) = (self.c.arguments_of(want, "Result"), self.c.arguments_of(&value.ty, "Result"))
+            && fits(&wanted[0], &found[0])
+            && let Some(conversion) = self.conversion(&found[1], &wanted[1])
+        {
+            let error = Diagnostic::with_edit("type-mismatch", value.span, wrong, value.span.after(), conversion);
+            self.error(self.with_use(error, &found[1]));
+            return;
+        }
         let result_error = self.c.arguments_of(&value.ty, "Result").map(|a| a[1].clone());
         let inner = self.c.arguments_of(&value.ty, "Option").or(self.c.arguments_of(&value.ty, "Result")).map(|a| a[0].clone());
         let edit = match want {
             Ty::F64 | Ty::F32 if matches!(value.kind, ValueKind::Int(_)) => Some(format!("{text}.0")),
             _ if want.is_number() && value.ty.is_number() => Some(format!("{wanted}({text})")),
+            Ty::Str if value.ty == Ty::List(Rc::new(Ty::Int(IntType::U8))) => None,
+            Ty::List(of) if value.ty == Ty::Str && **of == Ty::Int(IntType::U8) => Some(format!("{text}.bytes()")),
             Ty::Str if self.c.satisfies(&value.ty, self.c.prelude_interface("Show"), &self.generics) => Some(self.text_of(&[value])),
             Ty::Bool if value.ty.is_int() => Some(format!("{text} != 0")),
+            Ty::List(of) if same_kind(of, &value.ty) => Some(format!("[{text}]")),
+            _ if let Some(wrapper) = self.wrapper(want, &value.ty) => Some(format!("{wrapper}({text})")),
             _ if self.c.arguments_of(want, "Option").is_some_and(|a| fits(&a[0], &value.ty)) => Some(format!("some({text})")),
             _ if self.c.arguments_of(want, "Result").is_some_and(|a| fits(&a[0], &value.ty)) => Some(format!("ok({text})")),
             _ if self.c.arguments_of(want, "Result").is_some_and(|a| fits(&a[1], &value.ty)) => Some(format!("err({text})")),
@@ -157,6 +177,9 @@ impl FunctionChecker<'_, '_> {
         };
         let error = match edit {
             Some(edit) => Diagnostic::with_edit("type-mismatch", value.span, wrong, value.span, edit),
+            None if *want == Ty::Str && matches!(value.ty, Ty::List(_)) => {
+                Diagnostic::new("type-mismatch", value.span, wrong, format!("read the bytes as text with `unicode.repair({text})` from `std.unicode`"))
+            }
             None if inner.is_some_and(|i| fits(want, &i)) => {
                 let same_error = result_error.as_ref().is_some_and(|e| self.c.arguments_of(&self.result, "Result").is_some_and(|a| a[1] == *e));
                 if same_error || result_error.is_none() && self.c.arguments_of(&self.result, "Option").is_some() {
@@ -169,7 +192,14 @@ impl FunctionChecker<'_, '_> {
                 let method = if want.is_float() { "parse_float" } else { "parse_int" };
                 Diagnostic::new("type-mismatch", value.span, wrong, format!("write `{text}.{method}()`, which gives a `Result` because the text may not be a number"))
             }
-            None => Diagnostic::new("type-mismatch", value.span, wrong, format!("use a value of type `{wanted}` here")),
+            None => {
+                let fix = match (self.fitting_signature(value, want), self.first_variant(want)) {
+                    (Some(signature), _) => format!("declare it as `{signature}`"),
+                    (None, Some(variant)) if matches!(value.ty, Ty::Function(_)) => format!("write the value itself here instead of a function, such as `{variant}`"),
+                    _ => format!("use a value of type `{wanted}` here"),
+                };
+                Diagnostic::new("type-mismatch", value.span, wrong, fix)
+            }
         };
         self.error(error);
     }
@@ -196,11 +226,12 @@ impl FunctionChecker<'_, '_> {
             ExprKind::Call(callee, args) => self.call(callee, args, want, span),
             ExprKind::Try(of) => self.try_value(of, span),
             ExprKind::Unsafe(of) => {
-                self.allow_unsafe = true;
+                let before = (std::mem::replace(&mut self.marked, crate::calls::chain(of)), std::mem::take(&mut self.mark_used));
                 let value = self.value(of, want);
-                if std::mem::take(&mut self.allow_unsafe) {
+                if !self.mark_used && !value.ty.has_error() {
                     self.needless_unsafe(span, of.span);
                 }
+                (self.marked, self.mark_used) = before;
                 value
             }
             ExprKind::List(items) => self.list_literal(items, want, span),
@@ -215,7 +246,7 @@ impl FunctionChecker<'_, '_> {
                 let value = self.value(of, want);
                 let unsigned = matches!(value.ty, Ty::Int(int) if !int.signed());
                 if (!value.ty.is_number() || unsigned) && !value.ty.has_error() {
-                    let wrong = format!("{} can't be negative", self.c.a(&value.ty));
+                    let wrong = format!("{} can't be negative", self.a(&value.ty));
                     let fix = if unsigned { "convert it first: `-int(...)`" } else { "use a number here" };
                     self.error(Diagnostic::new("type-mismatch", span, wrong, fix));
                     return self.failed(span);
@@ -233,7 +264,7 @@ impl FunctionChecker<'_, '_> {
         }
     }
 
-    pub fn needless_unsafe(&mut self, span: Span, inner: Span) {
+    fn needless_unsafe(&mut self, span: Span, inner: Span) {
         let word = span.to(inner.before());
         let word = Span { end: inner.start, ..word };
         self.error(Diagnostic::with_edit("unsafe", span, "`unsafe` is only for calls to C and for reading or writing through a `Ptr`", word, ""));
@@ -265,7 +296,7 @@ impl FunctionChecker<'_, '_> {
                     let value = self.value(tree, None);
                     let show = self.c.prelude_interface("Show");
                     if !self.c.satisfies(&value.ty, show, &self.generics) {
-                        let wrong = format!("{} can't stand in a text, it doesn't support `Show`", self.c.a(&value.ty));
+                        let wrong = format!("{} can't stand in a text, it doesn't support `Show`", self.a(&value.ty));
                         let fix = self.c.how_to_support(&value.ty, "Show");
                         self.error(Diagnostic::new("interface", value.span, wrong, fix));
                     }
@@ -288,10 +319,81 @@ impl FunctionChecker<'_, '_> {
                     let id = self.c.prelude_type(if i < 2 { "Option" } else { "Result" });
                     return self.variant(id, None, i % 2, None, want, span);
                 }
-                self.unknown(name, span);
+                if !self.reports_short_variant(name, want, span) {
+                    self.unknown(name, span);
+                }
                 self.failed(span)
             }
         }
+    }
+
+    /// Reports an unknown name that is a variant of the type that is wanted here.
+    pub fn reports_short_variant(&mut self, name: &str, want: Option<&Ty>, span: Span) -> bool {
+        let Some((_, path)) = want.and_then(|ty| self.variant_path(ty, name)) else { return false };
+        let wrong = format!("there is no `{name}` here; the variant is written `{path}`");
+        self.error(Diagnostic::with_edit("unknown-name", span, wrong, span, path));
+        true
+    }
+
+    /// A type as the program has to write it here, such as `net.Error`.
+    pub fn show(&self, ty: &Ty) -> String {
+        self.c.written(self.module, ty)
+    }
+
+    /// The same with its article, for messages: "an `int`".
+    pub fn a(&self, ty: &Ty) -> String {
+        crate::program::with_article(&self.show(ty))
+    }
+
+    /// The variant of an enum that holds just a value of this type: `json.Value.Text` for a `str`.
+    fn wrapper(&self, want: &Ty, inner: &Ty) -> Option<String> {
+        let Ty::Named(id, args) = want else { return None };
+        let Shape::Enum(variants) = &self.c.program.type_def(*id).shape else { return None };
+        let mut fitting = variants.iter().filter(|v| v.fields.len() == 1 && v.fields[0].substitute(args) == *inner);
+        let only = fitting.next().filter(|_| fitting.next().is_none())?;
+        self.variant_path(want, &only.name).map(|(_, path)| path)
+    }
+
+    /// What turns one error into another, when that is clear: `.map_err(...)`.
+    fn conversion(&self, from: &Ty, to: &Ty) -> Option<String> {
+        if let Some(wrapper) = self.wrapper(to, from) {
+            return Some(format!(".map_err({wrapper})"));
+        }
+        let shows = *to == Ty::Str && self.c.satisfies(from, self.c.prelude_interface("Show"), &self.generics);
+        let name = ["e", "error", "e2"].into_iter().find(|n| self.find(n).is_none())?;
+        shows.then(|| format!(".map_err(fn(own {name}: {}) -> str {{ return \"{{{name}}}\" }})", self.show(from)))
+    }
+
+    /// Adds the line with `use` that a fix needs when it names this type.
+    fn with_use(&self, error: Diagnostic, ty: &Ty) -> Diagnostic {
+        let Some(module) = self.c.unused_module(self.module, ty) else { return error };
+        let top = Span { start: 0, end: 0, ..error.span };
+        let line = format!("use std.{module}\n");
+        error.edit(top, line)
+    }
+
+    fn first_variant(&self, ty: &Ty) -> Option<String> {
+        let Ty::Named(id, _) = ty else { return None };
+        let Shape::Enum(variants) = &self.c.program.type_def(*id).shape else { return None };
+        let name = variants.first()?.name.clone();
+        self.variant_path(ty, &name).map(|(_, path)| path)
+    }
+
+    /// How a function has to be declared so that it fits where it is passed to.
+    fn fitting_signature(&self, value: &Value, want: &Ty) -> Option<String> {
+        let (ValueKind::Function(id, _), Ty::Function(wanted)) = (&value.kind, want) else { return None };
+        let f = self.c.program.function(*id);
+        if f.module != self.module || wanted.external || wanted.params.iter().any(|(_, ty)| ty.has_error()) {
+            return None;
+        }
+        let name = |i: usize, ty: &Ty| match (f.params.get(i), ty) {
+            (Some(param), _) => param.name.clone(),
+            (None, Ty::Named(id, _)) => self.c.program.type_def(*id).name.to_lowercase(),
+            _ => format!("value{}", i + 1),
+        };
+        let params: Vec<String> = wanted.params.iter().enumerate().map(|(i, (mode, ty))| format!("{}{}: {}", mode_word(*mode), name(i, ty), self.c.written(self.module, ty))).collect();
+        let result = if wanted.result == Ty::Unit { String::new() } else { format!(" -> {}", self.c.written(self.module, &wanted.result)) };
+        Some(format!("fn {}({}){result}", f.name, params.join(", ")))
     }
 
     fn definition(&mut self, definition: Definition, name: &str, want: Option<&Ty>, span: Span) -> Value {
@@ -341,7 +443,11 @@ impl FunctionChecker<'_, '_> {
     fn function_value(&mut self, id: FunctionId, want: Option<&Ty>, span: Span) -> Value {
         let f = self.c.program.function(id);
         let external = matches!(f.kind, FunctionKind::C { .. } | FunctionKind::Callback);
-        let params: Vec<(Mode, Ty)> = f.params.iter().map(|p| (p.mode, p.ty.clone())).collect();
+        let wanted = |i: usize, own: Mode, ty: &Ty| match want {
+            Some(Ty::Function(f)) => f.params.get(i).map(|p| p.0).filter(|mode| self.same_mode(*mode, own, ty)).unwrap_or(own),
+            _ => own,
+        };
+        let params: Vec<(Mode, Ty)> = f.params.iter().enumerate().map(|(i, p)| (wanted(i, p.mode, &p.ty), p.ty.clone())).collect();
         let ty = Ty::Function(Rc::new(FunctionType { external, params, result: f.result.clone() }));
         let (count, name, from) = (f.generics.len(), f.name.clone(), f.from);
         if from.is_some() {
@@ -420,7 +526,7 @@ impl FunctionChecker<'_, '_> {
             ExprKind::Member(of, name) => match &of.kind {
                 ExprKind::Name(module) => {
                     let target = self.c.modules[self.module].uses.get(module)?.0;
-                    self.c.lookup_in(target, name)
+                    self.c.lookup_in(self.module, target, name)
                 }
                 _ => None,
             },
@@ -437,7 +543,7 @@ impl FunctionChecker<'_, '_> {
             && self.find(module).is_none()
             && let Some((target, _)) = self.c.modules[self.module].uses.get(module).copied()
         {
-            return match self.c.lookup_in(target, name) {
+            return match self.c.lookup_in(self.module, target, name) {
                 Some(definition) => self.definition(definition, &name.text, want, span),
                 None => self.failed(span),
             };
@@ -445,8 +551,30 @@ impl FunctionChecker<'_, '_> {
         if self.names_type(of) {
             return self.variant_member(of, name, None, want, span);
         }
+        if self.reports_hidden_module(of, name) {
+            return self.failed(span);
+        }
         let value = self.value(of, None);
         self.field(value, name, span)
+    }
+
+    /// A variable with the name of a module hides it. Reports that when only the module has what is asked for.
+    pub fn reports_hidden_module(&mut self, of: &ast::Expr, name: &ast::Name) -> bool {
+        let ExprKind::Name(variable) = &of.kind else { return false };
+        let Some(id) = self.find(variable) else { return false };
+        let Some((target, _)) = self.c.modules[self.module].uses.get(variable) else { return false };
+        if !self.c.modules[*target].names.contains_key(&name.text) {
+            return false;
+        }
+        let ty = self.locals[id].ty.clone();
+        let has_field = matches!(&ty, Ty::Named(id, _) if matches!(&self.c.program.type_def(*id).shape, Shape::Struct(fields) if fields.iter().any(|f| f.name == name.text)));
+        if has_field || ty.has_error() || self.c.methods_of(&ty, &self.generics).0.iter().any(|(n, _)| *n == name.text) {
+            return false;
+        }
+        let wrong = format!("`{variable}` is a variable here and hides the module with the same name");
+        let fix = format!("rename the variable declared at {}", self.c.sources.start_of(self.locals[id].span));
+        self.error(Diagnostic::new("duplicate-name", of.span, wrong, fix));
+        true
     }
 
     /// `Enum.Variant`, with the arguments of a call when there is one.
@@ -480,6 +608,52 @@ impl FunctionChecker<'_, '_> {
         }
     }
 
+    /// Advice for something that a type of the library doesn't have, see `hints.rs`.
+    pub fn advice(&self, ty: &Ty, what: &str, text: &str) -> Option<String> {
+        let Ty::Named(id, _) = ty else { return None };
+        let def = self.c.program.type_def(*id);
+        if !self.c.modules[def.module].library {
+            return None;
+        }
+        crate::hints::advice(&def.name, what, text)
+    }
+
+    /// The message for a member that isn't there, when it belongs to what is inside the `Option` or `Result`, or to
+    /// what comes out of a request after it was sent.
+    pub fn inside(&self, value: &Value, name: &ast::Name, wrong: &str) -> Option<Diagnostic> {
+        let has = |ty: &Ty| {
+            let (methods, _) = self.c.methods_of(ty, &self.generics);
+            let mut names: Vec<String> = methods.into_iter().filter(|(_, id)| self.c.program.function(*id).public || self.same_module(self.c.program.function(*id).module)).map(|(n, _)| n).collect();
+            if let Ty::Named(id, _) = ty
+                && let def = self.c.program.type_def(*id)
+                && let Shape::Struct(fields) = &def.shape
+            {
+                names.extend(fields.iter().filter(|f| f.public || self.same_module(def.module)).map(|f| f.name.clone()));
+            }
+            suggestions::closest(&name.text, names.iter().map(String::as_str)).is_some()
+        };
+        let result = self.c.arguments_of(&value.ty, "Result");
+        if let Some(args) = result.clone().or(self.c.arguments_of(&value.ty, "Option")) {
+            let own = self.c.methods_of(&value.ty, &self.generics).0;
+            if suggestions::closest(&name.text, own.iter().map(|(n, _)| n.as_str())).is_some() || name.text == "unwrap" || !has(&args[0]) {
+                return None;
+            }
+            let passes = match &result {
+                Some(args) => self.c.arguments_of(&self.result, "Result").is_some_and(|r| r[1] == args[1]),
+                None => self.c.arguments_of(&self.result, "Option").is_some(),
+            };
+            return Some(if passes {
+                Diagnostic::with_edit("unknown-name", name.span, wrong, value.span.after(), "?")
+            } else {
+                Diagnostic::new("unknown-name", name.span, wrong, "take the value out first: with `match`, `.unwrap_or(...)` or `.expect(...)`")
+            });
+        }
+        let Ty::Named(id, _) = &value.ty else { return None };
+        let def = self.c.program.type_def(*id);
+        let first = matches!(name.text.as_str(), "expect" | "unwrap" | "unwrap_or" | "map_err" | "?");
+        (first && def.name == "Request" && self.c.modules[def.module].library).then(|| Diagnostic::with_edit("unknown-name", name.span, wrong, value.span.after(), ".send()"))
+    }
+
     /// What a program can use of a library type.
     pub fn public_members(&self, ty: &Ty) -> String {
         let methods = self.c.methods_of(ty, &self.generics).0;
@@ -509,11 +683,20 @@ impl FunctionChecker<'_, '_> {
                     }
                     return Value { kind: ValueKind::Field(Box::new(value), i), ty, span, owned: false };
                 }
-                names = fields.iter().map(|f| f.name.clone()).collect();
+                names = fields.iter().filter(|f| f.public || self.same_module(def.module)).map(|f| f.name.clone()).collect();
             }
         }
         let methods = self.c.methods_of(&value.ty, &self.generics).0;
-        let wrong = format!("{} has no field `{}`", self.c.a(&value.ty), name.text);
+        let wrong = format!("{} has no field `{}`", self.a(&value.ty), name.text);
+        let text = self.c.sources.text(value.span).to_string();
+        if let Some(fix) = self.advice(&value.ty, &name.text, &text) {
+            self.error(Diagnostic::new("unknown-name", name.span, wrong, fix));
+            return self.failed(span);
+        }
+        if let Some(error) = self.inside(&value, name, &wrong) {
+            self.error(error);
+            return self.failed(span);
+        }
         let error = if methods.iter().any(|(n, _)| *n == name.text) {
             let wrong = format!("`{}` is a method and has to be called", name.text);
             Diagnostic::with_edit("unknown-name", name.span, wrong, name.span.after(), "()")
@@ -549,7 +732,7 @@ impl FunctionChecker<'_, '_> {
         if let ExprKind::Range(start, end) = &arg.kind {
             let (start, end) = (self.expect(start, &Ty::INT), self.expect(end, &Ty::INT));
             if !matches!(list.ty, Ty::Str | Ty::List(_) | Ty::Error) {
-                let wrong = format!("only a `List` or a `str` has parts, not {}", self.c.a(&list.ty));
+                let wrong = format!("only a `List` or a `str` has parts, not {}", self.a(&list.ty));
                 self.error(Diagnostic::new("type-mismatch", span, wrong, "use a list or a text here"));
                 return self.failed(span);
             }
@@ -566,11 +749,11 @@ impl FunctionChecker<'_, '_> {
             Ty::Error => (Ty::Error, Ty::Error),
             other => {
                 let text = self.c.sources.text(list.span).to_string();
-                let wrong = format!("{} has no items to pick with `[ ]`", self.c.a(other));
+                let wrong = format!("{} has no items to pick with `[ ]`", self.a(other));
                 let i = self.c.sources.text(arg.span).to_string();
                 let fix = match other {
                     Ty::Str => format!("write `{text}[{i}..{i} + 1]` for one byte, or go through `{text}.chars()`"),
-                    _ => "use a `List`, a `Map` or a `Pool` here".to_string(),
+                    _ => self.advice(other, "[]", &text).unwrap_or("use a `List`, a `Map` or a `Pool` here".to_string()),
                 };
                 self.error(Diagnostic::new("type-mismatch", span, wrong, fix));
                 return self.failed(span);
@@ -586,7 +769,7 @@ impl FunctionChecker<'_, '_> {
             _ => None,
         };
         if items.is_empty() {
-            let text = item_type.as_ref().map_or("List[int]()".to_string(), |t| format!("List[{}]()", self.c.show(t)));
+            let text = item_type.as_ref().map_or("List[int]()".to_string(), |t| format!("List[{}]()", self.show(t)));
             self.error(Diagnostic::with_edit("one-form", span, "an empty list is written with its type", span, text));
             return self.failed(span);
         }
@@ -611,7 +794,7 @@ impl FunctionChecker<'_, '_> {
         if value.ty.has_error() || self.result.has_error() {
             return self.failed(span);
         }
-        let result = self.c.show(&self.result);
+        let result = self.show(&self.result);
         if let Some(args) = self.c.arguments_of(&value.ty, "Option") {
             if self.c.arguments_of(&self.result, "Option").is_none() {
                 let wrong = format!("`?` passes a missing value up, but this function returns `{result}`");
@@ -623,11 +806,15 @@ impl FunctionChecker<'_, '_> {
             return Value { kind: ValueKind::Try(Box::new(value)), ty: args[0].clone(), span, owned };
         }
         let Some(args) = self.c.arguments_of(&value.ty, "Result") else {
-            let wrong = format!("`?` needs a `Result` or an `Option`, but this is {}", self.c.a(&value.ty));
-            self.error(Diagnostic::with_edit("type-mismatch", sign, wrong, sign, ""));
+            let wrong = format!("`?` needs a `Result` or an `Option`, but this is {}", self.a(&value.ty));
+            let error = match self.inside(&value, &ast::Name { text: "?".to_string(), span: sign }, &wrong) {
+                Some(error) => Diagnostic { code: "type-mismatch", ..error },
+                None => Diagnostic::with_edit("type-mismatch", sign, wrong, sign, ""),
+            };
+            self.error(error);
             return value;
         };
-        let error_type = self.c.show(&args[1]);
+        let error_type = self.show(&args[1]);
         match self.c.arguments_of(&self.result, "Result") {
             None => {
                 let wrong = format!("`?` passes an error up, but this function returns `{result}`");
@@ -640,21 +827,11 @@ impl FunctionChecker<'_, '_> {
                 self.error(Diagnostic::new("type-mismatch", sign, wrong, fix));
             }
             Some(own) if own[1] != args[1] => {
-                let wrong = format!("this fails with `{error_type}`, but the function returns errors as `{}`", self.c.show(&own[1]));
-                let wrapper = match &own[1] {
-                    Ty::Named(id, type_args) => match &self.c.program.type_def(*id).shape {
-                        Shape::Enum(variants) => variants
-                            .iter()
-                            .find(|v| v.fields.len() == 1 && v.fields[0].substitute(type_args) == args[1])
-                            .map(|v| format!("{}.{}", self.c.show(&own[1]), v.name)),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                let error = match wrapper {
-                    Some(wrapper) => Diagnostic::with_edit("type-mismatch", sign, wrong, sign.before(), format!(".map_err({wrapper})")),
+                let wrong = format!("this fails with `{error_type}`, but the function returns errors as `{}`", self.show(&own[1]));
+                let error = match self.conversion(&args[1], &own[1]) {
+                    Some(conversion) => self.with_use(Diagnostic::with_edit("type-mismatch", sign, wrong, sign.before(), conversion), &args[1]),
                     None => {
-                        let fix = format!("turn the error into a `{}` before the `?` with `.map_err(f)`, where `f` is a function or an enum variant that takes a `{error_type}`", self.c.show(&own[1]));
+                        let fix = format!("turn the error into {} before the `?` with `.map_err(f)`, where `f` is a function or an enum variant that takes {}", self.a(&own[1]), self.a(&args[1]));
                         Diagnostic::new("type-mismatch", sign, wrong, fix)
                     }
                 };
@@ -710,7 +887,7 @@ impl FunctionChecker<'_, '_> {
             return self.failed(span);
         }
         let sign = op.sign();
-        let (shown_a, shown_b) = (self.c.show(&a.ty), self.c.show(&b.ty));
+        let (shown_a, shown_b) = (self.show(&a.ty), self.show(&b.ty));
         if op == BinaryOp::Add && (a.ty == Ty::Str || b.ty == Ty::Str) {
             let wrong = "`+` is only for numbers; values are put into a text with `{ }`";
             let text = self.text_of(&[&a, &b]);
@@ -739,10 +916,7 @@ impl FunctionChecker<'_, '_> {
             return self.failed(span);
         }
         let problem = match op {
-            BinaryOp::Equal | BinaryOp::NotEqual => (!self.c.comparable(&a.ty, &mut Vec::new())).then(|| {
-                let what = if matches!(a.ty, Ty::Function(_)) { "functions have".to_string() } else { format!("{} holds a function, and functions have", self.c.a(&a.ty)) };
-                (format!("{what} no content that `{sign}` could compare"), "compare a name or number that you keep next to the function".to_string())
-            }),
+            BinaryOp::Equal | BinaryOp::NotEqual => (!self.c.comparable(&a.ty, &mut Vec::new())).then(|| self.c.why_not_comparable(&a.ty, &format!("`{sign}`"))),
             BinaryOp::Less | BinaryOp::LessEqual | BinaryOp::Greater | BinaryOp::GreaterEqual => {
                 let order = self.c.prelude_interface("Order");
                 (!self.c.satisfies(&a.ty, order, &self.generics)).then(|| {
@@ -750,11 +924,11 @@ impl FunctionChecker<'_, '_> {
                         Ty::Param(_, name) => format!("ask for it where `{name}` is declared: `[{name}: Order]`"),
                         _ => "compare a number or a text that belongs to each value, such as `a.age < b.age`".to_string(),
                     };
-                    (format!("{} has no order, so `{sign}` can't compare it", self.c.a(&a.ty)), fix)
+                    (format!("{} has no order, so `{sign}` can't compare it", self.a(&a.ty)), fix)
                 })
             }
-            _ if op.is_bitwise() => (!a.ty.is_int()).then(|| (format!("`{sign}` needs whole numbers, but this is {}", self.c.a(&a.ty)), "use `and`, `or` and `not` for bool values".to_string())),
-            _ => (!a.ty.is_number()).then(|| (format!("`{sign}` needs numbers, but this is {}", self.c.a(&a.ty)), "use numbers here, such as a field of the value".to_string())),
+            _ if op.is_bitwise() => (!a.ty.is_int()).then(|| (format!("`{sign}` needs whole numbers, but this is {}", self.a(&a.ty)), "use `and`, `or` and `not` for bool values".to_string())),
+            _ => (!a.ty.is_number()).then(|| (format!("`{sign}` needs numbers, but this is {}", self.a(&a.ty)), "use numbers here, such as a field of the value".to_string())),
         };
         if let Some((wrong, fix)) = problem {
             self.error(Diagnostic::new("type-mismatch", span, wrong, fix));
@@ -789,7 +963,7 @@ pub fn unify(pattern: &Ty, slots: &mut [Option<Ty>], actual: &Ty) -> bool {
                 true
             }
         },
-        (Ty::List(a), Ty::List(b)) | (Ty::Pool(a), Ty::Pool(b)) | (Ty::Id(a), Ty::Id(b)) | (Ty::Ptr(a), Ty::Ptr(b)) => unify(a, slots, b),
+        (Ty::List(a), Ty::List(b)) | (Ty::Pool(a), Ty::Pool(b)) | (Ty::Cell(a), Ty::Cell(b)) | (Ty::Id(a), Ty::Id(b)) | (Ty::Ptr(a), Ty::Ptr(b)) => unify(a, slots, b),
         (Ty::Named(a, xs), Ty::Named(b, ys)) => a == b && xs.iter().zip(ys.iter()).all(|(x, y)| unify(x, slots, y)),
         (Ty::Function(a), Ty::Function(b)) => {
             a.external == b.external

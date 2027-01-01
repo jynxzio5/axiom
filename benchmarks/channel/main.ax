@@ -1,0 +1,21 @@
+// Sends 5 million messages to another thread.
+
+use std.thread
+
+fn main() {
+    let numbers = thread.Channel[int]()
+    let sender = numbers.clone()
+    let work = thread.start(own fn() -> bool {
+        for i in 0..5_000_000 {
+            sender.send(i)
+        }
+        sender.close()
+        return true
+    })
+    var sum = 0
+    for number in numbers {
+        sum += number
+    }
+    work.wait()
+    print("{sum}")
+}

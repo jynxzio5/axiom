@@ -1,0 +1,100 @@
+// Changes the text of an input.
+
+pub struct Edit {
+    pub letters: List[str]
+    pub caret: int
+    // The other end of what is selected; the same as `caret` when nothing is.
+    pub anchor: int
+
+    pub fn text(self) -> str {
+        return self.letters.join("")
+    }
+
+    fn start(self) -> int {
+        return self.caret.min(self.anchor)
+    }
+
+    fn end(self) -> int {
+        return self.caret.max(self.anchor)
+    }
+
+    pub fn selected(self) -> str {
+        return self.letters[self.start()..self.end()].join("")
+    }
+
+    // Puts a text in the place of what is selected.
+    pub fn replace(mut self, text: str) {
+        let rest = self.letters[self.end()..self.letters.len()].clone()
+        var letters = self.letters[0..self.start()].clone()
+        for letter in text.chars() {
+            // An input has one row.
+            if letter == "\n" or letter == "\t" {
+                letters.push(" ")
+            } else if letter != "\r" {
+                letters.push(letter.clone())
+            }
+        }
+        self.caret = letters.len()
+        for letter in rest {
+            letters.push(letter.clone())
+        }
+        self.letters = letters
+        self.anchor = self.caret
+    }
+
+    // Moves the caret. With `select`, everything on the way is selected.
+    pub fn move_to(mut self, place: int, select: bool) {
+        self.caret = place.max(0).min(self.letters.len())
+        if not select {
+            self.anchor = self.caret
+        }
+    }
+
+    // Deletes what is selected, or otherwise everything up to `place`.
+    pub fn delete(mut self, place: int) {
+        if self.caret == self.anchor {
+            self.move_to(place, true)
+        }
+        self.replace("")
+    }
+
+    pub fn word_left(self) -> int {
+        var at = self.caret
+        while at > 0 and self.letters[at - 1] == " " {
+            at -= 1
+        }
+        while at > 0 and self.letters[at - 1] != " " {
+            at -= 1
+        }
+        return at
+    }
+
+    pub fn word_right(self) -> int {
+        var at = self.caret
+        while at < self.letters.len() and self.letters[at] != " " {
+            at += 1
+        }
+        while at < self.letters.len() and self.letters[at] == " " {
+            at += 1
+        }
+        return at
+    }
+
+    pub fn select_word(mut self) {
+        var start = self.caret
+        while start > 0 and self.letters[start - 1] != " " {
+            start -= 1
+        }
+        var end = self.caret
+        while end < self.letters.len() and self.letters[end] != " " {
+            end += 1
+        }
+        self.anchor = start
+        self.caret = end
+    }
+}
+
+pub fn edit(text: str, caret: int, anchor: int) -> Edit {
+    let letters = text.chars()
+    return Edit(caret: caret.min(letters.len()), anchor: anchor.min(letters.len()), letters: letters)
+}

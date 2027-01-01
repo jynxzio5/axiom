@@ -55,7 +55,7 @@ fn operators_bind_in_the_usual_order() {
 fn the_examples_of_the_spec_parse() {
     let spec = include_str!("../../../../docs/spec/SPEC.md").replace("\r\n", "\n");
     let examples: Vec<&str> = spec.split("```axiom\n").skip(1).map(|rest| rest.split("```").next().unwrap()).collect();
-    assert_eq!(examples.len(), 9);
+    assert_eq!(examples.len(), 11);
     for example in examples {
         assert!(!tree(example).items.is_empty());
     }

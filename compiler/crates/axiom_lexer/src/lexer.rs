@@ -1,15 +1,17 @@
 use crate::{TextPart, Token, TokenKind};
 use axiom_diagnostics::{Diagnostic, FileId, SourceMap, Span};
 
-/// Reads a whole file. Always returns tokens, ending in `End`, even when there are errors.
+/// Reads a whole file. Always returns tokens, ending in `End`, even when there are errors. When the rest of the file
+/// can't be read in a sensible way, `End` comes earlier.
 pub fn lex(sources: &SourceMap, file: FileId) -> (Vec<Token>, Vec<Diagnostic>) {
     let text = &sources.get(file).text;
     let mut lexer = Lexer { text, file, at: if text.starts_with('\u{feff}') { 3 } else { 0 }, errors: Vec::new() };
     let mut tokens = lexer.tokens(false);
+    let end = lexer.text.len();
     if !matches!(tokens.last(), None | Some(Token { kind: TokenKind::Newline, .. })) {
-        tokens.push(Token { kind: TokenKind::Newline, span: Span::new(file, text.len(), text.len()) });
+        tokens.push(Token { kind: TokenKind::Newline, span: Span::new(file, end, end) });
     }
-    tokens.push(Token { kind: TokenKind::End, span: Span::new(file, text.len(), text.len()) });
+    tokens.push(Token { kind: TokenKind::End, span: Span::new(file, end, end) });
     (tokens, lexer.errors)
 }
 
@@ -239,10 +241,29 @@ impl Lexer<'_> {
     }
 
     /// Whether a text without an end on this line was meant to go over several lines: the next line
-    /// with a `"` has an odd number of them.
+    /// with a `"` has an odd number of them. Those inside of `{ }` or after a backslash don't count.
     fn closes_later(&self) -> bool {
-        let line = self.text[self.at..].lines().skip(1).find(|line| line.contains('"'));
-        line.is_some_and(|line| line.matches('"').count() % 2 == 1)
+        let quotes = |line: &str| {
+            let (mut count, mut depth, mut escaped) = (0, 0usize, false);
+            for c in line.chars() {
+                match c {
+                    _ if escaped => escaped = false,
+                    '\\' => escaped = true,
+                    '{' => depth += 1,
+                    '}' => depth = depth.saturating_sub(1),
+                    '"' if depth == 0 => count += 1,
+                    _ => {}
+                }
+            }
+            count
+        };
+        self.text[self.at..].lines().skip(1).map(quotes).find(|&count| count > 0).is_some_and(|count| count % 2 == 1)
+    }
+
+    /// Whether the next line starts like no line of a program, so that it must belong to a text.
+    fn text_follows(&self) -> bool {
+        let line = self.text[self.at..].lines().skip(1).map(str::trim_start).find(|line| !line.is_empty());
+        line.is_some_and(|line| line.starts_with(['<', '>', '\\', '#', '*', '|', '$', '%', '@', ';', ':', ',', '?']))
     }
 
     fn text_literal(&mut self) -> TokenKind {
@@ -251,6 +272,7 @@ impl Lexer<'_> {
         let mut parts = Vec::new();
         let mut text = String::new();
         let mut several_lines = false;
+        let triple = self.rest().starts_with("\"\"");
         loop {
             let at = self.at;
             if self.peek() == Some('\n') && (several_lines || self.closes_later()) {
@@ -261,6 +283,13 @@ impl Lexer<'_> {
             }
             let Some(c) = self.peek().filter(|&c| c != '\n') else {
                 let span = self.span(start);
+                if triple || self.text_follows() {
+                    // Nobody can tell where it ends, so everything after it would only cause messages without sense.
+                    let fix = "put the lines into a list: `[\"first\", \"second\"].join(\"\\n\")`; a quote inside a text is written `\\\"`, and `{` is written `{{`";
+                    self.errors.push(Diagnostic::new("text", span, "a text stays on one line", fix));
+                    self.text = &self.text[..self.at];
+                    break;
+                }
                 let wrong = "this text has no closing `\"` on its line";
                 let fix = "close the text on this line (a line break inside a text is written `\\n`)";
                 self.errors.push(Diagnostic::new("text", span, wrong, fix).edit(span.after(), "\""));
@@ -341,8 +370,13 @@ impl Lexer<'_> {
             }
             c => {
                 let span = self.span(at);
+                let wrong = format!("`\\{c}` has no meaning in a text");
                 let fix = "use one of `\\n \\t \\r \\0 \\\" \\\\ \\u{1F600}`; a plain backslash is written `\\\\`";
-                self.errors.push(Diagnostic::new("text", span, format!("`\\{c}` has no meaning in a text"), fix));
+                self.errors.push(match c {
+                    '{' | '}' => Diagnostic::with_edit("text", span, wrong, span, format!("{c}{c}")),
+                    '\'' => Diagnostic::with_edit("text", span, wrong, span, "'"),
+                    _ => Diagnostic::new("text", span, wrong, fix),
+                });
             }
         }
     }

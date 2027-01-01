@@ -12,7 +12,7 @@
 12: panic at bugs.ax:52:17: 1e30 doesn't fit into int
 13: panic at bugs.ax:55:17: an int can only be shifted by 0 to 63 bits
 14: panic at bugs.ax:58:9: this is "höhe"
-15: panic at bugs.ax:61:17: needs a number
+15: panic at bugs.ax:61:17: needs a number: "x" is not a number
 16: panic at bugs.ax:64:9: index 3 is outside the list, which has 3 items
 17: panic at bugs.ax:71:15: this id is outdated, its value was removed from the pool
 18: panic at bugs.ax:74:17: the result of `/` doesn't fit into int

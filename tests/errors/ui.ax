@@ -1,0 +1,32 @@
+use std.ui
+
+struct App {
+    count: int
+}
+
+enum Message {
+    Add
+    Name(str)
+}
+
+fn view(app: App) -> ui.View[Message] {
+    return ui.column([
+        ui.text(app.count),
+        ui.button("Add", fn() { app.count += 1 }),
+        ui.input("x", Message.Name),
+        ui.label("hi"),
+        ui.button("Add", Add),
+        ui.text("x").padding(8),
+        ui.column(ui.text("one")),
+    ])
+}
+
+fn update(mut app: App, message: Message) {
+    match message {
+        Message.Add => app.count += 1
+    }
+}
+
+fn main() {
+    ui.run("x", 100, 100, App(count: 0), view, update)
+}

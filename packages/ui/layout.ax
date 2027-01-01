@@ -1,0 +1,301 @@
+// Decides where everything in the window goes. Sizes are in units that are as large on every screen.
+
+use std.ui.gpu
+use std.ui.item
+use std.ui.text
+
+pub const ROW_HEIGHT = 1.4
+pub const CHECK = 18.0
+pub const SWITCH = 38.0
+pub const SWITCH_HEIGHT = 22.0
+pub const CONTROL = 34.0
+pub const KNOB = 16.0
+
+struct Size {
+    width: float
+    height: float
+}
+
+pub struct Plan {
+    // One of each for every it.
+    pub areas: List[gpu.Area]
+    // The item that scrolls and contains this one, or -1.
+    pub holders: List[int]
+    pub rows: List[List[text.Row]]
+    // How high the content of a scrolling item is.
+    pub contents: List[float]
+    sizes: List[Size]
+    asked: List[float]
+
+    // Puts everything into a window of this size. `scrolled` says for each item how far its content is moved up.
+    pub fn arrange(mut self, items: List[item.Item], mut writer: text.Writer, width: float, height: float, scrolled: List[float]) {
+        self.clear()
+        for _ in items {
+            self.areas.push(gpu.Area(x: 0.0, y: 0.0, width: 0.0, height: 0.0))
+            self.holders.push(-1)
+            self.rows.push(List[text.Row]())
+            self.contents.push(0.0)
+            self.sizes.push(Size(width: 0.0, height: 0.0))
+            self.asked.push(-1.0)
+        }
+        self.place(items, mut writer, 0, gpu.Area(x: 0.0, y: 0.0, width: width, height: height), -1, scrolled)
+    }
+
+    fn clear(mut self) {
+        self.areas.clear()
+        self.holders.clear()
+        self.rows.clear()
+        self.contents.clear()
+        self.sizes.clear()
+        self.asked.clear()
+    }
+
+    // The part of the window in which an item can be seen.
+    pub fn visible(self, index: int) -> gpu.Area {
+        var part = self.areas[index]
+        var holder = self.holders[index]
+        while holder >= 0 {
+            part = part.shared(self.areas[holder])
+            holder = self.holders[holder]
+        }
+        return part
+    }
+
+    // Moves the content of a scrolling it.
+    pub fn move_content(mut self, items: List[item.Item], index: int, distance: float) {
+        for i in index + 1..items[index].end {
+            self.areas[i].y += distance
+        }
+    }
+
+    // How much room an item needs if it gets at most this width.
+    fn measure(mut self, items: List[item.Item], mut writer: text.Writer, index: int, width: float) -> Size {
+        if self.asked[index] == width {
+            return self.sizes[index]
+        }
+        let it = items[index]
+        var most = width
+        match it.width {
+            some(fixed) => most = fixed
+            none => {}
+        }
+        var size = self.content_size(items, mut writer, index, most)
+        match it.width {
+            some(fixed) => size.width = fixed
+            none => {}
+        }
+        match it.height {
+            some(fixed) => size.height = fixed
+            none => {}
+        }
+        self.sizes[index] = size
+        self.asked[index] = width
+        return size
+    }
+
+    fn content_size(mut self, items: List[item.Item], mut writer: text.Writer, index: int, width: float) -> Size {
+        let it = items[index]
+        let inside = it.space_inside()
+        match it.kind {
+            item.Kind.Text => {
+                let rows = writer.rows(it.text, it.size, it.weight, (width - 2.0 * inside).max(0.0))
+                var widest = 0.0
+                for row in rows {
+                    widest = widest.max(row.width)
+                }
+                // Rounded up, so that the same text fits into the width it asked for.
+                return Size(width: widest.ceil() + 2.0 * inside, height: (float(rows.len()) * it.size * ROW_HEIGHT).ceil() + 2.0 * inside)
+            }
+            item.Kind.Button => return Size(width: (writer.width(it.text, it.size, 1) + 28.0).ceil(), height: CONTROL)
+            item.Kind.Input => return Size(width: 200.0, height: CONTROL + 2.0)
+            item.Kind.Check => return Size(width: labelled(mut writer, it, CHECK), height: 24.0)
+            item.Kind.Switch => return Size(width: labelled(mut writer, it, SWITCH), height: 24.0)
+            item.Kind.Slider => return Size(width: 160.0, height: 24.0)
+            item.Kind.Progress => return Size(width: 160.0, height: 6.0)
+            item.Kind.Line => return Size(width: 1.0, height: 1.0)
+            item.Kind.Space => return Size(width: 0.0, height: 0.0)
+            item.Kind.Choice => {
+                var total = 6.0
+                for option in it.options {
+                    total += option_width(mut writer, it, option)
+                }
+                return Size(width: total, height: CONTROL)
+            }
+            item.Kind.Row => {
+                let free = width - 2.0 * inside
+                let widths = self.row_widths(items, mut writer, index, free)
+                var total = 0.0
+                var highest = 0.0
+                var at = index + 1
+                for part in widths {
+                    if total > 0.0 or at > index + 1 {
+                        total += it.gap
+                    }
+                    total += part
+                    highest = highest.max(self.measure(items, mut writer, at, part).height)
+                    at = items[at].end
+                }
+                return Size(width: total + 2.0 * inside, height: highest + 2.0 * inside)
+            }
+            item.Kind.Scroll => {
+                let size = self.column_size(items, mut writer, index, width, inside)
+                return Size(width: size.width, height: size.height.min(120.0))
+            }
+            _ => return self.column_size(items, mut writer, index, width, inside)
+        }
+    }
+
+    fn column_size(mut self, items: List[item.Item], mut writer: text.Writer, index: int, width: float, inside: float) -> Size {
+        let free = (width - 2.0 * inside).max(0.0)
+        var widest = 0.0
+        var total = 0.0
+        var at = index + 1
+        while at < items[index].end {
+            let size = self.measure(items, mut writer, at, free)
+            widest = widest.max(size.width)
+            if at > index + 1 {
+                total += items[index].gap
+            }
+            total += size.height
+            at = items[at].end
+        }
+        return Size(width: widest + 2.0 * inside, height: total + 2.0 * inside)
+    }
+
+    // The widths of the items in a row: first those that know theirs, then the others share the rest.
+    fn row_widths(mut self, items: List[item.Item], mut writer: text.Writer, index: int, width: float) -> List[float] {
+        var rest = width
+        var growing = 0
+        var at = index + 1
+        while at < items[index].end {
+            if at > index + 1 {
+                rest -= items[index].gap
+            }
+            if items[at].can_grow() {
+                growing += 1
+            }
+            at = items[at].end
+        }
+        var widths = List[float]()
+        at = index + 1
+        while at < items[index].end {
+            if items[at].can_grow() {
+                widths.push(-1.0)
+            } else {
+                let needed = self.measure(items, mut writer, at, rest.max(0.0)).width
+                widths.push(needed)
+                rest -= needed
+            }
+            at = items[at].end
+        }
+        for i in 0..widths.len() {
+            if widths[i] < 0.0 {
+                widths[i] = rest.max(0.0) / float(growing)
+            }
+        }
+        return widths
+    }
+
+    fn place(mut self, items: List[item.Item], mut writer: text.Writer, index: int, area: gpu.Area, holder: int, scrolled: List[float]) {
+        let it = items[index]
+        self.areas[index] = area
+        self.holders[index] = holder
+        let inside = it.space_inside()
+        if it.kind == item.Kind.Text {
+            self.rows[index] = writer.rows(it.text, it.size, it.weight, area.width - 2.0 * inside)
+            return
+        }
+        if not it.is_container() {
+            return
+        }
+        let inner = gpu.Area(x: area.x + inside, y: area.y + inside, width: (area.width - 2.0 * inside).max(0.0), height: (area.height - 2.0 * inside).max(0.0))
+        if it.kind == item.Kind.Row {
+            self.place_row(items, mut writer, index, inner, holder, scrolled)
+            return
+        }
+        var held_by = holder
+        var top = inner.y
+        if it.kind == item.Kind.Scroll {
+            held_by = index
+            top -= scrolled[index]
+        }
+        self.place_column(items, mut writer, index, gpu.Area(x: inner.x, y: top, width: inner.width, height: inner.height), held_by, scrolled)
+    }
+
+    fn place_row(mut self, items: List[item.Item], mut writer: text.Writer, index: int, inner: gpu.Area, holder: int, scrolled: List[float]) {
+        var x = inner.x
+        var at = index + 1
+        for width in self.row_widths(items, mut writer, index, inner.width) {
+            let size = self.measure(items, mut writer, at, width)
+            var height = size.height
+            if items[at].height == none and (items[at].is_container() and items[at].kind != item.Kind.Row or items[at].kind == item.Kind.Line) {
+                height = inner.height
+            }
+            let y = match items[index].align {
+                item.Align.Start => inner.y + (inner.height - height) / 2.0
+                item.Align.Center => inner.y + (inner.height - height) / 2.0
+                item.Align.End => inner.y + inner.height - height
+            }
+            self.place(items, mut writer, at, gpu.Area(x: x, y: y, width: width, height: height), holder, scrolled)
+            x += width + items[index].gap
+            at = items[at].end
+        }
+    }
+
+    fn place_column(mut self, items: List[item.Item], mut writer: text.Writer, index: int, inner: gpu.Area, holder: int, scrolled: List[float]) {
+        var rest = inner.height
+        var growing = 0
+        var at = index + 1
+        while at < items[index].end {
+            if at > index + 1 {
+                rest -= items[index].gap
+            }
+            if items[at].can_grow() {
+                growing += 1
+            } else {
+                rest -= self.measure(items, mut writer, at, inner.width).height
+            }
+            at = items[at].end
+        }
+        var y = inner.y
+        at = index + 1
+        while at < items[index].end {
+            let size = self.measure(items, mut writer, at, inner.width)
+            var height = size.height
+            if items[at].can_grow() {
+                height = (rest / float(growing)).max(height)
+            }
+            var width = size.width.min(inner.width)
+            if items[at].width == none and items[at].is_wide() {
+                width = inner.width
+            }
+            let x = match items[index].align {
+                item.Align.Start => inner.x
+                item.Align.Center => inner.x + (inner.width - width) / 2.0
+                item.Align.End => inner.x + inner.width - width
+            }
+            self.place(items, mut writer, at, gpu.Area(x: x, y: y, width: width, height: height), holder, scrolled)
+            y += height + items[index].gap
+            at = items[at].end
+        }
+        if items[index].end > index + 1 {
+            y -= items[index].gap
+        }
+        self.contents[index] = y - inner.y
+    }
+}
+
+pub fn plan() -> Plan {
+    return Plan(areas: List[gpu.Area](), holders: List[int](), rows: List[List[text.Row]](), contents: List[float](), sizes: List[Size](), asked: List[float]())
+}
+
+fn labelled(mut writer: text.Writer, it: item.Item, control: float) -> float {
+    if it.text == "" {
+        return control
+    }
+    return (control + 10.0 + writer.width(it.text, it.size, 0)).ceil()
+}
+
+pub fn option_width(mut writer: text.Writer, it: item.Item, option: str) -> float {
+    return (writer.width(option, it.size, 1) + 26.0).ceil()
+}

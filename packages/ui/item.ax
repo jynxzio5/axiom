@@ -1,0 +1,151 @@
+// One thing in a window, without anything that depends on the program: what `ui.ax` hands to the other files.
+
+use std.ui.gpu
+
+pub enum Kind {
+    Text
+    Button
+    Input
+    Check
+    Switch
+    Slider
+    Choice
+    Progress
+    Line
+    Space
+    Row
+    Column
+    Card
+    Scroll
+}
+
+pub enum Look {
+    Normal
+    Primary
+    Danger
+    Quiet
+}
+
+pub enum Align {
+    Start
+    Center
+    End
+}
+
+pub struct Item {
+    pub kind: Kind
+    // What it says, or the text in an input.
+    pub text: str
+    // What an empty input shows.
+    pub hint: str
+    pub options: List[str]
+    // Where a slider or progress bar stands, 1 for a check that is on, or the number of the option.
+    pub value: float
+    pub low: float
+    pub high: float
+    pub size: float
+    pub weight: int
+    pub muted: bool
+    pub look: Look
+    pub align: Align
+    pub color: Option[gpu.Ink]
+    pub background: Option[gpu.Ink]
+    pub padding: Option[float]
+    pub radius: Option[float]
+    pub gap: float
+    pub width: Option[float]
+    pub height: Option[float]
+    pub grows: bool
+    pub wide: bool
+    pub disabled: bool
+    pub key: str
+    // Its place in the list of all items: the children come right behind it, and `end` is the first one after them.
+    pub end: int
+    // The same in every picture, so that the window remembers what belongs to it.
+    pub id: int
+
+    pub fn is_container(self) -> bool {
+        return match self.kind {
+            Kind.Row => true
+            Kind.Column => true
+            Kind.Card => true
+            Kind.Scroll => true
+            _ => false
+        }
+    }
+
+    // Whether the user can do something with it.
+    pub fn is_active(self) -> bool {
+        if self.disabled {
+            return false
+        }
+        return match self.kind {
+            Kind.Button => true
+            Kind.Input => true
+            Kind.Check => true
+            Kind.Switch => true
+            Kind.Slider => true
+            Kind.Choice => true
+            _ => false
+        }
+    }
+
+    // Whether it takes the whole width of its column, even if it needs less.
+    pub fn is_wide(self) -> bool {
+        if self.wide or self.is_container() {
+            return true
+        }
+        return match self.kind {
+            Kind.Input => true
+            Kind.Slider => true
+            Kind.Progress => true
+            Kind.Line => true
+            _ => false
+        }
+    }
+
+    pub fn can_grow(self) -> bool {
+        return self.grows or self.kind == Kind.Space
+    }
+
+    pub fn space_inside(self) -> float {
+        match self.padding {
+            some(padding) => return padding
+            none => {}
+        }
+        if self.kind == Kind.Card {
+            return 20.0
+        }
+        return 0.0
+    }
+}
+
+pub fn item(kind: Kind, text: str) -> Item {
+    return Item(
+        kind: kind.clone(),
+        text: text.clone(),
+        hint: "",
+        options: List[str](),
+        value: 0.0,
+        low: 0.0,
+        high: 1.0,
+        size: 14.0,
+        weight: 0,
+        muted: false,
+        look: Look.Normal,
+        align: Align.Start,
+        color: none,
+        background: none,
+        padding: none,
+        radius: none,
+        gap: 12.0,
+        width: none,
+        height: none,
+        grows: false,
+        wide: false,
+        disabled: false,
+        key: "",
+        end: 0,
+        id: 0,
+    )
+}

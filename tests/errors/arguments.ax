@@ -1,0 +1,19 @@
+fn first(mut xs: List[int]) -> int {
+    xs.clear()
+    return 1
+}
+
+fn add(mut n: int, by: int) {
+    n += by
+}
+
+fn eat(own xs: List[int]) -> int {
+    return xs.len()
+}
+
+fn main() {
+    var xs = [1, 2]
+    add(mut xs[0], first(mut xs))
+    var ys = [1, 2]
+    ys.push(eat(ys))
+}

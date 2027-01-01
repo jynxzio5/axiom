@@ -7,7 +7,7 @@ use axiom_ast::Mode;
 use axiom_check::types::Ty;
 
 /// Runtime functions that can stop the program and therefore get the place of the call.
-const WITH_PLACE: [&str; 2] = ["str.repeat", "panic"];
+const WITH_PLACE: [&str; 4] = ["str.repeat", "panic", "launch", "each"];
 
 impl Function<'_, '_> {
     #[allow(clippy::too_many_arguments)]
@@ -18,16 +18,31 @@ impl Function<'_, '_> {
             return result;
         }
         if let Some(method) = name.strip_prefix("List.") {
-            return self.list_method(method, &type_args[0], values, result, out, place);
+            return self.list_method(method, type_args, values, result, out, place);
         }
         if let Some(method) = name.strip_prefix("Pool.") {
             return self.pool_method(method, &type_args[0], values, out, place);
         }
+        if let Some(method) = name.strip_prefix("Cell.") {
+            return self.cell_method(method, type_args, values, result, out, place);
+        }
         if let Some(method) = name.strip_prefix("Ptr.") {
             return self.ptr_method(method, &type_args[0], values, out);
         }
+        if name == "reason" {
+            let out = out.expect("a text has an address");
+            self.store_empty(&Ty::Str, out);
+            if self.can_show(&type_args[0]) {
+                self.show_bytes(out, ": ");
+                self.show(out, &type_args[0], &values[0]);
+            }
+            return String::new();
+        }
         if name == "hash_of" {
             return self.hash_of(&type_args[0], &values[0]);
+        }
+        if let Some(result) = self.thread_function(name, type_args, values, out, place) {
+            return result;
         }
         if name == "str.len" {
             return self.load_i64(&values[0], LEN);
@@ -107,7 +122,7 @@ impl Function<'_, '_> {
     }
 
     /// Hands a value in memory to the caller: in a register, or copied to `out`.
-    fn hand_over(&mut self, ty: &Ty, at: &str, out: Option<&str>) -> String {
+    pub fn hand_over(&mut self, ty: &Ty, at: &str, out: Option<&str>) -> String {
         let value = self.load(ty, at);
         if let Some(out) = out
             && self.scalar(ty).is_none()
@@ -117,7 +132,8 @@ impl Function<'_, '_> {
         value
     }
 
-    fn list_method(&mut self, method: &str, item: &Ty, values: &[String], result: &Ty, out: Option<&str>, place: &str) -> String {
+    fn list_method(&mut self, method: &str, type_args: &[Ty], values: &[String], result: &Ty, out: Option<&str>, place: &str) -> String {
+        let item = &type_args[0];
         let (list, size) = (&values[0], self.size(item));
         match method {
             "len" => return self.load_i64(list, LEN),
@@ -173,13 +189,38 @@ impl Function<'_, '_> {
                 let empty = self.value(&format!("icmp eq ptr {items}, null"));
                 return self.value(&format!("select i1 {empty}, ptr {nothing}, ptr {items}"));
             }
-            "arrange" => {
-                self.g.declare("ax_list_arrange", "void", "ptr, ptr, i64");
-                self.line(&format!("call void @ax_list_arrange(ptr {list}, ptr {}, i64 {size})", values[1]));
-            }
+            "sort" => match item {
+                Ty::Str => self.sort_by_texts(list, list, size),
+                number => {
+                    self.g.declare("ax_sort_numbers", "void", "ptr, i64");
+                    self.line(&format!("call void @ax_sort_numbers(ptr {list}, i64 {})", self.number_kind(number)));
+                }
+            },
+            "sort_with" => match &type_args[1] {
+                Ty::Str => self.sort_by_texts(list, &values[1], size),
+                number => {
+                    self.g.declare("ax_sort_by_numbers", "void", "ptr, ptr, i64, i64");
+                    self.line(&format!("call void @ax_sort_by_numbers(ptr {list}, ptr {}, i64 {}, i64 {size})", values[1], self.number_kind(number)));
+                }
+            },
             other => unreachable!("the compiler doesn't know List.{other}"),
         }
         "0".to_string()
+    }
+
+    fn sort_by_texts(&mut self, list: &str, texts: &str, size: u64) {
+        self.g.declare("ax_sort_by_texts", "void", "ptr, ptr, i64");
+        self.line(&format!("call void @ax_sort_by_texts(ptr {list}, ptr {texts}, i64 {size})"));
+    }
+
+    /// What the runtime's `sorting.rs` has to know about a type of numbers.
+    fn number_kind(&self, ty: &Ty) -> u64 {
+        let size = self.size(ty).ilog2() as u64;
+        match ty {
+            Ty::Int(int) if int.signed() => size + 4,
+            Ty::Int(_) => size,
+            _ => size + 8,
+        }
     }
 
     fn pop(&mut self, list: &str, item: &Ty, size: u64, result: &Ty, out: Option<&str>) -> String {

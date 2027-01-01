@@ -1,9 +1,10 @@
 //! From a file to a finished program.
 
 use axiom_check::program::Program;
-use axiom_codegen::LinkInput;
+use axiom_codegen::{LinkInput, Written};
 use axiom_diagnostics::{Diagnostic, SourceMap};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 pub enum Problem {
     /// Mistakes in the program.
@@ -48,25 +49,49 @@ pub fn check(file: &str) -> Result<(SourceMap, Program), Problem> {
     if messages.is_empty() { Ok((sources, program)) } else { Err(Problem::Messages(sources, messages)) }
 }
 
+/// With `AXIOM_TIMES`, shows how long each step takes. For people who work on the compiler.
+struct Watch(Option<Instant>);
+
+impl Watch {
+    fn new() -> Watch {
+        Watch(std::env::var_os("AXIOM_TIMES").map(|_| Instant::now()))
+    }
+
+    fn tell(&mut self, step: &str) {
+        if let Watch(Some(start)) = self {
+            eprintln!("{:6.1} ms  {step}", start.elapsed().as_secs_f64() * 1000.0);
+            *start = Instant::now();
+        }
+    }
+}
+
 /// Builds `build/<name>.exe` next to the program and returns its path.
 pub fn build(file: &str) -> Result<PathBuf, Problem> {
+    let mut watch = Watch::new();
     let (sources, program) = check(file)?;
-    let (ir, libraries) = axiom_codegen::emit(&program, &sources)?;
+    watch.tell("check");
     let path = std::path::absolute(file).map_err(|e| format!("{file}: {e}"))?;
     let (folder, name) = (path.parent().unwrap_or(Path::new("")), path.file_stem().unwrap_or_default());
+    let own_libraries = folder.join("lib");
+    let Written { units, libraries, starts_c } = axiom_codegen::emit(&program, &sources, &own_libraries)?;
     let output = folder.join("build").join(name).with_extension("exe");
     let build = output.parent().unwrap_or(folder);
     std::fs::create_dir_all(build).map_err(|e| format!("{} can't be created: {e}", build.display()))?;
     // For people who work on the compiler.
     if std::env::var_os("AXIOM_KEEP_IR").is_some() {
-        std::fs::write(output.with_extension("ll"), &ir).map_err(|e| e.to_string())?;
+        for (i, unit) in units.iter().enumerate() {
+            std::fs::write(output.with_extension(if i == 0 { "ll".to_string() } else { format!("{i}.ll") }), unit).map_err(|e| e.to_string())?;
+        }
     }
-    let object = output.with_extension("obj");
-    axiom_codegen::compile(&ir, &object)?;
-    let own_libraries = folder.join("lib");
-    axiom_codegen::link(&LinkInput { object: &object, output: &output, runtime: &runtime()?, libraries: &libraries, own_libraries: own_libraries.clone() })?;
-    // The object file is only needed for linking; a leftover does no harm.
-    let _ = std::fs::remove_file(&object);
+    watch.tell(&format!("write LLVM IR, {} units", units.len()));
+    let objects = axiom_codegen::compile(&units, &output.with_extension("obj"))?;
+    watch.tell("LLVM");
+    axiom_codegen::link(&LinkInput { objects: &objects, output: &output, runtime: &runtime()?, libraries: &libraries, own_libraries: &own_libraries, starts_c, windowed: program.is_windowed() })?;
+    watch.tell("link");
+    // The object files are only needed for linking; a leftover does no harm.
+    for object in &objects {
+        let _ = std::fs::remove_file(object);
+    }
     copy_libraries(&own_libraries, build)?;
     Ok(output)
 }

@@ -1,0 +1,56 @@
+// Counts the prime numbers below a limit on all processor cores: `primes 1000000`.
+
+use std.env
+use std.thread
+
+// How many numbers one step of the work looks at.
+const STEP = 10_000
+
+struct Part {
+    start: int
+    end: int
+}
+
+fn is_prime(n: int) -> bool {
+    var divisor = 2
+    while divisor * divisor <= n {
+        if n % divisor == 0 {
+            return false
+        }
+        divisor += 1
+    }
+    return n >= 2
+}
+
+fn count(part: Part) -> int {
+    var found = 0
+    for n in part.start..part.end {
+        if is_prime(n) {
+            found += 1
+        }
+    }
+    return found
+}
+
+fn main() {
+    let args = env.args()
+    let limit = match args.get(0) {
+        some(text) => text.parse_int().unwrap_or(0)
+        none => 0
+    }
+    if limit < 1 {
+        eprint("usage: primes <limit>")
+        env.exit(1)
+    }
+    var parts = List[Part]()
+    var start = 0
+    while start < limit {
+        parts.push(Part(start: start, end: (start + STEP).min(limit)))
+        start += STEP
+    }
+    var total = 0
+    for found in thread.map(parts, count) {
+        total += found
+    }
+    print("{total} prime numbers below {limit}")
+}

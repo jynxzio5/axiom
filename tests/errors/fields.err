@@ -1,0 +1,48 @@
+error[borrow] fields.ax:25:9-25:12
+        page.add(line)
+        ^^^^
+wrong: `page` changes here while the loop still goes over it
+fix: collect the changes in a second list and make them after the loop, or count with `for i in 0..page.lines.len()`
+
+error[borrow] fields.ax:25:18-25:21
+        page.add(line)
+                 ^^^^
+wrong: the call changes `page`, so it can't use `line` at the same time
+fix: pass a copy: insert `.clone()` at 25:22
+
+error[borrow] fields.ax:28:9-28:18
+        page.lines.push("x")
+        ^^^^^^^^^^
+wrong: `page` changes here while the loop still goes over it
+fix: collect the changes in a second list and make them after the loop, or count with `for i in 0..page.lines.len()`
+
+error[borrow] fields.ax:29:15-29:18
+        print(line)
+              ^^^^
+wrong: `line` looks into `page`, which changes at 28:9
+fix: use `line` before that change, or change `page` later
+
+error[borrow] fields.ax:33:11-33:14
+    print(word)
+          ^^^^
+wrong: `word` looks into `page`, which changes at 32:5
+fix: keep a copy from the start: insert `.clone()` at 31:36
+
+error[borrow] fields.ax:36:11-36:15
+    print(first)
+          ^^^^^
+wrong: `first` looks into `page`, which changes at 35:5
+fix: keep a copy from the start: insert `.clone()` at 34:30
+
+error[borrow] fields.ax:39:11-39:14
+    print(line)
+          ^^^^
+wrong: `line` looks into `page`, which changes at 38:5
+fix: keep a copy from the start: insert `.clone()` at 37:29
+
+error[borrow] fields.ax:40:23-40:42
+    page.writer.write(page.writer.words[0])
+                      ^^^^^^^^^^^^^^^^^^^^
+wrong: the call changes `page`, so it can't use `page.writer.words[0]` at the same time
+fix: pass a copy: insert `.clone()` at 40:43
+

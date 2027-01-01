@@ -25,7 +25,7 @@ impl Checker<'_> {
                 let target = match known.get(&name) {
                     Some(target) => *target,
                     None => {
-                        let target = self.load_module(&name, used.span, load);
+                        let target = self.load_module(&name, used.span, self.modules[next].library, load);
                         known.insert(name.clone(), target);
                         target
                     }
@@ -58,18 +58,19 @@ impl Checker<'_> {
         }
     }
 
-    fn load_module(&mut self, name: &str, span: Span, load: &mut ModuleLoader) -> Option<usize> {
+    fn load_module(&mut self, name: &str, span: Span, library: bool, load: &mut ModuleLoader) -> Option<usize> {
         if let Some(part) = name.strip_prefix("std.") {
-            let Some(text) = library::module(part) else {
+            // The parts of a package are its own business.
+            let Some((path, text)) = library::module(part).filter(|_| library || !part.contains('.')) else {
                 let wrong = format!("the standard library has no module `{part}`");
-                let error = match suggestions::closest(part, library::MODULES) {
+                let error = match suggestions::closest(part, library::public_modules()) {
                     Some(found) => Diagnostic::with_edit("unknown-module", span, wrong, span, format!("use std.{found}")),
-                    None => Diagnostic::new("unknown-module", span, wrong, format!("use one of these: std.{}", library::MODULES.join(", std."))),
+                    None => Diagnostic::new("unknown-module", span, wrong, format!("use one of these: {}", library::public_modules().map(|m| format!("std.{m}")).collect::<Vec<_>>().join(", "))),
                 };
                 self.error(error);
                 return None;
             };
-            let file = self.sources.add(format!("std/{part}.ax"), text);
+            let file = self.sources.add(path, text);
             return Some(self.add_module(name.to_string(), file, true));
         }
         let Some((path, text)) = load(name) else {

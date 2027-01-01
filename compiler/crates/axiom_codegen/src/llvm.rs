@@ -3,6 +3,7 @@
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 type Handle = *mut c_void;
 
@@ -97,18 +98,43 @@ fn message(text: *mut c_char) -> String {
     if text.is_null() { String::new() } else { unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned() }
 }
 
-/// Checks and optimises LLVM IR and writes the object file.
-pub fn compile(ir: &str, object: &Path) -> Result<(), String> {
+/// LLVM goes deep into large functions.
+const STACK: usize = 64 * 1024 * 1024;
+
+/// Checks and optimises units of LLVM IR, as many at the same time as the processor can, and writes an object file for
+/// each. Returns their paths.
+pub fn compile(units: &[String], objects: &Path) -> Result<Vec<PathBuf>, String> {
     let llvm = Llvm::load(&llvm_folder()?.join("bin").join("LLVM-C.dll"))?;
-    let object = CString::new(object.to_string_lossy().into_owned()).map_err(|_| "the path contains a zero".to_string())?;
-    let mut error = null_mut();
-    // SAFETY: LLVM's functions are called as its documentation describes. Nothing is given back,
-    // because the compiler ends right after this.
+    // SAFETY: LLVM's functions are called as its documentation describes.
     unsafe {
         (llvm.LLVMInitializeX86TargetInfo)();
         (llvm.LLVMInitializeX86Target)();
         (llvm.LLVMInitializeX86TargetMC)();
         (llvm.LLVMInitializeX86AsmPrinter)();
+    }
+    let paths: Vec<PathBuf> = (0..units.len()).map(|i| if i == 0 { objects.to_path_buf() } else { objects.with_extension(format!("{i}.obj")) }).collect();
+    let next = AtomicUsize::new(0);
+    let work = || {
+        while let Some((unit, path)) = { let i = next.fetch_add(1, Ordering::Relaxed); units.get(i).zip(paths.get(i)) } {
+            compile_unit(&llvm, unit, path)?;
+        }
+        Ok(())
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(units.len());
+    let results: Vec<Result<(), String>> = std::thread::scope(|scope| {
+        let started: Vec<_> = (0..threads).map(|_| std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, work)).collect();
+        started.into_iter().map(|thread| thread.map_err(|e| format!("no thread can be started: {e}"))?.join().map_err(|_| "LLVM has stopped".to_string())?).collect()
+    });
+    results.into_iter().collect::<Result<(), String>>()?;
+    Ok(paths)
+}
+
+fn compile_unit(llvm: &Llvm, ir: &str, object: &Path) -> Result<(), String> {
+    let object = CString::new(object.to_string_lossy().into_owned()).map_err(|_| "the path contains a zero".to_string())?;
+    let mut error = null_mut();
+    // SAFETY: LLVM's functions are called as its documentation describes, and every unit has a context of its own.
+    // Nothing is given back, because the compiler ends right after this.
+    unsafe {
         let context = (llvm.LLVMContextCreate)();
         let buffer = (llvm.LLVMCreateMemoryBufferWithMemoryRangeCopy)(ir.as_ptr().cast(), ir.len(), c"program".as_ptr());
         let mut module = null_mut();

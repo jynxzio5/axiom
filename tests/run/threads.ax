@@ -1,0 +1,131 @@
+use std.thread
+
+struct Job {
+    name: str
+    size: int
+}
+
+fn slow_square(n: int) -> int {
+    thread.sleep(20 - n)
+    return n * n
+}
+
+fn main() {
+    // A result of a thread.
+    let words = ["a", "b", "c"]
+    let worker = thread.start(own fn() -> str { return words.join("-") })
+    print(worker.wait())
+
+    // Results stay in order.
+    let squares = thread.map([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], slow_square)
+    print("{squares}")
+    let factor = 3
+    let texts = thread.map(["x", "yy", "zzz"], fn(text: str) -> str { return text.repeat(factor) })
+    print("{texts}")
+    print("{thread.map(List[int](), slow_square)}")
+
+    // Messages.
+    let jobs = thread.Channel[Job]()
+    let results = thread.Channel[str]()
+    var workers = List[thread.Thread[int]]()
+    for _ in 0..4 {
+        let mine = jobs.clone()
+        let to = results.clone()
+        workers.push(thread.start(own fn() -> int {
+            var done = 0
+            for job in mine {
+                if job.size == 13 {
+                    continue
+                }
+                to.send("{job.name} {job.size}")
+                done += 1
+            }
+            return done
+        }))
+    }
+    for i in 0..100 {
+        jobs.send(Job(name: "job", size: i))
+    }
+    jobs.close()
+    var total = 0
+    for w in own workers {
+        total += w.wait()
+    }
+    results.close()
+    var all = List[str]()
+    for text in results {
+        all.push(text)
+    }
+    print("{total} {all.len()}")
+
+    // A shared value.
+    let hits = thread.Shared(0)
+    let names = thread.Shared(List[str]())
+    var counters = List[thread.Thread[Unit]]()
+    for i in 0..8 {
+        let mine = hits.clone()
+        let list = names.clone()
+        counters.push(thread.start(own fn() {
+            for _ in 0..10_000 {
+                mine.change(fn(mut n: int) { n += 1 })
+            }
+            list.change(fn(mut xs: List[str]) { xs.push("thread {i}") })
+        }))
+    }
+    counters.clear()
+    print("{hits.get()}")
+    var sorted = names.get()
+    sorted.sort()
+    print("{sorted}")
+
+    // `change` also returns something, and a copy of the value stays as it is.
+    let stock = thread.Shared(Map[str, int]())
+    stock.change(fn(mut s: Map[str, int]) { s.set("nails", 12) })
+    let before = stock.get()
+    let taken = stock.change(fn(mut s: Map[str, int]) -> Option[int] {
+        s["nails"] -= 5
+        return s.get("nails").clone()
+    })
+    print("{before} {taken == some(7)}")
+
+    // `break` leaves the loop over a channel, the rest stays in it.
+    let letters = thread.Channel[str]()
+    for letter in "abcd".chars() {
+        letters.send(letter)
+    }
+    letters.close()
+    for letter in letters {
+        if letter == "b" {
+            break
+        }
+        print(letter)
+    }
+    print("{letters.receive().expect("c is left")}{letters.receive().expect("d is left")} {letters.receive() == none}")
+
+    // A thread that nobody asks for its result is still waited for.
+    let last = thread.Channel[str]()
+    let to = last.clone()
+    later(to)
+    print("{last.receive().expect("sent before `later` ended")}")
+
+    // Different fields of a value can change in the same call.
+    var pair = Pair(left: [1, 2], right: [3])
+    move_last(mut pair.left, mut pair.right)
+    print("{pair.left} {pair.right}")
+}
+
+struct Pair {
+    left: List[int]
+    right: List[int]
+}
+
+fn move_last(mut from: List[int], mut to: List[int]) {
+    to.push(from.pop().expect("there is one"))
+}
+
+fn later(own to: thread.Channel[str]) {
+    let _worker = thread.start(own fn() {
+        thread.sleep(30)
+        to.send("done")
+    })
+}

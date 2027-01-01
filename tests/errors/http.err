@@ -1,0 +1,162 @@
+error[type-mismatch] http.ax:5:79
+    let text = http.get("https://example.com").with_query("city", city).send()?.text()
+                                                                              ^
+wrong: this fails with `net.Error`, but the function returns errors as `str`
+fix: insert `.map_err(fn(own e: net.Error) -> str { return "{e}" })` at 5:79, and insert the line `use std.net` at 1:1
+
+error[type-mismatch] http.ax:6:12-6:46
+    return json.parse(text)?.get("t")?.float()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: expected a `Result[float, str]`, found a `Result[float, json.Error]`
+fix: insert `.map_err(fn(own e: json.Error) -> str { return "{e}" })` at 6:47
+
+error[type-mismatch] http.ax:6:28
+    return json.parse(text)?.get("t")?.float()
+                           ^
+wrong: this fails with `json.Error`, but the function returns errors as `str`
+fix: insert `.map_err(fn(own e: json.Error) -> str { return "{e}" })` at 6:28
+
+error[type-mismatch] http.ax:6:38
+    return json.parse(text)?.get("t")?.float()
+                                     ^
+wrong: this fails with `json.Error`, but the function returns errors as `str`
+fix: insert `.map_err(fn(own e: json.Error) -> str { return "{e}" })` at 6:38
+
+error[type-mismatch] http.ax:10:44
+    let a = http.get("https://example.com")?
+                                           ^
+wrong: `?` needs a `Result` or an `Option`, but this is an `http.Request`
+fix: insert `.send()` at 10:44
+
+error[unknown-name] http.ax:11:45-11:48
+    let b = http.get("https://example.com").text()
+                                            ^^^^
+wrong: an `http.Request` has no method `text`
+fix: the answer of a server comes from `http.get("https://example.com").send()?`, and `http.get("https://example.com").body_text()` is what belongs to the request itself
+
+error[unknown-name] http.ax:12:45-12:50
+    let c = http.get("https://example.com").expect("an answer")
+                                            ^^^^^^
+wrong: an `http.Request` has no method `expect`
+fix: insert `.send()` at 12:44
+
+error[arguments] http.ax:13:13-13:52
+    let d = http.post("https://example.com", "text").send()
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: `post` takes 1 argument, found 2
+fix: call it as `post(address: str)`; add what you want to send with `.with_json(value)` or `.with_text(text)`, and headers with `.with_header(name, value)`
+
+error[arguments] http.ax:14:13-14:60
+    let e = http.get("https://example.com").header("a", "b").send()
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: `header` takes 1 argument, found 2
+fix: call it as `header(name: str)`; add it with `.with_header(name, value)`
+
+error[unknown-name] http.ax:15:18-15:24
+    let f = http.request("GET", "https://example.com")
+                 ^^^^^^^
+wrong: the module `std.http` has no `request`
+fix: start with `http.get(address)`, `http.post(address)`, `http.put(address)`, `http.patch(address)` or `http.delete(address)`
+
+error[unknown-name] http.ax:16:18-16:22
+    let g = http.fetch("https://example.com")
+                 ^^^^^
+wrong: the module `std.http` has no `fetch`
+fix: replace 16:18-16:22 with `get`
+
+error[unknown-name] http.ax:18:19-18:22
+    let h = reply.json()
+                  ^^^^
+wrong: an `http.Response` has no method `json`
+fix: use `json.parse(reply.text())` from `std.json`
+
+error[unknown-name] http.ax:19:19-19:29
+    let i = reply.status_code
+                  ^^^^^^^^^^^
+wrong: an `http.Response` has no field `status_code`
+fix: replace 19:19-19:29 with `status`
+
+error[private] http.ax:20:19-20:25
+    let j = reply.headers
+                  ^^^^^^^
+wrong: the field `headers` of `Response` is private to its module
+fix: use one of its methods: header, text, with_header
+
+error[unused-result] http.ax:21:5-21:61
+    http.post("https://example.com").with_json("text").send()
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: this can fail with `net.Error`, and the failure is ignored
+fix: handle both cases: `match ... { ok(_) => ...` and `err(e) => ... }`
+
+error[type-mismatch] http.ax:21:48-21:53
+    http.post("https://example.com").with_json("text").send()
+                                               ^^^^^^
+wrong: expected a `json.Value`, found a `str`
+fix: replace 21:48-21:53 with `json.Value.Text("text")`
+
+error[unused-value] http.ax:22:5-22:35
+    http.get("https://example.com")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: nothing sends this request
+fix: insert `.send()` at 22:36
+
+error[unknown-name] http.ax:29:35-29:39
+fn servers() -> Result[Unit, http.Error] {
+                                  ^^^^^
+wrong: the module `std.http` has no `Error`
+fix: requests fail with a `net.Error` from `std.net`
+
+error[borrow] http.ax:31:48-34:5
+    let server = http.serve("localhost", 8080, fn(request: http.Request) -> http.Response {
+                                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: this closure only looks at `count`, so it can't be kept
+fix: let it take over what it uses: insert `own ` at 31:48
+
+error[not-changeable] http.ax:32:9-32:13
+        count += 1
+        ^^^^^
+wrong: `count` can't be changed in here, a closure only looks at the variables around it
+fix: `return` what this closure finds out and put it into `count` afterwards, or make it a `thread.Shared(count)` and use its `.change(...)`
+
+error[arguments] http.ax:33:16-33:30
+        return http.text("hi")
+               ^^^^^^^^^^^^^^^
+wrong: `text` takes 2 arguments, found 1
+fix: call it as `text(status: int, text: str)`
+
+error[unknown-name] http.ax:35:10-35:15
+    http.listen("localhost", 8080, wrong)
+         ^^^^^^
+wrong: the module `std.http` has no `listen`
+fix: replace 35:10-35:15 with `serve`
+
+error[unused-result] http.ax:36:5-36:40
+    http.serve("localhost", 8080, wrong)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: this can fail with `net.Error`, and the failure is ignored
+fix: handle both cases: `match ... { ok(_) => ...` and `err(e) => ... }`
+
+error[type-mismatch] http.ax:36:35-36:39
+    http.serve("localhost", 8080, wrong)
+                                  ^^^^^
+wrong: expected a `fn(http.Request) -> http.Response`, found a `fn(http.Request) -> str`
+fix: declare it as `fn wrong(request: http.Request) -> http.Response`
+
+error[unused-value] http.ax:37:5-37:131
+    http.serve("localhost", 8081, fn(request: http.Request) -> http.Response { return http.text(200, "hi") }).expect("a free port")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: nothing keeps this server, so the program would wait right here until it was stopped
+fix: keep it with `let server = ...`, and call `server.wait()` where the program has nothing else to do
+
+error[unknown-name] http.ax:38:12-38:16
+    server.close()
+           ^^^^^
+wrong: a `Result[http.Server, net.Error]` has no method `close`
+fix: take the value out first: with `match`, `.unwrap_or(...)` or `.expect(...)`
+
+error[unknown-name] http.ax:39:20-39:27
+    return ok(http.response(200, "hi"))
+                   ^^^^^^^^
+wrong: the module `std.http` has no `response`
+fix: make an answer with `http.text(200, text)`, `http.html(200, page)`, `http.json(200, value)` or `http.bytes(200, type, bytes)`
+

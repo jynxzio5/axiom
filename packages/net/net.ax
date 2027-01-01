@@ -1,0 +1,436 @@
+// Connections to other programs, on this computer or anywhere else.
+//
+//     let connection = net.connect("example.com", 7000)?
+//     connection.write_text("hello\n")?
+//     let answer = connection.read_line()?
+
+use std.net.system
+use std.net.tls
+use std.thread
+use std.unicode
+
+// What can go wrong. The text says with whom or where.
+pub enum Error: Show {
+    // No computer has this name.
+    NotFound(str)
+    // The computer is there, but no program is waiting at this port.
+    Refused(str)
+    TimedOut(str)
+    // The connection has ended too early.
+    Closed(str)
+    // The other side can't prove who it is, or the encryption failed.
+    NotSecure(str)
+    // Another program already uses the port.
+    InUse(str)
+    // What arrived, or what was asked for, makes no sense.
+    Invalid(str)
+    Other(str)
+
+    pub fn show(self) -> str {
+        return match self {
+            Error.NotFound(name) => "{name} can't be found; the name is wrong or there is no network"
+            Error.Refused(name) => "{name} refuses the connection; no program is waiting there"
+            Error.TimedOut(name) => "{name} doesn't answer"
+            Error.Closed(name) => "the connection to {name} has ended too early"
+            Error.NotSecure(text) => text.clone()
+            Error.InUse(name) => "{name} is already in use by another program"
+            Error.Invalid(text) => text.clone()
+            Error.Other(text) => text.clone()
+        }
+    }
+}
+
+// An error number of Windows in words.
+fn error(code: int, name: str) -> Error {
+    return match code {
+        system.NO_SUCH_NAME => Error.NotFound(name.clone())
+        system.NO_ANSWER_NOW => Error.NotFound(name.clone())
+        system.NO_ADDRESS => Error.NotFound(name.clone())
+        system.REFUSED => Error.Refused(name.clone())
+        system.TIMED_OUT => Error.TimedOut(name.clone())
+        // This is how Windows reports that the time set with `timeout` is over.
+        system.WOULD_WAIT => Error.TimedOut(name.clone())
+        system.RESET => Error.Closed(name.clone())
+        system.ABORTED => Error.Closed(name.clone())
+        system.SHUT_DOWN => Error.Closed(name.clone())
+        system.IN_USE => Error.InUse(name.clone())
+        system.NOT_ALLOWED => Error.InUse(name.clone())
+        system.TOO_LONG => Error.Invalid("a packet to {name} is too long")
+        system.UNREACHABLE => Error.Other("{name} can't be reached from this network")
+        system.NO_ROUTE => Error.Other("{name} can't be reached from this network")
+        _ => Error.Other("{name}: Windows network error {code}")
+    }
+}
+
+fn trouble(problem: tls.Trouble, name: str) -> Error {
+    return match problem {
+        tls.Trouble.Network(code) => error(code, name)
+        tls.Trouble.NotSecure(why) => Error.NotSecure("{name} is not secure: {why}")
+    }
+}
+
+// How long `connect` tries, in milliseconds.
+const PATIENCE = 30000
+// How long a row may be that `read_line` waits for.
+const LONGEST_LINE = 1048576
+const BUFFER = 65536
+
+// What has arrived and was not read.
+struct Incoming {
+    bytes: List[u8]
+    start: int
+    end: int
+    raw: tls.Raw
+    // The other side has said that nothing more will come.
+    ended: bool
+}
+
+// Closes the connection when nobody has it any more.
+struct Life {
+    keys: Option[tls.Keys]
+    socket: system.Socket
+    // We have ended it ourselves.
+    closed: bool
+}
+
+// A connection to another program. Everything that one side writes arrives at the other in the same order. A copy is
+// the same connection, so that one thread can read while another one writes.
+pub struct Connection {
+    socket: u64
+    name: str
+    seal: Option[tls.Seal]
+    incoming: thread.Shared[Incoming]
+    writing: thread.Shared[bool]
+    life: thread.Shared[Life]
+
+    // Waits until something arrives and returns it; empty when the other side has ended the connection.
+    pub fn read(self) -> Result[List[u8], Error] {
+        return self.incoming.change(fn(mut incoming: Incoming) -> Result[List[u8], Error] {
+            if incoming.start == incoming.end and not self.more(mut incoming)? {
+                return ok(List[u8]())
+            }
+            let found = incoming.bytes[incoming.start..incoming.end].clone()
+            incoming.start = incoming.end
+            return ok(found)
+        })
+    }
+
+    // Exactly this many bytes.
+    pub fn read_exact(self, count: int) -> Result[List[u8], Error] {
+        return self.incoming.change(fn(mut incoming: Incoming) -> Result[List[u8], Error] {
+            var found = List[u8]()
+            while found.len() < count {
+                if incoming.start == incoming.end and not self.more(mut incoming)? {
+                    return err(Error.Closed(self.name.clone()))
+                }
+                let last = incoming.end.min(incoming.start + count - found.len())
+                add_all(mut found, incoming.bytes[incoming.start..last])
+                incoming.start = last
+            }
+            return ok(found)
+        })
+    }
+
+    // The next row without its line break; `none` at the end of the connection.
+    pub fn read_line(self) -> Result[Option[str], Error] {
+        return self.line(LONGEST_LINE)
+    }
+
+    fn line(self, most: int) -> Result[Option[str], Error] {
+        return self.incoming.change(fn(mut incoming: Incoming) -> Result[Option[str], Error] {
+            var found = List[u8]()
+            while true {
+                if incoming.start == incoming.end and not self.more(mut incoming)? {
+                    if found.len() == 0 {
+                        return ok(none)
+                    }
+                    return ok(some(unicode.repair(found)))
+                }
+                var last = incoming.start
+                while last < incoming.end and incoming.bytes[last] != 10 {
+                    last += 1
+                }
+                add_all(mut found, incoming.bytes[incoming.start..last])
+                if found.len() > most {
+                    return err(Error.Invalid("{self.name} sends a line that is too long"))
+                }
+                if last < incoming.end {
+                    incoming.start = last + 1
+                    if found.len() > 0 and found[found.len() - 1] == 13 {
+                        found.pop()
+                    }
+                    return ok(some(unicode.repair(found)))
+                }
+                incoming.start = last
+            }
+        })
+    }
+
+    // Waits for more bytes. `false` at the end.
+    fn more(self, mut incoming: Incoming) -> Result[bool, Error] {
+        if incoming.ended {
+            return ok(false)
+        }
+        incoming.start = 0
+        incoming.end = 0
+        match self.seal {
+            some(seal) => {
+                match tls.read(self.socket, seal, mut incoming.raw) {
+                    ok(found) => {
+                        incoming.end = found.len()
+                        incoming.bytes = found
+                    }
+                    err(problem) => {
+                        if not self.life.change(fn(mut life: Life) -> bool { return life.closed }) {
+                            return err(trouble(problem, self.name))
+                        }
+                    }
+                }
+            }
+            none => {
+                while incoming.bytes.len() < BUFFER {
+                    incoming.bytes.push(0)
+                }
+                match system.receive(self.socket, incoming.bytes, 0) {
+                    ok(count) => incoming.end = count
+                    err(code) => return err(error(code, self.name))
+                }
+            }
+        }
+        incoming.ended = incoming.end == 0
+        return ok(incoming.end > 0)
+    }
+
+    // Sends the bytes. It only waits when the other side is slower than this one.
+    pub fn write(self, bytes: List[u8]) -> Result[Unit, Error] {
+        return self.writing.change(fn(mut _busy: bool) -> Result[Unit, Error] {
+            match self.seal {
+                some(seal) => {
+                    match tls.encrypt(seal, bytes) {
+                        ok(message) => return self.sent(system.send_all(self.socket, message))
+                        err(problem) => return err(trouble(problem, self.name))
+                    }
+                }
+                none => return self.sent(system.send_all(self.socket, bytes))
+            }
+        })
+    }
+
+    fn sent(self, own result: Result[Unit, int]) -> Result[Unit, Error] {
+        match result {
+            ok(_) => return ok()
+            err(code) => return err(error(code, self.name))
+        }
+    }
+
+    pub fn write_text(self, text: str) -> Result[Unit, Error] {
+        return self.write(text.bytes())
+    }
+
+    // Lets `read` and `write` fail with `TimedOut` when the other side is silent for so many milliseconds. Without it
+    // they wait as long as it takes.
+    pub fn set_timeout(self, milliseconds: int) {
+        system.set_limit(self.socket, milliseconds.max(1))
+    }
+
+    // Ends the connection in a way that the other side still gets everything that was sent. If something arrives that
+    // nobody has read, Windows would otherwise throw it away.
+    fn part(self) {
+        match self.seal {
+            some(seal) => tls.say_goodbye(self.socket, seal)
+            none => {}
+        }
+        system.end_writing(self.socket)
+        system.set_limit(self.socket, 1000)
+        for _ in 0..64 {
+            match self.read() {
+                ok(bytes) => {
+                    if bytes.len() == 0 {
+                        return
+                    }
+                }
+                err(_) => return
+            }
+        }
+    }
+
+    // Ends the connection. Whoever still waits in `read` gets the end.
+    pub fn close(self) {
+        self.life.change(fn(mut life: Life) { life.closed = true })
+        match self.seal {
+            some(seal) => tls.say_goodbye(self.socket, seal)
+            none => {}
+        }
+        system.hang_up(self.socket)
+    }
+}
+
+fn add_all(mut list: List[u8], more: List[u8]) {
+    for byte in more {
+        list.push(byte)
+    }
+}
+
+fn plain(own socket: system.Socket, name: str) -> Connection {
+    return connection(name, none, tls.raw(), Life(keys: none, socket: socket, closed: false))
+}
+
+fn reach(host: str, port: int, milliseconds: int) -> Result[system.Socket, Error] {
+    let name = "{host}:{port}"
+    if port < 1 or port > 65535 {
+        return err(Error.Invalid("{port} is no port; ports go from 1 to 65535"))
+    }
+    let addresses = system.find(host, port, false).map_err(fn(code: int) -> Error { return error(code, host) })?
+    var problem = Error.NotFound(host.clone())
+    for address in addresses {
+        match system.connect_to(address, milliseconds) {
+            ok(socket) => return ok(socket)
+            err(code) => problem = error(code, name)
+        }
+    }
+    return err(problem)
+}
+
+// Connects to a program that is waiting at this port. `host` is a name or an address such as "192.168.0.7".
+pub fn connect(host: str, port: int) -> Result[Connection, Error] {
+    return opened(host, port, PATIENCE)
+}
+
+fn opened(host: str, port: int, milliseconds: int) -> Result[Connection, Error] {
+    return ok(plain(reach(host, port, milliseconds)?, "{host}:{port}"))
+}
+
+// The same with encryption: nobody in between can read or change anything, and the other side has proved that it
+// really is `host`.
+pub fn connect_secure(host: str, port: int) -> Result[Connection, Error] {
+    return secured(host, port, PATIENCE)
+}
+
+fn secured(host: str, port: int, milliseconds: int) -> Result[Connection, Error] {
+    let socket = reach(host, port, milliseconds)?
+    system.set_limit(socket.number, milliseconds)
+    var keys = tls.no_keys()
+    var raw = tls.raw()
+    let name = "{host}:{port}"
+    let seal = tls.secure(socket.number, host, mut keys, mut raw).map_err(fn(own problem: tls.Trouble) -> Error { return trouble(problem, name) })?
+    system.set_limit(socket.number, 0)
+    return ok(connection(name, some(seal), raw, Life(keys: some(keys), socket: socket, closed: false)))
+}
+
+fn connection(name: str, seal: Option[tls.Seal], own raw: tls.Raw, own life: Life) -> Connection {
+    return Connection(
+        socket: life.socket.number,
+        name: name.clone(),
+        seal: seal,
+        incoming: thread.Shared(Incoming(bytes: List[u8](), start: 0, end: 0, raw: raw, ended: false)),
+        writing: thread.Shared(false),
+        life: thread.Shared(life),
+    )
+}
+
+// Waits at a port for other programs. A copy is the same listener.
+pub struct Listener {
+    gate: system.Gate
+    name: str
+
+    // Waits for the next connection; `none` when the listener was closed. `for` doesn't go over it, because each
+    // connection may fail on its own.
+    pub fn accept(self) -> Result[Option[Connection], Error] {
+        match system.welcome(self.gate) {
+            ok(some(socket)) => return ok(some(plain(socket, "the other side")))
+            ok(none) => return ok(none)
+            err(code) => return err(error(code, self.name))
+        }
+    }
+
+    // The port. Only interesting after `listen(..., 0)`.
+    pub fn port(self) -> int {
+        return self.gate.address.port()
+    }
+
+    // Gives the port back. Whoever still waits in `accept` gets `none`.
+    pub fn close(self) {
+        self.gate.close()
+    }
+}
+
+fn open(host: str, port: int, packets: bool) -> Result[system.Gate, Error] {
+    let name = "port {port}"
+    if port < 0 or port > 65535 {
+        return err(Error.Invalid("{port} is no port; ports go from 0 to 65535"))
+    }
+    let addresses = system.find(host, port, packets).map_err(fn(code: int) -> Error { return error(code, host) })?
+    return system.open_at(addresses[0], packets).map_err(fn(code: int) -> Error { return error(code, name) })
+}
+
+// Waits for connections at a port. With the host "localhost" only programs on this computer can connect, with
+// "0.0.0.0" everyone who can reach this computer. Port 0 takes one that is free.
+pub fn listen(host: str, port: int) -> Result[Listener, Error] {
+    return ok(Listener(gate: open(host, port, false)?, name: "port {port}"))
+}
+
+// Where a packet comes from or goes to.
+pub struct Address: Show {
+    place: system.Address
+
+    // Such as "192.168.0.7:5000".
+    pub fn show(self) -> str {
+        let host = self.place.host()
+        if host.contains(":") {
+            return "[{host}]:{self.place.port()}"
+        }
+        return "{host}:{self.place.port()}"
+    }
+}
+
+pub struct Packet {
+    pub from: Address
+    pub bytes: List[u8]
+}
+
+// Sends and receives single packets with UDP. They are faster than a connection, but some get lost or arrive in
+// another order: for games and calls. A copy is the same port.
+pub struct Udp {
+    gate: system.Gate
+    name: str
+
+    // The address of another computer, for `send`.
+    pub fn find(self, host: str, port: int) -> Result[Address, Error] {
+        let mine = self.gate.address.family()
+        let found = system.find(host, port, true).map_err(fn(code: int) -> Error { return error(code, host) })?
+        for address in found {
+            if address.family() == mine {
+                return ok(Address(place: address.clone()))
+            }
+        }
+        return err(Error.NotFound(host.clone()))
+    }
+
+    // Up to about 1200 bytes get through everywhere, more may get lost.
+    pub fn send(self, to: Address, bytes: List[u8]) -> Result[Unit, Error] {
+        return system.send_packet(self.gate, to.place, bytes).map_err(fn(code: int) -> Error { return error(code, to.show()) })
+    }
+
+    // Waits for the next packet; `none` when it was closed.
+    pub fn receive(self) -> Result[Option[Packet], Error] {
+        match system.receive_packet(self.gate) {
+            ok(some(packet)) => return ok(some(Packet(from: Address(place: packet.from.clone()), bytes: packet.bytes.clone())))
+            ok(none) => return ok(none)
+            err(code) => return err(error(code, self.name))
+        }
+    }
+
+    pub fn port(self) -> int {
+        return self.gate.address.port()
+    }
+
+    // Gives the port back. Whoever still waits in `receive` gets `none`.
+    pub fn close(self) {
+        self.gate.close()
+    }
+}
+
+// Opens a port for packets. The host is the same as in `listen`.
+pub fn udp(host: str, port: int) -> Result[Udp, Error] {
+    return ok(Udp(gate: open(host, port, true)?, name: "port {port}"))
+}

@@ -109,7 +109,12 @@ impl FunctionChecker<'_, '_> {
         let wrong = format!("`{name}` can't be changed");
         if self.outside.contains(&root) {
             let wrong = format!("{wrong} in here, a closure only looks at the variables around it");
-            let ty = self.c.show(&local.ty);
+            let ty = self.show(&local.ty);
+            if self.on_thread {
+                let fix = format!("`return` what this closure finds out and put it into `{name}` afterwards, or make it a `thread.Shared({name})` and use its `.change(...)`");
+                self.c.error(Diagnostic::new("not-changeable", place.span, wrong, fix));
+                return false;
+            }
             let fix = format!("give the closure a parameter `mut {name}2: {ty}` and pass the variable to it, or use a `for` loop instead of a closure");
             self.c.error(Diagnostic::new("not-changeable", place.span, wrong, fix));
             return false;

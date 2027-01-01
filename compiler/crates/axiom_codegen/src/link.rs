@@ -6,29 +6,44 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub struct LinkInput<'a> {
-    pub object: &'a Path,
+    pub objects: &'a [PathBuf],
     pub output: &'a Path,
     /// `axiom_runtime.lib`
     pub runtime: &'a Path,
     /// The names in `extern "..."`.
     pub libraries: &'a BTreeSet<String>,
     /// The program's own `lib` folder, searched before the system's.
-    pub own_libraries: PathBuf,
+    pub own_libraries: &'a Path,
+    /// See `starts_c`.
+    pub starts_c: bool,
+    /// Without a console.
+    pub windowed: bool,
 }
 
 /// What the runtime needs from Windows.
-const SYSTEM: [&str; 5] = ["kernel32.lib", "ntdll.lib", "userenv.lib", "ws2_32.lib", "dbghelp.lib"];
+const SYSTEM: [&str; 2] = ["kernel32.lib", "user32.lib"];
+/// Small helpers from Microsoft's compiler: copying memory, `sin`, and making room on the stack. They work without the
+/// C library being started, see `without_c` in `generator.rs`.
+const HELPERS: [&str; 3] = ["/defaultlib:libcmt", "/defaultlib:libvcruntime", "/defaultlib:libucrt"];
 /// `extern "c"` is the C standard library, which is always there.
 const C_LIBRARY: &str = "c";
 /// The stack for a program's calls: 8 MB.
 const STACK: &str = "/stack:8388608";
 
+/// Only programs with C code start the C library. Code in the program's own `lib` folder may rely on it, too.
+pub fn starts_c(libraries: &BTreeSet<String>, own_libraries: &Path) -> bool {
+    libraries.iter().any(|name| name == C_LIBRARY || own_libraries.join(format!("{name}.lib")).is_file())
+}
+
 pub fn link(input: &LinkInput) -> Result<(), String> {
     let mut command = Command::new(llvm_folder()?.join("bin").join("lld-link.exe"));
-    command.args(["/nologo", "/subsystem:console", "/defaultlib:libcmt", "/opt:ref", "/opt:icf", "/incremental:no", "/errorlimit:20", STACK]);
+    command.arg(if input.windowed { "/subsystem:windows" } else { "/subsystem:console" });
+    command.arg(if input.starts_c { "/entry:mainCRTStartup" } else { "/entry:ax_begin" });
+    command.args(HELPERS);
+    command.args(["/nologo", "/opt:ref", "/opt:icf", "/incremental:no", "/errorlimit:20", STACK]);
     command.arg(format!("/out:{}", input.output.display()));
     command.arg(format!("/libpath:{}", input.own_libraries.display()));
-    command.arg(input.object).arg(input.runtime).args(SYSTEM);
+    command.args(input.objects).arg(input.runtime).args(SYSTEM);
     command.args(input.libraries.iter().filter(|l| *l != C_LIBRARY).map(|l| format!("{l}.lib")));
     let result = command.output().map_err(|e| format!("the linker can't be started: {e}"))?;
     if result.status.success() {

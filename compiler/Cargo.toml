@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "../runtime"]
+members = ["crates/*", "../runtime", "../tools/benchmark"]
 
 [workspace.package]
 version = "0.1.0-alpha"
@@ -22,10 +22,14 @@ unused_must_use = "deny"
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
+# The runtime can't do without, because it doesn't have Rust's standard library.
+panic = "abort"
 
 # Linked into every Axiom program, so it is fast and small even in a debug build of the compiler.
 [profile.dev.package.axiom_runtime]
 opt-level = 3
+overflow-checks = false
+debug-assertions = false
 
 [profile.release]
 lto = true

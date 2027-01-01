@@ -1,0 +1,133 @@
+// Sorting against a simple model, with every type of key, many lengths and many shapes of lists.
+
+struct Record[K] {
+    key: K
+    place: int
+    note: str
+}
+
+struct Random {
+    state: int
+
+    fn below(mut self, limit: int) -> int {
+        self.state = (self.state * 1103515245 + 12345) % 2147483648
+        return self.state / 64 % limit
+    }
+}
+
+// The order that `sort_by` must give: an item moves forward past all that are larger, never past equal ones.
+fn model[K: Order](records: List[Record[K]]) -> List[int] {
+    var order = List[int]()
+    for i in 0..records.len() {
+        order.push(i)
+        var at = i
+        while at > 0 and records[order[at]].key < records[order[at - 1]].key {
+            order.swap(at, at - 1)
+            at -= 1
+        }
+    }
+    return order
+}
+
+// Gives the number of wrong places.
+fn check[K: Order](keys: List[K]) -> int {
+    var records = List[Record[K]]()
+    for i in 0..keys.len() {
+        records.push(Record[K](key: keys[i].clone(), place: i, note: "note {i}"))
+    }
+    let order = model(records)
+    var sorted = records.clone()
+    sorted.sort_by(fn(r: Record[K]) -> K { return r.key.clone() })
+    var plain = keys.clone()
+    plain.sort()
+    var wrong = 0
+    for i in 0..order.len() {
+        let wanted = order[i]
+        if sorted[i].place != wanted or sorted[i].note != "note {wanted}" {
+            wrong += 1
+        }
+        if plain[i] < keys[wanted] or keys[wanted] < plain[i] {
+            wrong += 1
+        }
+    }
+    return wrong
+}
+
+// Keys from numbers: as they come, sorted, reversed, all equal, and with few different ones.
+fn shapes(mut random: Random, count: int, limit: int) -> List[List[int]] {
+    var mixed = List[int]()
+    var few = List[int]()
+    var equal = List[int]()
+    for i in 0..count {
+        mixed.push(random.below(limit))
+        few.push(random.below(limit) % 3)
+        equal.push(7)
+    }
+    var up = mixed.clone()
+    up.sort()
+    var down = up.clone()
+    down.reverse()
+    var nearly = up.clone()
+    if count > 2 {
+        nearly.swap(0, count - 1)
+    }
+    return [mixed, few, equal, up, down, nearly]
+}
+
+fn check_all[K: Order](name: str, limit: int, make: fn(int) -> K) {
+    var random = Random(state: 20270101)
+    var wrong = 0
+    var lists = 0
+    for count in [0, 1, 2, 3, 7, 24, 25, 33, 100, 399, 400, 401, 700] {
+        for shape in shapes(mut random, count, limit) {
+            var keys = List[K]()
+            for number in shape {
+                keys.push(make(number))
+            }
+            wrong += check(keys)
+            lists += 1
+        }
+    }
+    print("{name}: {lists} lists, {wrong} wrong")
+}
+
+fn text_key(number: int) -> str {
+    // Equal beginnings, texts that are the beginning of others, zero bytes and letters beyond ASCII.
+    let start = match number % 5 {
+        0 => ""
+        1 => "the same beginning of a text "
+        2 => "the same beginning of a text, but longer "
+        3 => "Ä"
+        _ => "12345678"
+    }
+    let end = match number / 5 % 4 {
+        0 => ""
+        1 => "\0"
+        2 => "\0\0"
+        _ => "{number % 97}"
+    }
+    return "{start}{end}"
+}
+
+fn main() {
+    check_all("int", 1_000_000, fn(n: int) -> int { return n * 9_000_000_000_000 - 4_500_000_000_000_000_000 })
+    check_all("small int", 1000, fn(n: int) -> int { return n - 500 })
+    check_all("i8", 256, fn(n: int) -> i8 { return i8(n - 128) })
+    check_all("i16", 65536, fn(n: int) -> i16 { return i16(n - 32768) })
+    check_all("i32", 1_000_000, fn(n: int) -> i32 { return i32(n * 4000 - 2_000_000_000) })
+    check_all("u8", 256, fn(n: int) -> u8 { return u8(n) })
+    check_all("u16", 65536, fn(n: int) -> u16 { return u16(n) })
+    check_all("u32", 1_000_000, fn(n: int) -> u32 { return u32(n * 4000) })
+    check_all("u64", 1_000_000, fn(n: int) -> u64 { return u64(n) * u64(18_000_000_000_000) })
+    check_all("float", 1_000_000, fn(n: int) -> float { return (float(n) - 500000.0) / 7.0 })
+    check_all("f32", 1_000_000, fn(n: int) -> f32 { return f32((float(n) - 500000.0) / 7.0) })
+    check_all("zeros", 3, fn(n: int) -> float { return float(n - 1) * 0.0 })
+    check_all("text", 1_000_000, text_key)
+
+    var odd = [2.5, 0.0 / 0.0, -1.0, 1.0 / 0.0, 0.0, -1.0 / 0.0]
+    odd.sort()
+    print("{odd}")
+    var words = ["pear", "", "apple", "fig", "apple pie", "Zebra", "app"]
+    words.sort()
+    print("{words}")
+}

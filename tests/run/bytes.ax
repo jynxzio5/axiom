@@ -1,0 +1,21 @@
+use std.fs
+use std.unicode
+
+fn main() {
+    fs.write_bytes("bytes.bin", [0, 255, 10, 13, 10, 65]).expect("written")
+    print("{fs.read_bytes("bytes.bin").expect("read")}")
+    fs.write_bytes("bytes.bin", List[u8]()).expect("written")
+    print("{fs.read_bytes("bytes.bin").expect("read").len()}")
+    match fs.read_bytes("missing.bin") {
+        ok(_) => print("there is a file")
+        err(e) => print("{e}")
+    }
+    let text = "Aé😀"
+    print("{unicode.codes(text)}")
+    print("{unicode.decode(text.bytes()).expect("the text's own bytes")}")
+    print("{unicode.decode([195, 40]) == none} {unicode.decode(List[u8]()) == some("")}")
+    var units = text.to_c16()
+    units.pop()
+    print("{units} {unicode.decode16(units)}")
+    print(unicode.decode16([65, 55357, 66]))
+}

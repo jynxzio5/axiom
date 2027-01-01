@@ -1,0 +1,607 @@
+// What is on the screen right now: the items, where they are, and what the user is doing with them.
+
+use std.ui.edit
+use std.ui.gpu
+use std.ui.item
+use std.ui.layout
+use std.ui.paint
+use std.ui.text
+use std.ui.theme
+use std.ui.window
+use std.unicode
+
+// What the user wants from the program; the number is the position of the item.
+pub enum Signal {
+    Press(int)
+    Write(int, str)
+    Submit(int)
+    Turn(int, bool)
+    Slide(int, float)
+    Pick(int, int)
+}
+
+const NOBODY = -1
+// The pause after which a second click is no longer a double click, in seconds.
+const DOUBLE_CLICK = 0.4
+pub const BLINK = 530
+
+pub struct Screen {
+    pub items: List[item.Item]
+    plan: layout.Plan
+    states: List[paint.State]
+    writer: text.Writer
+    pub width: float
+    pub height: float
+    mouse_x: float
+    mouse_y: float
+    mouse_inside: bool
+    // The item under the pressed button, and the one that has the keyboard, by `id`.
+    held: int
+    focus: int
+    by_key: bool
+    caret_on: bool
+    last_press: float
+    last_x: float
+    half: int
+    time: float
+    // Whether something is still moving, so that the next picture will look different.
+    pub moving: bool
+    // Whether the last picture is out of date.
+    pub changed: bool
+    pub copied: Option[str]
+
+    // Takes over new items. What belongs to the ones that were there before is kept.
+    pub fn show(mut self, own items: List[item.Item]) {
+        var known = Map[int, paint.State]()
+        for i in 0..self.items.len() {
+            known.set(self.items[i].id, self.states[i])
+        }
+        self.states.clear()
+        for it in items {
+            let fresh = paint.state(share(it), it.text.chars().len())
+            self.states.push(known.get(it.id).unwrap_or(fresh))
+        }
+        self.items = items
+        self.arrange()
+    }
+
+    pub fn arrange(mut self) {
+        self.changed = true
+        var scrolled = List[float]()
+        for state in self.states {
+            scrolled.push(state.scroll)
+        }
+        self.plan.arrange(self.items, mut self.writer, self.width, self.height, scrolled)
+        for i in 0..self.items.len() {
+            if self.items[i].kind == item.Kind.Scroll {
+                let most = self.most_scrolled(i)
+                self.states[i].scroll_goal = self.states[i].scroll_goal.min(most)
+                if self.states[i].scroll > most {
+                    self.plan.move_content(self.items, i, self.states[i].scroll - most)
+                    self.states[i].scroll = most
+                }
+            }
+        }
+    }
+
+    fn most_scrolled(self, index: int) -> float {
+        let room = self.plan.areas[index].height - 2.0 * self.items[index].space_inside()
+        return (self.plan.contents[index] - room).max(0.0)
+    }
+
+    fn index_of(self, id: int) -> int {
+        for i in 0..self.items.len() {
+            if self.items[i].id == id {
+                return i
+            }
+        }
+        return NOBODY
+    }
+
+    // The item under the mouse with which the user can do something.
+    fn under_mouse(self) -> int {
+        if not self.mouse_inside {
+            return NOBODY
+        }
+        var found = NOBODY
+        for i in 0..self.items.len() {
+            if self.items[i].is_active() and self.plan.visible(i).has(self.mouse_x, self.mouse_y) {
+                found = i
+            }
+        }
+        return found
+    }
+
+    pub fn cursor(self) -> window.Cursor {
+        var index = self.under_mouse()
+        if self.held != NOBODY {
+            index = self.index_of(self.held)
+        }
+        if index == NOBODY {
+            return window.Cursor.Arrow
+        }
+        if self.items[index].kind == item.Kind.Input {
+            return window.Cursor.Text
+        }
+        return window.Cursor.Hand
+    }
+
+    // Whether an input has the keyboard, so that its caret blinks.
+    pub fn is_writing(self) -> bool {
+        let index = self.index_of(self.focus)
+        return index != NOBODY and self.items[index].kind == item.Kind.Input
+    }
+
+    // Moves everything on to this moment.
+    pub fn advance(mut self, now: float) {
+        // After a pause, movements start at their beginning instead of jumping to the end.
+        let step = (now - self.time).max(0.0).min(0.05)
+        self.time = now
+        self.move_by(step)
+    }
+
+    // Brings everything to the end of its movement.
+    pub fn settle(mut self) {
+        self.move_by(1000.0)
+    }
+
+    fn move_by(mut self, step: float) {
+        self.moving = false
+        let over = self.under_mouse()
+        for i in 0..self.items.len() {
+            let is_held = self.held != NOBODY and self.items[i].id == self.held
+            var hover = 0.0
+            if i == over and (self.held == NOBODY or is_held) {
+                hover = 1.0
+            }
+            if self.items[i].kind == item.Kind.Scroll and self.mouse_inside and self.plan.visible(i).has(self.mouse_x, self.mouse_y) {
+                hover = 1.0
+            }
+            var press = 0.0
+            if is_held and i == over {
+                press = 1.0
+            }
+            var state = self.states[i]
+            var goal = share(self.items[i])
+            state.hover = self.toward(state.hover, hover, step, 22.0)
+            state.press = self.toward(state.press, press, step, 40.0)
+            if self.items[i].kind == item.Kind.Slider and is_held {
+                state.shown = goal
+            }
+            state.shown = self.toward(state.shown, goal, step, 20.0)
+            let scroll = self.toward(state.scroll, state.scroll_goal, step, 24.0)
+            if scroll != state.scroll {
+                self.plan.move_content(self.items, i, state.scroll - scroll)
+                state.scroll = scroll
+            }
+            self.states[i] = state
+        }
+    }
+
+    fn toward(mut self, value: float, goal: float, step: float, speed: float) -> float {
+        if goal == value {
+            return goal
+        }
+        self.changed = true
+        let next = value + (goal - value) * (1.0 - (-step * speed).exp())
+        if (goal - next).abs() < 0.004 {
+            return goal
+        }
+        self.moving = true
+        return next
+    }
+
+    pub fn draw(mut self, colors: theme.Theme, mut painter: gpu.Painter) {
+        let focus = paint.Focus(index: self.index_of(self.focus), by_key: self.by_key, caret: self.caret_on and self.is_writing())
+        paint.draw(self.items, self.plan, self.states, colors, focus, mut self.writer, mut painter)
+    }
+
+    // What an event means for the program.
+    pub fn handle(mut self, event: window.Event, now: float) -> List[Signal] {
+        var signals = List[Signal]()
+        match event {
+            window.Event.Moved(x, y) => {
+                self.mouse_x = x
+                self.mouse_y = y
+                self.mouse_inside = true
+                let index = self.index_of(self.held)
+                if self.held != NOBODY and index != NOBODY {
+                    self.drag(index, mut signals)
+                }
+            }
+            window.Event.Left => {
+                self.mouse_inside = self.held != NOBODY
+            }
+            window.Event.Pressed(button) => {
+                if button == 0 {
+                    self.press(now, mut signals)
+                }
+            }
+            window.Event.Released(button) => {
+                if button == 0 {
+                    self.release(mut signals)
+                }
+            }
+            window.Event.Scrolled(_, y) => self.scroll(y * 90.0)
+            window.Event.Key(key, ctrl, shift) => {
+                self.key(key, ctrl, shift, mut signals)
+                self.changed = true
+            }
+            window.Event.Typed(unit) => self.typed(unit, mut signals)
+            window.Event.Repaint => self.changed = true
+            window.Event.Focus(has) => {
+                self.caret_on = has
+                self.changed = true
+                if not has {
+                    self.held = NOBODY
+                }
+            }
+            window.Event.Tick => {
+                self.caret_on = not self.caret_on
+                self.changed = true
+            }
+            _ => {}
+        }
+        return signals
+    }
+
+    fn press(mut self, now: float, mut signals: List[Signal]) {
+        let index = self.under_mouse()
+        self.changed = true
+        self.by_key = false
+        if index == NOBODY {
+            self.focus = NOBODY
+            return
+        }
+        self.held = self.items[index].id
+        self.focus = self.held
+        self.caret_on = true
+        if self.items[index].kind == item.Kind.Input {
+            let again = now - self.last_press < DOUBLE_CLICK and (self.mouse_x - self.last_x).abs() < 4.0
+            self.last_press = now
+            self.last_x = self.mouse_x
+            var change = self.edit(index)
+            change.move_to(self.letter_at_mouse(index), false)
+            if again {
+                change.select_word()
+                // The next click starts again with one caret.
+                self.last_press = 0.0
+            }
+            self.keep(index, change)
+        }
+        self.drag(index, mut signals)
+    }
+
+    // The button is down on this item, and the mouse is somewhere.
+    fn drag(mut self, index: int, mut signals: List[Signal]) {
+        let area = self.plan.areas[index]
+        match self.items[index].kind {
+            item.Kind.Slider => {
+                let share = ((self.mouse_x - area.x - layout.KNOB / 2.0) / (area.width - layout.KNOB).max(1.0)).max(0.0).min(1.0)
+                self.slide(index, share, mut signals)
+            }
+            item.Kind.Input => {
+                if self.last_press > 0.0 {
+                    var change = self.edit(index)
+                    change.move_to(self.letter_at_mouse(index), true)
+                    self.keep(index, change)
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn slide(mut self, index: int, share: float, mut signals: List[Signal]) {
+        let low = self.items[index].low
+        let value = low + share * (self.items[index].high - low)
+        if value != self.items[index].value {
+            signals.push(Signal.Slide(index, value))
+        }
+    }
+
+    fn release(mut self, mut signals: List[Signal]) {
+        let index = self.under_mouse()
+        let was_held = self.held
+        self.held = NOBODY
+        if index == NOBODY or self.items[index].id != was_held {
+            return
+        }
+        if self.items[index].kind == item.Kind.Choice {
+            let option = self.option_at_mouse(index)
+            if option != int(self.items[index].value) {
+                signals.push(Signal.Pick(index, option))
+            }
+            return
+        }
+        self.use_item(index, mut signals)
+    }
+
+    fn use_item(self, index: int, mut signals: List[Signal]) {
+        match self.items[index].kind {
+            item.Kind.Button => signals.push(Signal.Press(index))
+            item.Kind.Check => signals.push(Signal.Turn(index, self.items[index].value < 0.5))
+            item.Kind.Switch => signals.push(Signal.Turn(index, self.items[index].value < 0.5))
+            _ => {}
+        }
+    }
+
+    fn option_at_mouse(mut self, index: int) -> int {
+        var total = 6.0
+        var widths = List[float]()
+        for option in self.items[index].options {
+            let width = layout.option_width(mut self.writer, self.items[index], option)
+            widths.push(width)
+            total += width
+        }
+        let count = widths.len().max(1)
+        let more = (self.plan.areas[index].width - total).max(0.0) / float(count)
+        var x = self.plan.areas[index].x + 3.0
+        for i in 0..widths.len() {
+            x += widths[i] + more
+            if self.mouse_x < x {
+                return i
+            }
+        }
+        return count - 1
+    }
+
+    fn letter_at_mouse(mut self, index: int) -> int {
+        let x = self.mouse_x - self.plan.areas[index].x - paint.INPUT_INSIDE + self.states[index].offset
+        let rows = self.writer.rows(self.items[index].text, self.items[index].size, 0, 1000000.0)
+        for i in 0..rows[0].letters.len() {
+            if x < rows[0].letters[i].x + rows[0].letters[i].width / 2.0 {
+                return i
+            }
+        }
+        return rows[0].letters.len()
+    }
+
+    fn scroll(mut self, distance: float) {
+        var found = NOBODY
+        for i in 0..self.items.len() {
+            if self.items[i].kind == item.Kind.Scroll and self.most_scrolled(i) > 0.0 and self.plan.visible(i).has(self.mouse_x, self.mouse_y) {
+                found = i
+            }
+        }
+        if found != NOBODY {
+            self.states[found].scroll_goal = (self.states[found].scroll_goal - distance).max(0.0).min(self.most_scrolled(found))
+        }
+    }
+
+    // Gives the keyboard to the next item, or the one before.
+    fn next(mut self, back: bool) {
+        var active = List[int]()
+        for i in 0..self.items.len() {
+            if self.items[i].is_active() {
+                active.push(i)
+            }
+        }
+        if active.len() == 0 {
+            return
+        }
+        let now = self.index_of(self.focus)
+        var place = NOBODY
+        for i in 0..active.len() {
+            if active[i] == now {
+                place = i
+            }
+        }
+        if back {
+            place -= 1
+            if place < 0 {
+                place = active.len() - 1
+            }
+        } else {
+            place = (place + 1) % active.len()
+        }
+        self.take_focus(active[place])
+    }
+
+    pub fn take_focus(mut self, index: int) {
+        self.focus = self.items[index].id
+        self.by_key = true
+        self.caret_on = true
+        if self.items[index].kind == item.Kind.Input {
+            var change = self.edit(index)
+            change.move_to(0, false)
+            change.move_to(change.letters.len(), true)
+            self.keep(index, change)
+        }
+        // Scroll there.
+        let holder = self.plan.holders[index]
+        if holder != NOBODY {
+            let area = self.plan.areas[index]
+            let view = self.plan.areas[holder]
+            var distance = 0.0
+            if area.y < view.y {
+                distance = area.y - view.y - 12.0
+            } else if area.y + area.height > view.y + view.height {
+                distance = area.y + area.height - view.y - view.height + 12.0
+            }
+            self.states[holder].scroll_goal = (self.states[holder].scroll + distance).max(0.0).min(self.most_scrolled(holder))
+        }
+    }
+
+    fn key(mut self, key: window.Key, ctrl: bool, shift: bool, mut signals: List[Signal]) {
+        if key == window.Key.Tab {
+            self.next(shift)
+            return
+        }
+        let index = self.index_of(self.focus)
+        if index == NOBODY {
+            return
+        }
+        if key == window.Key.Escape {
+            self.focus = NOBODY
+            return
+        }
+        match self.items[index].kind {
+            item.Kind.Input => self.input_key(index, key, ctrl, shift, mut signals)
+            item.Kind.Slider => {
+                let now = share(self.items[index])
+                match key {
+                    window.Key.Left => self.slide(index, (now - 0.05).max(0.0), mut signals)
+                    window.Key.Right => self.slide(index, (now + 0.05).min(1.0), mut signals)
+                    _ => {}
+                }
+            }
+            item.Kind.Choice => {
+                let now = int(self.items[index].value)
+                if key == window.Key.Left and now > 0 {
+                    signals.push(Signal.Pick(index, now - 1))
+                }
+                if key == window.Key.Right and now < self.items[index].options.len() - 1 {
+                    signals.push(Signal.Pick(index, now + 1))
+                }
+            }
+            _ => {
+                if key == window.Key.Enter or key == window.Key.Space {
+                    self.by_key = true
+                    self.use_item(index, mut signals)
+                }
+            }
+        }
+    }
+
+    fn input_key(mut self, index: int, key: window.Key, ctrl: bool, shift: bool, mut signals: List[Signal]) {
+        var change = self.edit(index)
+        let all = change.letters.len()
+        match key {
+            window.Key.Enter => signals.push(Signal.Submit(index))
+            window.Key.SelectAll => {
+                change.move_to(0, false)
+                change.move_to(all, true)
+            }
+            window.Key.Copy => self.copied = some(change.selected())
+            window.Key.Cut => {
+                self.copied = some(change.selected())
+                change.replace("")
+            }
+            window.Key.Home => change.move_to(0, shift)
+            window.Key.End => change.move_to(all, shift)
+            window.Key.Left => {
+                if ctrl {
+                    change.move_to(change.word_left(), shift)
+                } else if change.caret != change.anchor and not shift {
+                    change.move_to(change.caret.min(change.anchor), false)
+                } else {
+                    change.move_to(change.caret - 1, shift)
+                }
+            }
+            window.Key.Right => {
+                if ctrl {
+                    change.move_to(change.word_right(), shift)
+                } else if change.caret != change.anchor and not shift {
+                    change.move_to(change.caret.max(change.anchor), false)
+                } else {
+                    change.move_to(change.caret + 1, shift)
+                }
+            }
+            window.Key.Back => {
+                if ctrl {
+                    change.delete(change.word_left())
+                } else {
+                    change.delete(change.caret - 1)
+                }
+            }
+            window.Key.Delete => {
+                if ctrl {
+                    change.delete(change.word_right())
+                } else {
+                    change.delete(change.caret + 1)
+                }
+            }
+            _ => return
+        }
+        self.finish(index, change, mut signals)
+    }
+
+    fn typed(mut self, unit: int, mut signals: List[Signal]) {
+        if unit < 32 or unit == 127 {
+            return
+        }
+        // Characters such as emojis come in two halves.
+        if unit >= 55296 and unit < 56320 {
+            self.half = unit
+            return
+        }
+        var units = [u16(unit)]
+        if unit >= 56320 and unit < 57344 {
+            units.insert(0, u16(self.half))
+        }
+        self.insert(unicode.decode16(units), mut signals)
+    }
+
+    // Puts a text where the caret is, as if the user had typed it.
+    pub fn insert(mut self, text: str, mut signals: List[Signal]) {
+        let index = self.index_of(self.focus)
+        if index == NOBODY or self.items[index].kind != item.Kind.Input {
+            return
+        }
+        var change = self.edit(index)
+        change.replace(text)
+        self.finish(index, change, mut signals)
+    }
+
+    fn edit(self, index: int) -> edit.Edit {
+        return edit.edit(self.items[index].text, self.states[index].caret, self.states[index].anchor)
+    }
+
+    fn finish(mut self, index: int, change: edit.Edit, mut signals: List[Signal]) {
+        let text = change.text()
+        self.keep(index, change)
+        self.caret_on = true
+        if text != self.items[index].text {
+            signals.push(Signal.Write(index, text))
+        }
+    }
+
+    // Remembers the caret, and moves the text so that it can be seen.
+    fn keep(mut self, index: int, change: edit.Edit) {
+        self.changed = true
+        self.states[index].caret = change.caret
+        self.states[index].anchor = change.anchor
+        let rows = self.writer.rows(change.text(), self.items[index].size, 0, 1000000.0)
+        let caret = paint.caret_x(rows[0], change.caret)
+        let room = self.plan.areas[index].width - 2.0 * paint.INPUT_INSIDE
+        let end = paint.caret_x(rows[0], change.letters.len())
+        let least = (caret - room).max(0.0)
+        self.states[index].offset = self.states[index].offset.max(least).min(caret).min((end - room).max(0.0))
+    }
+}
+
+// Where the value of an item lies between its lowest and highest one; for a choice, the number of the option.
+fn share(it: item.Item) -> float {
+    if it.kind == item.Kind.Choice {
+        return it.value
+    }
+    if it.high <= it.low {
+        return 0.0
+    }
+    return ((it.value - it.low) / (it.high - it.low)).max(0.0).min(1.0)
+}
+
+pub fn screen(width: float, height: float) -> Screen {
+    return Screen(
+        items: List[item.Item](),
+        plan: layout.plan(),
+        states: List[paint.State](),
+        writer: text.writer(),
+        width: width,
+        height: height,
+        mouse_x: 0.0,
+        mouse_y: 0.0,
+        mouse_inside: false,
+        held: NOBODY,
+        focus: NOBODY,
+        by_key: false,
+        caret_on: true,
+        last_press: 0.0,
+        last_x: 0.0,
+        half: 0,
+        time: 0.0,
+        moving: false,
+        changed: true,
+        copied: none,
+    )
+}

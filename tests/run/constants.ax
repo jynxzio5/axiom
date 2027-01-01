@@ -1,0 +1,33 @@
+const RED = 1
+const GREEN = RED + 1
+const BLUE = i32(-3)
+const WORD = "axiom"
+const FULL = RED | 6
+
+fn color(n: int) -> str {
+    return match n {
+        RED => "red"
+        GREEN => "green"
+        FULL => "full"
+        _ => "other"
+    }
+}
+
+fn main() {
+    for n in [1, 2, 3, 7] {
+        print(color(n))
+    }
+    match i32(-3) {
+        BLUE => print("blue")
+        _ => print("other")
+    }
+    match "axiom" {
+        WORD => print("word")
+        _ => print("other")
+    }
+    match some(2) {
+        some(GREEN) => print("some green")
+        some(n) => print("{n}")
+        none => print("none")
+    }
+}

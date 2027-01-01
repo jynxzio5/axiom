@@ -1,0 +1,47 @@
+use std.json
+
+fn read(text: str) -> Result[str, json.Error] {
+    let user = json.parse(text)?
+    let name = user.get("name")?.text()?
+    let age = user.get("age")?.int()?
+    var skills = List[str]()
+    for skill in user.get("skills")?.list()? {
+        skills.push(skill.text()?)
+    }
+    return ok("{name} {age} {skills}")
+}
+
+fn show(text: str) {
+    match json.parse(text) {
+        ok(value) => print("{value}")
+        err(e) => print("{e}")
+    }
+}
+
+fn main() {
+    print("{read("{{\"name\": \"Ada\", \"age\": 36, \"skills\": [\"math\", \"code\"]}}").expect("right")}")
+    for text in ["{{\"name\": 5}}", "{{}}", "[1]", "{{\"name\": \"Ada\", \"age\": 1.5}}"] {
+        match read(text) {
+            ok(_) => print("read")
+            err(e) => print("{e}")
+        }
+    }
+    show(" [ 1 , -2.5e3, 0, 1E-2, true , false, null, \"\", [], {{ }} ] ")
+    show("\"a\\\"b\\\\c\\/\\n\\t\\u00e4\\ud83d\\ude00 \\u0001 \\ud83d\"")
+    show("12345678901234567890")
+    show("9223372036854775807")
+    for text in ["", "[1,]", "[1 2]", "{{\"a\" 1}}", "{{a: 1}}", "01", "1.", "-", "tru", "\"abc", "\"\\x\"", "\"\\u12g4\"", "[1] 2", "nullx", "{{\"a\":1,\n  \"b\": ä}}"] {
+        show(text)
+    }
+    show("[".repeat(300))
+    show("{"[".repeat(150)}{"]".repeat(150)}")
+    var user = Map[str, json.Value]()
+    user.set("name", json.Value.Text("Ada \"the first\""))
+    user.set("age", json.Value.Int(36))
+    user.set("height", json.Value.Float(1.0))
+    user.set("none", json.Value.Float(0.0 / 0.0))
+    let value = json.Value.Object(user)
+    print("{value}")
+    print("{json.parse("{value}").expect("the same").get("height").expect("there").float().expect("a number")}")
+    print("{json.Value.Null.is_null()} {value.is_null()}")
+}

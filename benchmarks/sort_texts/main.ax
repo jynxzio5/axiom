@@ -1,0 +1,12 @@
+// Sorts 500,000 texts.
+
+fn main() {
+    var names = List[str]()
+    var seed = 12345
+    for _ in 0..500_000 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        names.push("name {seed}")
+    }
+    names.sort()
+    print("{names[0]}, {names[250_000]}, {names[499_999]}")
+}

@@ -1,0 +1,31 @@
+struct Writer {
+    count: int
+    last: str
+
+    fn write(mut self, text: str) {
+        self.count += text.len()
+        self.last = text.clone()
+    }
+}
+
+struct Page {
+    lines: List[str]
+    writer: Writer
+
+    fn print_all(mut self) {
+        for line in self.lines {
+            self.writer.write(line)
+        }
+        let first = self.lines[0]
+        self.writer.count += 1
+        print("{first} {self.writer.count} {self.writer.last}")
+    }
+}
+
+fn main() {
+    var page = Page(lines: ["one", "two"], writer: Writer(count: 0, last: ""))
+    page.print_all()
+    let words = page.lines
+    page.writer.write(words[1])
+    print("{words} {page.writer.count}")
+}

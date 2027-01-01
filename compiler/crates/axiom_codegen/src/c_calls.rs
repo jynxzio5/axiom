@@ -94,9 +94,6 @@ impl<'g, 'p> Function<'g, 'p> {
         let ty = FunctionType { external: true, params: params.clone(), result: def.result.clone() };
         let signature = signature(&g.layouts, &ty);
         let mut f = Function::new(g, args.clone(), def.result.clone());
-        let place = f.place_of(def.span);
-        f.g.declare("ax_check_thread", "void", "ptr");
-        f.line(&format!("call void @ax_check_thread(ptr {place})"));
         let mut values = Vec::new();
         for (i, (mode, ty)) in params.iter().enumerate() {
             let value = format!("%p{i}");

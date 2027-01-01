@@ -98,7 +98,7 @@ impl<'g, 'p> Function<'g, 'p> {
                         f.free(&at, ty);
                     }
                 }
-                f.free_memory("%env");
+                f.free_memory("%env", &layout.size.to_string());
                 f.end("ret void");
                 f.finish_as(name, "void", "ptr %env");
             }

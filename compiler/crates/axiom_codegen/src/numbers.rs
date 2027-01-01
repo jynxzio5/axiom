@@ -19,6 +19,7 @@ impl Function<'_, '_> {
         self.value(&format!("call {result} @{name}({})", args.join(", ")))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn checked(&mut self, name: &str, int: IntType, scalar: &str, a: &str, b: &str, sign: &str, span: Span) -> String {
         let name = format!("{}{name}.with.overflow", if int.signed() { "s" } else { "u" });
         let both = self.intrinsic(&name, scalar, &format!("{{ {scalar}, i1 }}"), &[a, b]);

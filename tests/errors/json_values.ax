@@ -1,0 +1,21 @@
+use std.json
+
+fn main() {
+    let a = json.loads("[1]")
+    let value = json.parse("[1]").expect("it is right")
+    let b = value["name"]
+    let c = value.get("name").text()
+    let d = json.stringify(value)
+    let e = value.as_int()
+    let f = json.Value.String("x")
+    let g = json.Object
+    let h = value.len()
+    for item in value {
+        print("{item}")
+    }
+    var user = Map[str, json.Value]()
+    user.set("name", "Ada")
+    user.set("age", 36)
+    user.set("tags", ["a"])
+    print(value)
+}

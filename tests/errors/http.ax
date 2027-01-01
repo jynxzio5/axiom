@@ -1,0 +1,43 @@
+use std.http
+use std.json
+
+fn load(city: str) -> Result[float, str] {
+    let text = http.get("https://example.com").with_query("city", city).send()?.text()
+    return json.parse(text)?.get("t")?.float()
+}
+
+fn requests() {
+    let a = http.get("https://example.com")?
+    let b = http.get("https://example.com").text()
+    let c = http.get("https://example.com").expect("an answer")
+    let d = http.post("https://example.com", "text").send()
+    let e = http.get("https://example.com").header("a", "b").send()
+    let f = http.request("GET", "https://example.com")
+    let g = http.fetch("https://example.com")
+    let reply = http.get("https://example.com").send().expect("an answer")
+    let h = reply.json()
+    let i = reply.status_code
+    let j = reply.headers
+    http.post("https://example.com").with_json("text").send()
+    http.get("https://example.com")
+}
+
+fn wrong(request: http.Request) -> str {
+    return "hi"
+}
+
+fn servers() -> Result[Unit, http.Error] {
+    var count = 0
+    let server = http.serve("localhost", 8080, fn(request: http.Request) -> http.Response {
+        count += 1
+        return http.text("hi")
+    })
+    http.listen("localhost", 8080, wrong)
+    http.serve("localhost", 8080, wrong)
+    http.serve("localhost", 8081, fn(request: http.Request) -> http.Response { return http.text(200, "hi") }).expect("a free port")
+    server.close()
+    return ok(http.response(200, "hi"))
+}
+
+fn main() {
+}

@@ -52,10 +52,11 @@ pub enum Result[T, E] {
         }
     }
 
+    // The value; stops the program with `message` and the error when there is none.
     pub fn expect(own self, message: str) -> T {
         match own self {
             ok(value) => return value
-            err(_) => panic(message)
+            err(error) => panic("{message}{reason(error)}")
         }
     }
 
@@ -94,6 +95,8 @@ pub enum ParseError: Show {
 pub builtin fn print(text: str)
 pub builtin fn eprint(text: str)
 pub builtin fn panic(message: str) -> Never
+// A colon and the error as text, or nothing when its type has no `show`.
+builtin fn reason[E](error: E) -> str
 
 builtin fn read_int(text: str, mut value: int) -> int
 builtin fn read_float(text: str, mut value: float) -> int
@@ -254,7 +257,9 @@ builtin List[T]: Show {
     pub fn clear(mut self)
     pub fn swap(mut self, a: int, b: int)
     pub fn ptr(self) -> Ptr[T]
-    fn arrange(mut self, order: List[int])
+    // Smallest first; equal items keep their order. Floats that are no number come last.
+    pub fn sort(mut self)
+    fn sort_with[K](mut self, keys: List[K])
 
     // The item at `index`, or `none` when the list is shorter.
     pub fn get(self, index: int) -> Option[T] from self {
@@ -280,20 +285,13 @@ builtin List[T]: Show {
         }
     }
 
-    // Smallest first; equal items keep their order.
-    pub fn sort(mut self) {
-        let order = sorted_order(self)
-        self.arrange(order)
-    }
-
     // Sorted by what `key` returns for each item, such as a function that returns a user's age.
     pub fn sort_by[K: Order](mut self, key: fn(T) -> K) {
         var keys = List[K]()
         for item in self {
             keys.push(key(item))
         }
-        let order = sorted_order(keys)
-        self.arrange(order)
+        self.sort_with(keys)
     }
 
     // The items as one text with `separator` between them.
@@ -307,42 +305,6 @@ builtin List[T]: Show {
 }
 
 builtin fn join_texts(parts: List[str], separator: str) -> str
-
-// The positions of `keys` from the smallest key to the largest (merge sort).
-fn sorted_order[K: Order](keys: List[K]) -> List[int] {
-    let count = keys.len()
-    var order = List[int]()
-    var merged = List[int]()
-    for i in 0..count {
-        order.push(i)
-        merged.push(i)
-    }
-    var width = 1
-    while width < count {
-        var start = 0
-        while start < count {
-            let middle = (start + width).min(count)
-            let end = (middle + width).min(count)
-            var left = start
-            var right = middle
-            for at in start..end {
-                if left < middle and (right >= end or not (keys[order[right]] < keys[order[left]])) {
-                    merged[at] = order[left]
-                    left += 1
-                } else {
-                    merged[at] = order[right]
-                    right += 1
-                }
-            }
-            start = end
-        }
-        for i in 0..count {
-            order[i] = merged[i]
-        }
-        width *= 2
-    }
-    return order
-}
 
 // Values that link to each other live in a pool; an `Id` stays valid until its value is removed.
 builtin Pool[T] {

@@ -253,7 +253,18 @@ pub enum Pattern {
     Variant(usize, Vec<Pattern>),
 }
 
+/// "an `int`", "a `str`".
+pub fn with_article(name: &str) -> String {
+    let an = name.starts_with(['a', 'e', 'i', 'o', 'A', 'E', 'I', 'O']) || name == "f32" || name.starts_with("http");
+    format!("{} `{name}`", if an { "an" } else { "a" })
+}
+
 impl Program {
+    /// Whether the program has windows of its own, and so no console.
+    pub fn is_windowed(&self) -> bool {
+        self.modules.iter().any(|m| m.library && m.name == "std.ui")
+    }
+
     pub fn type_def(&self, id: TypeId) -> &TypeDef {
         &self.types[id.0 as usize]
     }
@@ -288,10 +299,25 @@ impl Program {
         }
     }
 
+    /// Whether `ty` is a `Channel` of `std.thread`; returns the type of its messages.
+    pub fn channel_type<'t>(&self, ty: &'t Ty) -> Option<&'t Ty> {
+        match ty {
+            Ty::Named(id, args) if self.is_library_type(*id, "std.thread", "Channel") => Some(&args[0]),
+            _ => None,
+        }
+    }
+
+    pub fn is_library_type(&self, id: TypeId, module: &str, name: &str) -> bool {
+        let def = self.type_def(id);
+        def.name == name && self.modules.get(def.module).is_some_and(|m| m.library && m.name == module)
+    }
+
     /// Whether values are copied instead of moved: numbers and what consists only of them.
     pub fn is_copy(&self, ty: &Ty) -> bool {
         match ty {
-            Ty::Str | Ty::List(_) | Ty::Pool(_) | Ty::Param(..) => false,
+            // Two copies would both free what the numbers in it stand for.
+            Ty::Named(id, _) if self.has_free(*id) => false,
+            Ty::Str | Ty::List(_) | Ty::Pool(_) | Ty::Cell(_) | Ty::Param(..) => false,
             // A closure may own what it uses. C's functions are just addresses.
             Ty::Function(f) => f.external,
             Ty::Named(id, args) => match &self.type_def(*id).shape {
@@ -302,16 +328,26 @@ impl Program {
         }
     }
 
+    /// Whether a type of the standard library has a method `free`, which runs before its fields are freed.
+    pub fn has_free(&self, id: TypeId) -> bool {
+        let def = self.type_def(id);
+        self.modules[def.module].library && def.methods.iter().any(|(name, _)| name == "free")
+    }
+
     /// A type with its article, for messages: "an `int`".
     pub fn a(&self, ty: &Ty) -> String {
-        let name = self.show(ty);
-        let an = name.starts_with(['a', 'e', 'i', 'o', 'A', 'E', 'I', 'O']) || name == "f32";
-        format!("{} `{name}`", if an { "an" } else { "a" })
+        with_article(&self.show(ty))
     }
 
     /// A type as it is written in Axiom.
     pub fn show(&self, ty: &Ty) -> String {
-        let list = |types: &[Ty]| types.iter().map(|t| self.show(t)).collect::<Vec<_>>().join(", ");
+        self.show_named(ty, &|id| self.type_def(id).name.clone())
+    }
+
+    /// The same with other names for structs and enums, such as with the module in front.
+    pub fn show_named(&self, ty: &Ty, name: &dyn Fn(TypeId) -> String) -> String {
+        let show = |ty: &Ty| self.show_named(ty, name);
+        let list = |types: &[Ty]| types.iter().map(show).collect::<Vec<_>>().join(", ");
         match ty {
             Ty::Int(int) => int.name().to_string(),
             Ty::F64 => "float".to_string(),
@@ -320,16 +356,17 @@ impl Program {
             Ty::Str => "str".to_string(),
             Ty::Unit => "Unit".to_string(),
             Ty::Never => "Never".to_string(),
-            Ty::List(of) => format!("List[{}]", self.show(of)),
-            Ty::Pool(of) => format!("Pool[{}]", self.show(of)),
-            Ty::Id(of) => format!("Id[{}]", self.show(of)),
-            Ty::Ptr(of) => format!("Ptr[{}]", self.show(of)),
-            Ty::Named(id, args) if args.is_empty() => self.type_def(*id).name.clone(),
-            Ty::Named(id, args) => format!("{}[{}]", self.type_def(*id).name, list(args)),
-            Ty::Param(_, name) => name.to_string(),
+            Ty::List(of) => format!("List[{}]", show(of)),
+            Ty::Pool(of) => format!("Pool[{}]", show(of)),
+            Ty::Cell(of) => format!("Cell[{}]", show(of)),
+            Ty::Id(of) => format!("Id[{}]", show(of)),
+            Ty::Ptr(of) => format!("Ptr[{}]", show(of)),
+            Ty::Named(id, args) if args.is_empty() => name(*id),
+            Ty::Named(id, args) => format!("{}[{}]", name(*id), list(args)),
+            Ty::Param(_, param) => param.to_string(),
             Ty::Function(f) => {
-                let params: Vec<String> = f.params.iter().map(|(mode, ty)| format!("{}{}", mode_word(*mode), self.show(ty))).collect();
-                let result = if f.result == Ty::Unit { String::new() } else { format!(" -> {}", self.show(&f.result)) };
+                let params: Vec<String> = f.params.iter().map(|(mode, ty)| format!("{}{}", mode_word(*mode), show(ty))).collect();
+                let result = if f.result == Ty::Unit { String::new() } else { format!(" -> {}", show(&f.result)) };
                 format!("{}fn({}){result}", if f.external { "extern " } else { "" }, params.join(", "))
             }
             Ty::Error => "?".to_string(),

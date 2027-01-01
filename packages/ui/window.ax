@@ -1,0 +1,645 @@
+// The only part of the UI library that knows the operating system: the window, its input, the clipboard and
+// the connection to the graphics card. Another system needs another version of this file, and nothing else.
+//
+// The window lives on a thread of its own, because Windows stops a thread while the user drags or resizes its
+// window. What happens there arrives in `events`, and the picture is drawn on the thread of the program.
+//
+// The program's thread must never call something that waits for the window's thread, because that one may be
+// waiting for a picture: it posts a message instead (`PostMessageW`), and the window's thread does the work.
+
+use std.thread
+use std.unicode
+
+extern struct Handle {}
+extern struct Screen {}
+extern struct Connection {}
+extern struct Module {}
+
+extern struct Message {
+    window: Option[Ptr[Handle]]
+    kind: u32
+    w: u64
+    l: int
+    time: u32
+    x: i32
+    y: i32
+    private_part: u32
+}
+
+extern struct Class {
+    size: u32
+    style: u32
+    on_message: extern fn(Ptr[Handle], u32, u64, int) -> int
+    class_bytes: i32
+    window_bytes: i32
+    program: Ptr[Module]
+    icon: u64
+    cursor: u64
+    background: u64
+    menu: u64
+    name: Ptr[u16]
+    small_icon: u64
+}
+
+extern struct Area {
+    left: i32
+    top: i32
+    right: i32
+    bottom: i32
+}
+
+extern struct Place {
+    x: i32
+    y: i32
+}
+
+extern struct Tracking {
+    size: u32
+    what: u32
+    window: Ptr[Handle]
+    hover_time: u32
+}
+
+extern struct Pixels {
+    size: u16
+    version: u16
+    flags: u32
+    kind: u8
+    color_bits: u8
+    other1: u32
+    other2: u32
+    other3: u32
+    other4: u32
+    other5: u32
+    other6: u16
+    layers: u32
+    other7: u32
+    other8: u32
+}
+
+extern "user32" {
+    fn RegisterClassExW(mut class: Class) -> u16
+    fn CreateWindowExW(extended: u32, class: Ptr[u16], title: Ptr[u16], style: u32, x: i32, y: i32, width: i32, height: i32, parent: u64, menu: u64, program: Ptr[Module], data: u64) -> Option[Ptr[Handle]]
+    fn DefWindowProcW(window: Ptr[Handle], kind: u32, w: u64, l: int) -> int
+    fn ShowWindow(window: Ptr[Handle], how: i32) -> i32
+    fn DestroyWindow(window: Ptr[Handle]) -> i32
+    fn GetMessageW(mut message: Message, window: u64, first: u32, last: u32) -> i32
+    fn TranslateMessage(mut message: Message) -> i32
+    fn DispatchMessageW(mut message: Message) -> int
+    fn PostMessageW(window: Ptr[Handle], kind: u32, w: u64, l: int) -> i32
+    fn PostQuitMessage(code: i32)
+    fn SetWindowLongPtrW(window: Ptr[Handle], index: i32, value: int) -> int
+    fn GetWindowLongPtrW(window: Ptr[Handle], index: i32) -> int
+    fn GetClientRect(window: Ptr[Handle], mut area: Area) -> i32
+    fn SetWindowPos(window: Ptr[Handle], after: u64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32
+    fn AdjustWindowRectExForDpi(mut area: Area, style: u32, menu: i32, extended: u32, dpi: u32) -> i32
+    fn CopyRect(mut area: Area, from: int) -> i32
+    fn GetDpiForWindow(window: Ptr[Handle]) -> u32
+    fn GetDpiForSystem() -> u32
+    fn SetProcessDpiAwarenessContext(awareness: int) -> i32
+    fn ValidateRect(window: Ptr[Handle], area: Option[Ptr[Area]]) -> i32
+    fn GetDC(window: Ptr[Handle]) -> Option[Ptr[Screen]]
+    fn LoadCursorW(program: u64, name: u64) -> u64
+    fn SetCursor(cursor: u64) -> u64
+    fn SetCapture(window: Ptr[Handle]) -> u64
+    fn ReleaseCapture() -> i32
+    fn GetKeyState(key: i32) -> i16
+    fn ScreenToClient(window: Ptr[Handle], mut place: Place) -> i32
+    fn TrackMouseEvent(mut tracking: Tracking) -> i32
+    fn SetTimer(window: Ptr[Handle], number: u64, pause: u32, call: u64) -> u64
+    fn KillTimer(window: Ptr[Handle], number: u64) -> i32
+    fn OpenClipboard(window: Ptr[Handle]) -> i32
+    fn CloseClipboard() -> i32
+    fn EmptyClipboard() -> i32
+    fn GetClipboardData(format: u32) -> Option[Ptr[u16]]
+    fn SetClipboardData(format: u32, data: u64) -> u64
+}
+
+extern "kernel32" {
+    fn GetModuleHandleW(name: Option[Ptr[u16]]) -> Ptr[Module]
+    fn GetProcAddress(library: Ptr[Module], name: Ptr[u8]) -> Option[Ptr[u8]]
+    fn QueryPerformanceCounter(mut count: int) -> i32
+    fn QueryPerformanceFrequency(mut count: int) -> i32
+    fn GlobalAlloc(flags: u32, size: u64) -> Option[Ptr[u16]]
+    fn GlobalLock(memory: Ptr[u16]) -> Option[Ptr[u16]]
+    fn GlobalUnlock(memory: Ptr[u16]) -> i32
+    fn GlobalFree(memory: u64) -> u64
+    fn lstrlenW(text: Ptr[u16]) -> i32
+}
+
+extern "gdi32" {
+    fn ChoosePixelFormat(screen: Ptr[Screen], mut pixels: Pixels) -> i32
+    fn SetPixelFormat(screen: Ptr[Screen], format: i32, mut pixels: Pixels) -> i32
+    fn SwapBuffers(screen: Ptr[Screen]) -> i32
+}
+
+extern "opengl32" {
+    fn wglCreateContext(screen: Ptr[Screen]) -> Option[Ptr[Connection]]
+    fn wglMakeCurrent(screen: Ptr[Screen], connection: Option[Ptr[Connection]]) -> i32
+    fn wglDeleteContext(connection: Ptr[Connection]) -> i32
+    fn wglGetProcAddress(name: Ptr[u8]) -> Option[Ptr[u8]]
+}
+
+extern "dwmapi" {
+    fn DwmSetWindowAttribute(window: Ptr[Handle], what: u32, mut value: u32, size: u32) -> i32
+}
+
+extern "advapi32" {
+    fn RegGetValueW(root: int, path: Ptr[u16], name: Ptr[u16], flags: u32, kind: u64, mut value: u32, mut size: u32) -> i32
+}
+
+// The address as the C function it is.
+builtin fn function_at[F](address: Ptr[u8]) -> F
+
+// Messages from Windows.
+const DESTROYED = 2
+const SIZED = 5
+const GOT_FOCUS = 7
+const LOST_FOCUS = 8
+const PAINT = 15
+const CLOSE = 16
+const ERASE = 20
+const SETTING_CHANGED = 26
+const SET_CURSOR = 32
+const KEY_DOWN = 256
+const CHARACTER = 258
+const MOUSE_MOVED = 512
+const LEFT_DOWN = 513
+const LEFT_UP = 514
+const RIGHT_DOWN = 516
+const RIGHT_UP = 517
+const TIMER = 275
+const WHEEL = 522
+const SIDE_WHEEL = 526
+const MOUSE_LEFT = 675
+const DPI_CHANGED = 736
+// Ours: close the window for good, start or stop its clock, show it, and put a text on the clipboard.
+const FINISH = 32769
+const CLOCK = 32770
+const SHOW = 32771
+const COPY = 32772
+
+// Places behind a window where it keeps the numbers of its channels and the cursor it should show.
+const EVENTS_AT = i32(0)
+const DRAWN_AT = i32(16)
+const CURSOR_AT = i32(32)
+
+const OVERLAPPED_WINDOW = u32(13565952)
+const TOOL_WINDOW = 128
+const UNICODE_TEXT = u32(13)
+
+// Something that happened in the window. Places are in pixels.
+pub enum Event {
+    Resized(int, int)
+    Scaled(float)
+    Moved(float, float)
+    Left
+    Pressed(int)
+    Released(int)
+    Scrolled(float, float)
+    // With Ctrl and Shift.
+    Key(Key, bool, bool)
+    // One half of a character in UTF-16.
+    Typed(int)
+    // From the program itself: text for the clipboard, and a message that has arrived.
+    Copy(str)
+    // The work with this number, which `ui.Window.start` began, has ended.
+    Done(int)
+    // Twice a second while the window wants it.
+    Tick
+    Focus(bool)
+    Repaint
+    LookChanged
+    Close
+}
+
+pub enum Key {
+    Left
+    Right
+    Up
+    Down
+    Home
+    End
+    Back
+    Delete
+    Tab
+    Enter
+    Escape
+    Space
+    SelectAll
+    Copy
+    Cut
+    Paste
+    Other
+}
+
+fn key_of(number: int, ctrl: bool) -> Key {
+    if ctrl {
+        match number {
+            65 => return Key.SelectAll
+            67 => return Key.Copy
+            86 => return Key.Paste
+            88 => return Key.Cut
+            _ => {}
+        }
+    }
+    return match number {
+        8 => Key.Back
+        9 => Key.Tab
+        13 => Key.Enter
+        27 => Key.Escape
+        32 => Key.Space
+        35 => Key.End
+        36 => Key.Home
+        37 => Key.Left
+        38 => Key.Up
+        39 => Key.Right
+        40 => Key.Down
+        46 => Key.Delete
+        _ => Key.Other
+    }
+}
+
+pub enum Cursor {
+    Arrow
+    Hand
+    Text
+}
+
+fn number_of(cursor: Cursor) -> u64 {
+    return match cursor {
+        Cursor.Arrow => 32512
+        Cursor.Text => 32513
+        Cursor.Hand => 32649
+    }
+}
+
+fn low(value: int) -> int {
+    return value & 65535
+}
+
+fn high(value: int) -> int {
+    return (value >> 16) & 65535
+}
+
+// Places left of or above the window are negative.
+fn signed(value: int) -> float {
+    if value >= 32768 {
+        return float(value - 65536)
+    }
+    return float(value)
+}
+
+fn events_of(window: Ptr[Handle]) -> Option[thread.Channel[Event]] {
+    if unsafe GetWindowLongPtrW(window, EVENTS_AT) == 0 {
+        return none
+    }
+    return some(channel_of(window, EVENTS_AT))
+}
+
+fn is_down(key: i32) -> bool {
+    return unsafe GetKeyState(key) < 0
+}
+
+// What an input message means, if it is one.
+fn meaning(window: Ptr[Handle], kind: int, w: int, l: int) -> Option[Event] {
+    return match kind {
+        MOUSE_MOVED => some(Event.Moved(signed(low(l)), signed(high(l))))
+        MOUSE_LEFT => some(Event.Left)
+        LEFT_DOWN => some(Event.Pressed(0))
+        LEFT_UP => some(Event.Released(0))
+        RIGHT_DOWN => some(Event.Pressed(1))
+        RIGHT_UP => some(Event.Released(1))
+        WHEEL => some(Event.Scrolled(0.0, signed(high(w)) / 120.0))
+        SIDE_WHEEL => some(Event.Scrolled(signed(high(w)) / 120.0, 0.0))
+        KEY_DOWN => some(Event.Key(key_of(w, is_down(17)), is_down(17), is_down(16)))
+        CHARACTER => some(Event.Typed(w))
+        GOT_FOCUS => some(Event.Focus(true))
+        LOST_FOCUS => some(Event.Focus(false))
+        SETTING_CHANGED => some(Event.LookChanged)
+        CLOSE => some(Event.Close)
+        TIMER => some(Event.Tick)
+        _ => none
+    }
+}
+
+// Windows calls this for everything that happens to the window.
+extern fn on_message(window: Ptr[Handle], kind: u32, w: u64, l: int) -> int {
+    if int(kind) == DESTROYED {
+        unsafe PostQuitMessage(0)
+        return 0
+    }
+    if int(kind) == ERASE {
+        return 1
+    }
+    if int(kind) == FINISH {
+        unsafe DestroyWindow(window)
+        return 0
+    }
+    if int(kind) == CLOCK {
+        if w == 0 {
+            unsafe KillTimer(window, 1)
+        } else {
+            unsafe SetTimer(window, 1, u32(w), 0)
+        }
+        return 0
+    }
+    if int(kind) == SHOW {
+        unsafe ShowWindow(window, i32(w))
+        return 0
+    }
+    if int(kind) == COPY {
+        // The clipboard takes the memory over, unless another program is using it right now.
+        if unsafe OpenClipboard(window) != 0 {
+            unsafe EmptyClipboard()
+            unsafe SetClipboardData(UNICODE_TEXT, w)
+            unsafe CloseClipboard()
+        } else {
+            unsafe GlobalFree(w)
+        }
+        return 0
+    }
+    match events_of(window) {
+        none => {}
+        some(events) => {
+            // The upper bits of `w` mean nothing for the messages that are used here.
+            let small = int(w & 4294967295)
+            match int(kind) {
+                SIZED => {
+                    if l != 0 {
+                        events.send(Event.Resized(low(l), high(l)))
+                        // The new size appears together with its picture.
+                        let drawn = drawn_of(window)
+                        drawn.receive()
+                    }
+                    return 0
+                }
+                PAINT => {
+                    unsafe ValidateRect(window, none)
+                    events.send(Event.Repaint)
+                    return 0
+                }
+                SET_CURSOR => {
+                    if low(l) == 1 {
+                        let cursor = unsafe GetWindowLongPtrW(window, CURSOR_AT)
+                        unsafe SetCursor(unsafe LoadCursorW(0, u64(cursor)))
+                        return 1
+                    }
+                }
+                DPI_CHANGED => {
+                    events.send(Event.Scaled(float(low(small)) / 96.0))
+                    // Windows says where the window has to be so that it looks as large as before.
+                    var area = Area(left: 0, top: 0, right: 0, bottom: 0)
+                    unsafe CopyRect(mut area, l)
+                    unsafe SetWindowPos(window, 0, area.left, area.top, area.right - area.left, area.bottom - area.top, 20)
+                    return 0
+                }
+                _ => {
+                    match meaning(window, int(kind), small, l) {
+                        none => {}
+                        some(event) => {
+                            hold_mouse(window, event)
+                            events.send(event.clone())
+                            return 0
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return unsafe DefWindowProcW(window, kind, w, l)
+}
+
+fn drawn_of(window: Ptr[Handle]) -> thread.Channel[bool] {
+    return channel_of(window, DRAWN_AT)
+}
+
+// A channel whose two addresses the window keeps.
+fn channel_of[T](window: Ptr[Handle], place: i32) -> thread.Channel[T] {
+    let arrived = unsafe GetWindowLongPtrW(window, place)
+    let leaving = unsafe GetWindowLongPtrW(window, place + 8)
+    return thread.channel_at(u64(arrived), u64(leaving))
+}
+
+fn keep_channel[T](window: Ptr[Handle], place: i32, channel: thread.Channel[T]) {
+    unsafe SetWindowLongPtrW(window, place + 8, int(channel.leaving.address()))
+    unsafe SetWindowLongPtrW(window, place, int(channel.arrived.address()))
+}
+
+// While a button is down, the window also hears about the mouse when it is outside.
+fn hold_mouse(window: Ptr[Handle], event: Event) {
+    match event {
+        Event.Pressed(_) => {
+            unsafe SetCapture(window)
+        }
+        Event.Released(_) => {
+            unsafe ReleaseCapture()
+        }
+        Event.Moved(_, _) => {
+            var tracking = Tracking(size: 24, what: 2, window: window, hover_time: 0)
+            unsafe TrackMouseEvent(mut tracking)
+        }
+        _ => {}
+    }
+}
+
+// What the window's own thread does: create the window, tell its address, and pass on messages until the end.
+// It has its own copies of the channels, so that they exist as long as the window.
+fn live(title: str, width: float, height: float, visible: bool, events: thread.Channel[Event], drawn: thread.Channel[bool], born: thread.Channel[Ptr[Handle]]) {
+    let program = unsafe GetModuleHandleW(none)
+    let name = "AxiomWindow".to_c16()
+    var class = Class(size: 80, style: 32, on_message: on_message, class_bytes: 0, window_bytes: 40, program: program, icon: 0, cursor: 0, background: 0, menu: 0, name: name.ptr(), small_icon: 0)
+    unsafe RegisterClassExW(mut class)
+    let text = title.to_c16()
+    let dpi = unsafe GetDpiForSystem()
+    let scale = float(dpi) / 96.0
+    var area = Area(left: 0, top: 0, right: i32((width * scale).round()), bottom: i32((height * scale).round()))
+    unsafe AdjustWindowRectExForDpi(mut area, OVERLAPPED_WINDOW, 0, 0, dpi)
+    let extended = match visible {
+        true => 0
+        false => TOOL_WINDOW
+    }
+    let anywhere = -2147483648
+    let window = unsafe CreateWindowExW(u32(extended), name.ptr(), text.ptr(), OVERLAPPED_WINDOW, i32(anywhere), i32(anywhere), area.right - area.left, area.bottom - area.top, 0, 0, program, 0).expect("Windows can't create a window")
+    unsafe SetWindowLongPtrW(window, CURSOR_AT, 32512)
+    keep_channel(window, DRAWN_AT, drawn)
+    keep_channel(window, EVENTS_AT, events)
+    born.send(window)
+    var message = Message(window: none, kind: 0, w: 0, l: 0, time: 0, x: 0, y: 0, private_part: 0)
+    while unsafe GetMessageW(mut message, 0, 0, 0) > 0 {
+        unsafe TranslateMessage(mut message)
+        unsafe DispatchMessageW(mut message)
+    }
+}
+
+// An open window with its connection to the graphics card.
+pub struct OpenWindow {
+    window: Ptr[Handle]
+    screen: Ptr[Screen]
+    connection: Ptr[Connection]
+    pub events: thread.Channel[Event]
+    drawn: thread.Channel[bool]
+    life: thread.Thread[Unit]
+
+    // Shows the window, when its first picture is ready.
+    pub fn show(self) {
+        unsafe PostMessageW(self.window, u32(SHOW), 1, 0)
+    }
+
+    pub fn hide(self) {
+        unsafe PostMessageW(self.window, u32(SHOW), 0, 0)
+    }
+
+    // The size of the picture in pixels.
+    pub fn size(self) -> Place {
+        var area = Area(left: 0, top: 0, right: 0, bottom: 0)
+        unsafe GetClientRect(self.window, mut area)
+        return Place(x: area.right, y: area.bottom)
+    }
+
+    // How many pixels one unit of the layout has: 1.5 on a screen that Windows enlarges to 150 %.
+    pub fn scale(self) -> float {
+        return float(unsafe GetDpiForWindow(self.window)) / 96.0
+    }
+
+    // Puts the finished picture on the screen, in step with it.
+    pub fn present(self) {
+        unsafe SwapBuffers(self.screen)
+    }
+
+    // Lets the window go on after it changed its size.
+    pub fn resized(self) {
+        self.drawn.send(true)
+    }
+
+    pub fn set_cursor(self, cursor: Cursor) {
+        unsafe SetWindowLongPtrW(self.window, CURSOR_AT, int(number_of(cursor)))
+        // Asks for the cursor again, as if the mouse had moved inside.
+        unsafe PostMessageW(self.window, u32(SET_CURSOR), 0, 1)
+    }
+
+    // Sends `Tick` every so many milliseconds, or no longer at 0.
+    pub fn set_clock(self, pause: int) {
+        unsafe PostMessageW(self.window, u32(CLOCK), u64(pause), 0)
+    }
+
+    // The color of the title bar fits the picture.
+    pub fn set_title_bar(self, dark: bool, red: int, green: int, blue: int) {
+        var on = match dark {
+            true => u32(1)
+            false => u32(0)
+        }
+        unsafe DwmSetWindowAttribute(self.window, 20, mut on, 4)
+        var color = u32(red + green * 256 + blue * 65536)
+        unsafe DwmSetWindowAttribute(self.window, 35, mut color, 4)
+    }
+
+    pub fn copied_text(self) -> str {
+        if unsafe OpenClipboard(self.window) == 0 {
+            return ""
+        }
+        var units = List[u16]()
+        match unsafe GetClipboardData(UNICODE_TEXT) {
+            none => {}
+            some(data) => {
+                match unsafe GlobalLock(data) {
+                    none => {}
+                    some(text) => {
+                        for i in 0..int(unsafe lstrlenW(text)) {
+                            units.push(unsafe text.offset(i).read())
+                        }
+                        unsafe GlobalUnlock(data)
+                    }
+                }
+            }
+        }
+        unsafe CloseClipboard()
+        return unicode.decode16(units)
+    }
+
+    pub fn copy_text(self, text: str) {
+        let units = text.to_c16()
+        match unsafe GlobalAlloc(2, u64(units.len() * 2)) {
+            none => {}
+            some(data) => {
+                match unsafe GlobalLock(data) {
+                    none => {}
+                    some(target) => {
+                        for i in 0..units.len() {
+                            unsafe target.offset(i).write(units[i])
+                        }
+                        unsafe GlobalUnlock(data)
+                        unsafe PostMessageW(self.window, u32(COPY), u64(data.address()), 0)
+                    }
+                }
+            }
+        }
+    }
+
+    // Closes the window.
+    fn free(self) {
+        unsafe wglMakeCurrent(self.screen, none)
+        unsafe wglDeleteContext(self.connection)
+        // In case the window is waiting for a picture.
+        self.drawn.close()
+        unsafe PostMessageW(self.window, u32(FINISH), 0, 0)
+    }
+}
+
+// Opens a window that isn't shown yet. Sizes are in units of the layout.
+pub fn open(title: str, width: float, height: float, visible: bool) -> OpenWindow {
+    // Sharp pictures on every screen, instead of pictures that Windows enlarges.
+    unsafe SetProcessDpiAwarenessContext(-4)
+    let events = thread.Channel[Event]()
+    let drawn = thread.Channel[bool]()
+    let born = thread.Channel[Ptr[Handle]]()
+    let name = title.clone()
+    let events2 = events.clone()
+    let drawn2 = drawn.clone()
+    let born2 = born.clone()
+    let life = thread.start(own fn() { live(name, width, height, visible, events2, drawn2, born2) })
+    let window = born.receive().expect("the window sends its address")
+    let screen = unsafe GetDC(window).expect("a window has a screen")
+    var pixels = Pixels(size: 40, version: 1, flags: 37, kind: 0, color_bits: 32, other1: 0, other2: 0, other3: 0, other4: 0, other5: 0, other6: 0, layers: 0, other7: 0, other8: 0)
+    let format = unsafe ChoosePixelFormat(screen, mut pixels)
+    unsafe SetPixelFormat(screen, format, mut pixels)
+    let connection = unsafe wglCreateContext(screen).expect("the graphics driver doesn't support OpenGL")
+    unsafe wglMakeCurrent(screen, some(connection))
+    return OpenWindow(window: window, screen: screen, connection: connection, events: events, drawn: drawn, life: life)
+}
+
+// A function of the graphics driver.
+pub fn graphics_function(name: str) -> Ptr[u8] {
+    let text = name.to_c()
+    match unsafe wglGetProcAddress(text.ptr()) {
+        some(function) => return function
+        none => {}
+    }
+    // The oldest functions come from the system itself.
+    let file = "opengl32.dll".to_c16()
+    return unsafe GetProcAddress(unsafe GetModuleHandleW(some(file.ptr())), text.ptr()).expect("the graphics driver is too old, it has no {name}")
+}
+
+// Whether the user has chosen the dark look for programs.
+pub fn prefers_dark() -> bool {
+    let path = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize".to_c16()
+    let name = "AppsUseLightTheme".to_c16()
+    var light = u32(1)
+    var size = u32(4)
+    unsafe RegGetValueW(-2147483647, path.ptr(), name.ptr(), 16, 0, mut light, mut size)
+    return light == 0
+}
+
+// Seconds since some point in the past.
+pub fn now() -> float {
+    var count = 0
+    var per_second = 1
+    unsafe QueryPerformanceCounter(mut count)
+    unsafe QueryPerformanceFrequency(mut per_second)
+    return float(count) / float(per_second)
+}
+
+// Where the system keeps its fonts for normal, medium and bold texts, and for symbols.
+pub fn font_files() -> List[str] {
+    return ["C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/seguisb.ttf", "C:/Windows/Fonts/segoeuib.ttf", "C:/Windows/Fonts/seguisym.ttf"]
+}

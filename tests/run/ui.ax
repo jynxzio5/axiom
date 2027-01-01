@@ -1,0 +1,103 @@
+use std.thread
+use std.ui
+
+struct Line {
+    id: int
+    text: str
+}
+
+struct App {
+    name: str
+    sent: List[str]
+    on: bool
+    level: float
+    tab: int
+    lines: List[Line]
+    answer: int
+    gate: thread.Channel[bool]
+}
+
+enum Message {
+    Name(str)
+    Send
+    On(bool)
+    Level(float)
+    Tab(int)
+    Remove(int)
+    Ask
+    Answer(int)
+    Never
+}
+
+fn view(app: App) -> ui.View[Message] {
+    var lines = List[ui.View[Message]]()
+    for line in app.lines {
+        let id = line.id
+        lines.push(ui.row([ui.text(line.text), ui.space(), ui.button("Remove {line.text}", Message.Remove(id))]).key("{id}"))
+    }
+    return ui.column([
+        ui.title("Hello {app.name}"),
+        ui.input(app.name, "Your name", Message.Name).enter(Message.Send),
+        ui.row([ui.checkbox("Loud", app.on, Message.On), ui.switch("Quick", app.on, Message.On)]),
+        ui.slider(app.level, 0.0, 10.0, Message.Level),
+        ui.progress(app.level / 10.0),
+        ui.choice(["One", "Two", "Three"], app.tab, Message.Tab),
+        ui.divider(),
+        ui.card([ui.scroll(lines).gap(4.0)]).background(ui.rgb(20, 30, 40).faded(0.5)),
+        ui.button("Ask", Message.Ask).primary().align(ui.Align.Center),
+        ui.button("Never", Message.Never).disabled(true),
+        ui.text("The answer is {app.answer}").size(18.0).bold().color(ui.rgb(255, 0, 0)),
+    ]).padding(10.0)
+}
+
+fn update(mut app: App, message: Message, window: ui.Window[Message]) {
+    match message {
+        Message.Name(name) => app.name = name.clone()
+        Message.Send => app.sent.push(app.name.clone())
+        Message.On(on) => app.on = on
+        Message.Level(level) => app.level = level
+        Message.Tab(tab) => app.tab = tab
+        Message.Remove(id) => {
+            for i in 0..app.lines.len() {
+                if app.lines[i].id == id {
+                    app.lines.remove(i)
+                    return
+                }
+            }
+        }
+        Message.Ask => {
+            let guess = app.tab + 40
+            let gate = app.gate.clone()
+            window.start(own fn() -> Message {
+                // If `start` waited for this, nobody would ever open the gate.
+                gate.receive()
+                return Message.Answer(guess)
+            })
+        }
+        Message.Answer(answer) => app.answer = answer
+        Message.Never => panic("a disabled button was pressed")
+    }
+}
+
+fn main() {
+    let start = App(name: "", sent: List[str](), on: false, level: 2.5, tab: 0, lines: [Line(id: 1, text: "a"), Line(id: 2, text: "b")], answer: 0, gate: thread.Channel[bool]())
+    var test = ui.test(400.0, 600.0, start, view, update)
+    print("{test.texts()}")
+    test.click("Your name")
+    test.write("Äda 😀")
+    test.enter()
+    test.write("Bo")
+    test.enter()
+    test.click("Loud")
+    test.click("Quick")
+    test.click("Loud")
+    test.click("Three")
+    test.click("Remove a")
+    print("{test.app().name} {test.app().sent} {test.app().on} {test.app().tab} {test.app().lines.len()}")
+    test.click("Ask")
+    print("{test.app().answer}")
+    test.app().gate.send(true)
+    test.wait()
+    print("{test.app().answer}")
+    print("{test.texts().join("|")}")
+}

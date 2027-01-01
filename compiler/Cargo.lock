@@ -10,6 +10,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "axiom_benchmark"
+version = "0.1.0-alpha"
+
+[[package]]
 name = "axiom_check"
 version = "0.1.0-alpha"
 dependencies = [

@@ -1,0 +1,693 @@
+// User interfaces. A program describes its window as a value, and the library draws it on the graphics card.
+//
+//     fn view(app: Counter) -> ui.View[Message]                                      what the window shows
+//     fn update(mut app: Counter, message: Message, window: ui.Window[Message])      what a click changes
+//     ui.run("Counter", 320.0, 200.0, Counter(count: 0), view, update)
+
+use std.fs
+use std.thread
+use std.ui.gpu
+use std.ui.item
+use std.ui.png
+use std.ui.screen
+use std.ui.theme
+use std.ui.window
+
+pub struct Color {
+    ink: gpu.Ink
+
+    // The same color, but the background shines through: nothing is left of it at 0, all of it at 1.
+    pub fn faded(self, opacity: float) -> Color {
+        return Color(ink: theme.faded(self.ink, opacity))
+    }
+}
+
+// Each part goes from 0 to 255.
+pub fn rgb(red: int, green: int, blue: int) -> Color {
+    return Color(ink: theme.hex(red.max(0).min(255) * 65536 + green.max(0).min(255) * 256 + blue.max(0).min(255)))
+}
+
+// Where things stand that are smaller than the column or row they are in.
+pub enum Align {
+    Start
+    Center
+    End
+}
+
+enum Action[M] {
+    Nothing
+    Press(M)
+    Write(fn(own str) -> M)
+    Turn(fn(bool) -> M)
+    Slide(fn(float) -> M)
+    Pick(fn(int) -> M)
+}
+
+// A part of a window, or all of it. `M` is the program's type for what the user can do.
+pub struct View[M] {
+    item: item.Item
+    action: Action[M]
+    on_enter: Option[M]
+    children: List[View[M]]
+
+    // The size of the letters. 14 without it.
+    pub fn size(own self, size: float) -> View[M] {
+        var view = self
+        view.item.size = size
+        return view
+    }
+
+    pub fn bold(own self) -> View[M] {
+        var view = self
+        view.item.weight = 2
+        return view
+    }
+
+    // For what is less important.
+    pub fn muted(own self) -> View[M] {
+        var view = self
+        view.item.muted = true
+        return view
+    }
+
+    // The color of the letters.
+    pub fn color(own self, color: Color) -> View[M] {
+        var view = self
+        view.item.color = some(color.ink)
+        return view
+    }
+
+    pub fn background(own self, color: Color) -> View[M] {
+        var view = self
+        view.item.background = some(color.ink)
+        return view
+    }
+
+    // How round the corners are.
+    pub fn radius(own self, radius: float) -> View[M] {
+        var view = self
+        view.item.radius = some(radius)
+        return view
+    }
+
+    // The button for what the user most likely wants.
+    pub fn primary(own self) -> View[M] {
+        var view = self
+        view.item.look = item.Look.Primary
+        return view
+    }
+
+    // A button that deletes something.
+    pub fn danger(own self) -> View[M] {
+        var view = self
+        view.item.look = item.Look.Danger
+        return view
+    }
+
+    // A button that only shows itself under the mouse.
+    pub fn quiet(own self) -> View[M] {
+        var view = self
+        view.item.look = item.Look.Quiet
+        return view
+    }
+
+    pub fn disabled(own self, disabled: bool) -> View[M] {
+        var view = self
+        view.item.disabled = disabled
+        return view
+    }
+
+    // The room between the things in a row or column. 12 without it.
+    pub fn gap(own self, gap: float) -> View[M] {
+        var view = self
+        view.item.gap = gap
+        return view
+    }
+
+    // The room between the edge and the content.
+    pub fn padding(own self, padding: float) -> View[M] {
+        var view = self
+        view.item.padding = some(padding)
+        return view
+    }
+
+    pub fn width(own self, width: float) -> View[M] {
+        var view = self
+        view.item.width = some(width)
+        return view
+    }
+
+    pub fn height(own self, height: float) -> View[M] {
+        var view = self
+        view.item.height = some(height)
+        return view
+    }
+
+    // Takes all the room that is left in its row or column.
+    pub fn grow(own self) -> View[M] {
+        var view = self
+        view.item.grows = true
+        return view
+    }
+
+    // As wide as its column.
+    pub fn wide(own self) -> View[M] {
+        var view = self
+        view.item.wide = true
+        return view
+    }
+
+    // Where the things in a row or column stand.
+    pub fn align(own self, align: Align) -> View[M] {
+        var view = self
+        view.item.align = match align {
+            Align.Start => item.Align.Start
+            Align.Center => item.Align.Center
+            Align.End => item.Align.End
+        }
+        return view
+    }
+
+    // What Enter sends in an input.
+    pub fn enter(own self, own message: M) -> View[M] {
+        var view = self
+        view.on_enter = some(message)
+        return view
+    }
+
+    // A name that stays the same when things in front of it come and go, such as the number of a row in a table.
+    // By it, the window knows that it is still the same input or button.
+    pub fn key(own self, key: str) -> View[M] {
+        var view = self
+        view.item.key = key.clone()
+        return view
+    }
+}
+
+fn make[M](kind: item.Kind, text: str, own action: Action[M], own children: List[View[M]]) -> View[M] {
+    return View[M](item: item.item(kind, text), action: action, on_enter: none, children: children)
+}
+
+// A text that breaks into rows where the room ends.
+pub fn text[M](text: str) -> View[M] {
+    return make(item.Kind.Text, text, Action.Nothing, List[View[M]]())
+}
+
+pub fn title[M](text: str) -> View[M] {
+    return make(item.Kind.Text, text, Action.Nothing, List[View[M]]()).size(24.0).bold()
+}
+
+pub fn button[M](text: str, own message: M) -> View[M] {
+    return make(item.Kind.Button, text, Action.Press(message), List[View[M]]())
+}
+
+// One row in which the user can write. `hint` stands there while it is empty.
+pub fn input[M](value: str, hint: str, own change: fn(own str) -> M) -> View[M] {
+    var view = make(item.Kind.Input, value, Action.Write(change), List[View[M]]())
+    view.item.hint = hint.clone()
+    return view
+}
+
+pub fn checkbox[M](text: str, on: bool, own change: fn(bool) -> M) -> View[M] {
+    var view = make(item.Kind.Check, text, Action.Turn(change), List[View[M]]())
+    view.item.value = number(on)
+    return view
+}
+
+// Like a checkbox, for something that works at once.
+pub fn switch[M](text: str, on: bool, own change: fn(bool) -> M) -> View[M] {
+    var view = make(item.Kind.Switch, text, Action.Turn(change), List[View[M]]())
+    view.item.value = number(on)
+    return view
+}
+
+fn number(on: bool) -> float {
+    return match on {
+        true => 1.0
+        false => 0.0
+    }
+}
+
+pub fn slider[M](value: float, low: float, high: float, own change: fn(float) -> M) -> View[M] {
+    var view = make(item.Kind.Slider, "", Action.Slide(change), List[View[M]]())
+    view.item.value = value
+    view.item.low = low
+    view.item.high = high
+    return view
+}
+
+// Several options next to each other. `selected` is the number of the chosen one, from 0.
+pub fn choice[M](options: List[str], selected: int, own change: fn(int) -> M) -> View[M] {
+    var view = make(item.Kind.Choice, "", Action.Pick(change), List[View[M]]())
+    view.item.options = options.clone()
+    view.item.value = float(selected)
+    return view
+}
+
+// How much is done, from 0 to 1.
+pub fn progress[M](value: float) -> View[M] {
+    var view = make(item.Kind.Progress, "", Action[M].Nothing, List[View[M]]())
+    view.item.value = value
+    return view
+}
+
+// A thin line between two things.
+pub fn divider[M]() -> View[M] {
+    return make(item.Kind.Line, "", Action.Nothing, List[View[M]]())
+}
+
+// Empty room that takes all that is left: it pushes what comes after it to the other side.
+pub fn space[M]() -> View[M] {
+    return make(item.Kind.Space, "", Action.Nothing, List[View[M]]())
+}
+
+pub fn row[M](own children: List[View[M]]) -> View[M] {
+    return make(item.Kind.Row, "", Action.Nothing, children)
+}
+
+pub fn column[M](own children: List[View[M]]) -> View[M] {
+    return make(item.Kind.Column, "", Action.Nothing, children)
+}
+
+// A column on a raised surface.
+pub fn card[M](own children: List[View[M]]) -> View[M] {
+    return make(item.Kind.Card, "", Action.Nothing, children)
+}
+
+// A column that scrolls when it is too high. It takes the room that is left.
+pub fn scroll[M](own children: List[View[M]]) -> View[M] {
+    return make(item.Kind.Scroll, "", Action.Nothing, children).grow()
+}
+
+// What `update` can do besides changing the program's data.
+pub struct Window[M] {
+    mail: thread.Channel[M]
+    events: thread.Channel[window.Event]
+    started: thread.Shared[int]
+    jobs: thread.Channel[Job]
+
+    // Closes the window, and `run` returns.
+    pub fn close(self) {
+        self.events.send(window.Event.Close)
+    }
+
+    // Puts a text on the clipboard.
+    pub fn copy(self, text: str) {
+        self.events.send(window.Event.Copy(text.clone()))
+    }
+
+    // Does something that takes time on another thread, while the window goes on. The result arrives in `update`.
+    pub fn start(self, own work: fn() -> M) {
+        let mail = self.mail.clone()
+        let events = self.events.clone()
+        let number = self.started.change(fn(mut count: int) -> int {
+            count += 1
+            return count
+        })
+        // Handed over, because whoever frees a thread waits for its end.
+        self.jobs.send(Job(number: number, work: thread.start(own fn() {
+            mail.send(work())
+            events.send(window.Event.Done(number))
+        })))
+    }
+}
+
+// Work that `start` began.
+struct Job {
+    number: int
+    work: thread.Thread[Unit]
+}
+
+// The program's data and the window that belongs to it.
+struct Session[A, M] {
+    app: A
+    view: fn(A) -> View[M]
+    update: fn(mut A, M, Window[M])
+    window: Window[M]
+    screen: screen.Screen
+    actions: List[Action[M]]
+    on_enter: List[Option[M]]
+    jobs: List[Job]
+
+    // Asks the program again what the window shows.
+    fn refresh(mut self) {
+        let view = self.view
+        // Everything lies in one that scrolls, so that nothing is out of reach in a small window.
+        var all = scroll([view(self.app)])
+        if all.children[0].item.padding == none {
+            all.children[0].item.padding = some(24.0)
+        }
+        all.children[0].item.grows = true
+        var items = List[item.Item]()
+        self.actions.clear()
+        self.on_enter.clear()
+        flatten(all, 1, mut items, mut self.actions, mut self.on_enter)
+        self.screen.show(items)
+    }
+
+    fn tell(mut self, message: M) {
+        let update = self.update
+        update(mut self.app, message, self.window)
+    }
+
+    // Passes on what the user did. Each event sees what the one before has changed.
+    fn handle(mut self, event: window.Event, now: float) {
+        self.answer(self.screen.handle(event, now))
+    }
+
+    fn answer(mut self, signals: List[screen.Signal]) {
+        for signal in signals {
+            match message_of(signal, self.actions, self.on_enter) {
+                some(message) => self.tell(message)
+                none => {}
+            }
+        }
+        if signals.len() > 0 {
+            self.refresh()
+        }
+    }
+
+    // Forgets the work with this number, which has ended.
+    fn forget(mut self, number: int) {
+        for job in self.window.jobs.waiting() {
+            self.jobs.push(job)
+        }
+        for i in 0..self.jobs.len() {
+            if self.jobs[i].number == number {
+                self.jobs.remove(i)
+                return
+            }
+        }
+    }
+
+    fn read_mail(mut self) {
+        let mail = self.window.mail.waiting()
+        for message in mail {
+            self.tell(message)
+        }
+        if mail.len() > 0 {
+            self.refresh()
+        }
+    }
+}
+
+fn message_of[M](signal: screen.Signal, actions: List[Action[M]], on_enter: List[Option[M]]) -> Option[M] {
+    match signal {
+        screen.Signal.Press(index) => {
+            match actions[index] {
+                Action.Press(message) => return some(message.clone())
+                _ => return none
+            }
+        }
+        screen.Signal.Write(index, text) => {
+            match actions[index] {
+                Action.Write(change) => return some(change(text.clone()))
+                _ => return none
+            }
+        }
+        screen.Signal.Turn(index, on) => {
+            match actions[index] {
+                Action.Turn(change) => return some(change(on))
+                _ => return none
+            }
+        }
+        screen.Signal.Slide(index, value) => {
+            match actions[index] {
+                Action.Slide(change) => return some(change(value))
+                _ => return none
+            }
+        }
+        screen.Signal.Pick(index, option) => {
+            match actions[index] {
+                Action.Pick(change) => return some(change(option))
+                _ => return none
+            }
+        }
+        screen.Signal.Submit(index) => return on_enter[index].clone()
+    }
+}
+
+// Writes a view and everything in it into flat lists, each followed by its children.
+fn flatten[M](view: View[M], id: int, mut items: List[item.Item], mut actions: List[Action[M]], mut on_enter: List[Option[M]]) {
+    let index = items.len()
+    var copy = view.item.clone()
+    copy.id = id
+    items.push(copy)
+    actions.push(view.action.clone())
+    on_enter.push(view.on_enter.clone())
+    for i in 0..view.children.len() {
+        var place = i + 1
+        for byte in view.children[i].item.key.bytes() {
+            place = (place * 257 + int(byte)) % 1000000007
+        }
+        if view.children[i].item.key != "" {
+            place += 1000000
+        }
+        flatten(view.children[i], (id * 1000003 + place) % 1099511627689, mut items, mut actions, mut on_enter)
+    }
+    items[index].end = items.len()
+}
+
+fn session[A, M](width: float, height: float, own app: A, own view: fn(A) -> View[M], own update: fn(mut A, M, Window[M])) -> Session[A, M] {
+    let window = Window[M](mail: thread.Channel[M](), events: thread.Channel[window.Event](), started: thread.Shared(0), jobs: thread.Channel[Job]())
+    var new = Session[A, M](app: app, view: view, update: update, window: window, screen: screen.screen(width, height), actions: List[Action[M]](), on_enter: List[Option[M]](), jobs: List[Job]())
+    new.refresh()
+    return new
+}
+
+// Opens a window and runs the program until the user closes it. Returns what the program's data is then.
+pub fn run[A, M](title: str, width: float, height: float, own app: A, own view: fn(A) -> View[M], own update: fn(mut A, M, Window[M])) -> A {
+    let open = window.open(title, width, height, true)
+    var program = session(width, height, app, view, update)
+    program.window.events = open.events.clone()
+    var painter = gpu.painter()
+    var colors = look(open)
+    var scale = open.scale()
+    var ticking = false
+    var shown = false
+    var cursor = window.Cursor.Arrow
+    while true {
+        let size = open.size()
+        let now = window.now()
+        program.screen.advance(now)
+        if program.screen.changed and size.x > 0 and size.y > 0 {
+            paint(mut program.screen, mut painter, colors, int(size.x), int(size.y), scale)
+            open.present()
+        }
+        if not shown {
+            open.show()
+            shown = true
+        }
+        if program.screen.cursor() != cursor {
+            cursor = program.screen.cursor()
+            open.set_cursor(cursor)
+        }
+        if ticking != program.screen.is_writing() {
+            ticking = not ticking
+            open.set_clock(match ticking {
+                true => screen.BLINK
+                false => 0
+            })
+        }
+        var events = open.events.waiting()
+        if events.len() == 0 and not program.screen.moving {
+            match open.events.receive() {
+                some(event) => events.push(event)
+                none => return program.app.clone()
+            }
+        }
+        for event in events {
+            match event {
+                window.Event.Close => {
+                    // Work that `start` began may still need a while.
+                    open.hide()
+                    return program.app.clone()
+                }
+                window.Event.Resized(x, y) => {
+                    program.screen.width = float(x) / scale
+                    program.screen.height = float(y) / scale
+                    program.screen.arrange()
+                    if x > 0 and y > 0 {
+                        paint(mut program.screen, mut painter, colors, x, y, scale)
+                        open.present()
+                    }
+                    open.resized()
+                }
+                window.Event.Scaled(factor) => {
+                    scale = factor
+                    let pixels = open.size()
+                    program.screen.width = float(pixels.x) / scale
+                    program.screen.height = float(pixels.y) / scale
+                    program.screen.arrange()
+                }
+                window.Event.LookChanged => {
+                    colors = look(open)
+                    program.screen.changed = true
+                }
+                window.Event.Moved(x, y) => program.handle(window.Event.Moved(x / scale, y / scale), window.now())
+                window.Event.Copy(text) => open.copy_text(text)
+                window.Event.Done(number) => {
+                    program.forget(number)
+                    program.read_mail()
+                }
+                window.Event.Key(key, _, _) => {
+                    if key == window.Key.Paste {
+                        var signals = List[screen.Signal]()
+                        program.screen.insert(open.copied_text(), mut signals)
+                        program.answer(signals)
+                    } else {
+                        program.handle(event, window.now())
+                    }
+                }
+                _ => program.handle(event, window.now())
+            }
+            match program.screen.copied {
+                some(text) => open.copy_text(text)
+                none => {}
+            }
+            program.screen.copied = none
+        }
+    }
+}
+
+// The colors that fit the system.
+fn look(open: window.OpenWindow) -> theme.Theme {
+    let dark = window.prefers_dark()
+    let colors = match dark {
+        true => theme.dark()
+        false => theme.light()
+    }
+    open.set_title_bar(dark, int(colors.background.red * 255.0), int(colors.background.green * 255.0), int(colors.background.blue * 255.0))
+    return colors
+}
+
+fn paint(mut screen: screen.Screen, mut painter: gpu.Painter, colors: theme.Theme, width: int, height: int, scale: float) {
+    screen.changed = false
+    // A second try, when the sheet with the letters was full.
+    for _ in 0..2 {
+        painter.start(width, height, scale)
+        screen.draw(colors, mut painter)
+        if painter.finish(colors.background) {
+            return
+        }
+    }
+}
+
+// A window that nobody sees, for trying out a program without clicking.
+pub struct Test[A, M] {
+    session: Session[A, M]
+
+    // The program's data as it is now.
+    pub fn app(self) -> A from self {
+        return self.session.app
+    }
+
+    // Clicks the button, checkbox, switch, option or input with this text. An input also goes by its hint.
+    pub fn click(mut self, text: str) {
+        let items = self.session.screen.items.clone()
+        for i in 0..items.len() {
+            if items[i].disabled or items[i].kind == item.Kind.Text {
+                continue
+            }
+            if items[i].kind == item.Kind.Choice {
+                for option in 0..items[i].options.len() {
+                    if items[i].options[option] == text {
+                        self.session.answer([screen.Signal.Pick(i, option)])
+                        return
+                    }
+                }
+            } else if items[i].kind == item.Kind.Input and (items[i].text == text or items[i].hint == text) {
+                self.session.screen.take_focus(i)
+                return
+            } else if items[i].text == text and items[i].is_active() {
+                let signal = match items[i].kind {
+                    item.Kind.Button => screen.Signal.Press(i)
+                    _ => screen.Signal.Turn(i, items[i].value < 0.5)
+                }
+                self.session.answer([signal])
+                return
+            }
+        }
+        panic("nothing in the window can be clicked that says \"{text}\"; there is: {clickable(items).join(", ")}")
+    }
+
+    // Writes into the input that was clicked last, in the place of what is in it.
+    pub fn write(mut self, text: str) {
+        if not self.session.screen.is_writing() {
+            panic("no input was clicked before `write`")
+        }
+        self.key(window.Key.SelectAll)
+        var signals = List[screen.Signal]()
+        self.session.screen.insert(text, mut signals)
+        self.session.answer(signals)
+    }
+
+    // Presses Enter.
+    pub fn enter(mut self) {
+        self.key(window.Key.Enter)
+    }
+
+    fn key(mut self, key: window.Key) {
+        self.session.handle(window.Event.Key(key, false, false), window.now())
+    }
+
+    // Waits until everything that `window.start` began has arrived.
+    pub fn wait(mut self) {
+        // Freeing them waits for them.
+        self.session.window.jobs.waiting()
+        self.session.read_mail()
+    }
+
+    // All texts in the window, from top to bottom.
+    pub fn texts(self) -> List[str] {
+        var texts = List[str]()
+        for it in self.session.screen.items {
+            if it.text != "" {
+                texts.push(it.text.clone())
+            }
+            for option in it.options {
+                texts.push(option.clone())
+            }
+        }
+        return texts
+    }
+
+    // Draws the window into a PNG file, dark or light.
+    pub fn save_picture(mut self, path: str, dark: bool) -> Result[Unit, fs.Error] {
+        let width = int(self.session.screen.width)
+        let height = int(self.session.screen.height)
+        let open = window.open("", 64.0, 64.0, false)
+        var painter = gpu.painter()
+        // Twice as sharp, as on a good screen.
+        painter.draw_hidden(width * 2, height * 2)
+        let colors = match dark {
+            true => theme.dark()
+            false => theme.light()
+        }
+        self.session.screen.settle()
+        paint(mut self.session.screen, mut painter, colors, width * 2, height * 2, 2.0)
+        return fs.write_bytes(path, png.encode(painter.pixels(), width * 2, height * 2))
+    }
+}
+
+fn clickable(items: List[item.Item]) -> List[str] {
+    var texts = List[str]()
+    for it in items {
+        if it.is_active() {
+            for option in it.options {
+                texts.push("\"{option}\"")
+            }
+            if it.kind == item.Kind.Input and it.text == "" {
+                texts.push("\"{it.hint}\"")
+            } else if it.text != "" {
+                texts.push("\"{it.text}\"")
+            }
+        }
+    }
+    return texts
+}
+
+// Starts a program for a test, with the same arguments as `run` but without a title.
+pub fn test[A, M](width: float, height: float, own app: A, own view: fn(A) -> View[M], own update: fn(mut A, M, Window[M])) -> Test[A, M] {
+    return Test[A, M](session: session(width, height, app, view, update))
+}

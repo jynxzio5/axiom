@@ -1,0 +1,314 @@
+// Draws the items of a window.
+
+use std.ui.gpu
+use std.ui.item
+use std.ui.layout
+use std.ui.text
+use std.ui.theme
+
+// What a window remembers about an item from one picture to the next. The first three move smoothly from 0 to 1.
+pub struct State {
+    pub hover: float
+    pub press: float
+    // Where a slider, switch, check, progress bar or choice is on its way to its value.
+    pub shown: float
+    pub scroll: float
+    pub scroll_goal: float
+    // The caret of an input, and the other end of what is selected.
+    pub caret: int
+    pub anchor: int
+    // How far the text of an input is moved left.
+    pub offset: float
+}
+
+pub fn state(value: float, letters: int) -> State {
+    return State(hover: 0.0, press: 0.0, shown: value, scroll: 0.0, scroll_goal: 0.0, caret: letters, anchor: letters, offset: 0.0)
+}
+
+// What has the keyboard.
+pub struct Focus {
+    pub index: int
+    // Only someone who uses the keyboard needs to see it on everything.
+    pub by_key: bool
+    pub caret: bool
+}
+
+const CORNER = 8.0
+const CLEAR = 0.0
+
+fn inset(area: gpu.Area, by: float) -> gpu.Area {
+    return gpu.Area(x: area.x + by, y: area.y + by, width: area.width - 2.0 * by, height: area.height - 2.0 * by)
+}
+
+fn write(mut painter: gpu.Painter, mut writer: text.Writer, rows: List[text.Row], x: float, y: float, size: float, weight: int, ink: gpu.Ink) {
+    let height = size * layout.ROW_HEIGHT
+    let base = writer.base(weight, size, height)
+    for i in 0..rows.len() {
+        for letter in rows[i].letters {
+            if not letter.is_space {
+                painter.letter(writer.fonts[letter.face], letter.face, letter.glyph, size, x + letter.x, y + float(i) * height + base, ink)
+            }
+        }
+    }
+}
+
+// A short text in one row, in the middle of the height of an area.
+fn label(mut painter: gpu.Painter, mut writer: text.Writer, words: str, x: float, area: gpu.Area, size: float, weight: int, ink: gpu.Ink) {
+    let rows = writer.rows(words, size, weight, 1000000.0)
+    write(mut painter, mut writer, rows, x, area.y + (area.height - size * layout.ROW_HEIGHT) / 2.0, size, weight, ink)
+}
+
+pub fn draw(items: List[item.Item], plan: layout.Plan, states: List[State], colors: theme.Theme, focus: Focus, mut writer: text.Writer, mut painter: gpu.Painter) {
+    var open = List[int]()
+    for i in 0..items.len() {
+        close_scrolls(items, plan, states, colors, i, mut open, mut painter)
+        let part = plan.visible(i)
+        if items[i].kind == item.Kind.Scroll {
+            open.push(i)
+        }
+        if part.width <= 0.0 or part.height <= 0.0 {
+            continue
+        }
+        if plan.holders[i] >= 0 {
+            painter.set_clip(plan.visible(plan.holders[i]))
+        }
+        draw_item(items[i], plan.areas[i], plan.rows[i], states[i], colors, focus.index == i and focus.caret, focus.index == i, mut writer, mut painter)
+        if focus.index == i and focus.by_key and items[i].kind != item.Kind.Input {
+            painter.box(inset(plan.areas[i], -3.0), theme.faded(colors.accent, CLEAR), colors.accent, 2.0, CORNER + 3.0)
+        }
+    }
+    close_scrolls(items, plan, states, colors, items.len(), mut open, mut painter)
+}
+
+// The bar at the side of a scrolling item lies above its content, so it is drawn after the last item in it.
+fn close_scrolls(items: List[item.Item], plan: layout.Plan, states: List[State], colors: theme.Theme, next: int, mut open: List[int], mut painter: gpu.Painter) {
+    while open.len() > 0 and items[open[open.len() - 1]].end <= next {
+        let index = open[open.len() - 1]
+        open.pop()
+        let area = plan.areas[index]
+        let content = plan.contents[index]
+        let room = area.height - 2.0 * items[index].space_inside()
+        if content <= room + 0.5 or states[index].hover <= 0.01 {
+            continue
+        }
+        painter.set_clip(plan.visible(index))
+        let track = area.height - 8.0
+        let length = (track * room / content).max(28.0)
+        let y = area.y + 4.0 + (track - length) * states[index].scroll / (content - room)
+        painter.box(gpu.Area(x: area.x + area.width - 9.0, y: y, width: 5.0, height: length), theme.faded(colors.muted, 0.55 * states[index].hover), colors.line, 0.0, 2.5)
+    }
+}
+
+fn draw_item(it: item.Item, place: gpu.Area, rows: List[text.Row], state: State, colors: theme.Theme, caret: bool, focused: bool, mut writer: text.Writer, mut painter: gpu.Painter) {
+    var fade = 1.0
+    if it.disabled {
+        fade = 0.45
+    }
+    var ink = colors.text
+    if it.muted {
+        ink = colors.muted
+    }
+    match it.color {
+        some(own_ink) => ink = own_ink
+        none => {}
+    }
+    ink = theme.faded(ink, fade)
+    let line = theme.faded(colors.line, fade)
+    match it.kind {
+        item.Kind.Text => {
+            background(it, place, mut painter)
+            let inside = it.space_inside()
+            write(mut painter, mut writer, rows, place.x + inside, place.y + inside, it.size, it.weight, ink)
+        }
+        item.Kind.Button => {
+            draw_button(it, place, state, colors, fade, mut writer, mut painter)
+        }
+        item.Kind.Input => {
+            draw_input(it, place, state, colors, fade, caret, focused, mut writer, mut painter)
+        }
+        item.Kind.Check => {
+            let box = gpu.Area(x: place.x, y: place.y + (place.height - layout.CHECK) / 2.0, width: layout.CHECK, height: layout.CHECK)
+            let empty = theme.mix(colors.field, colors.hover, state.hover)
+            let fill = theme.faded(theme.mix(empty, theme.mix(colors.accent, colors.accent_hover, state.hover), state.shown), fade)
+            painter.box(box, fill, theme.mix(theme.mix(line, colors.muted, 0.35), fill, state.shown), 1.0, 5.0)
+            if state.shown > 0.02 {
+                painter.check_mark(box, theme.faded(colors.on_accent, state.shown * fade))
+            }
+            label(mut painter, mut writer, it.text, place.x + layout.CHECK + 10.0, place, it.size, 0, ink)
+        }
+        item.Kind.Switch => {
+            let track = gpu.Area(x: place.x, y: place.y + (place.height - layout.SWITCH_HEIGHT) / 2.0, width: layout.SWITCH, height: layout.SWITCH_HEIGHT)
+            let empty = theme.mix(theme.mix(colors.raised, colors.muted, 0.35), colors.muted, state.hover * 0.3)
+            painter.box(track, theme.faded(theme.mix(empty, colors.accent, state.shown), fade), line, 0.0, 11.0)
+            let knob = gpu.Area(x: track.x + 3.0 + state.shown * (layout.SWITCH - 22.0), y: track.y + 3.0, width: KNOB, height: KNOB)
+            painter.shadow(gpu.Area(x: knob.x, y: knob.y + 1.0, width: KNOB, height: KNOB), theme.faded(colors.shadow, fade), 1.5, 8.0)
+            painter.box(knob, theme.faded(colors.on_accent, fade), line, 0.0, 8.0)
+            label(mut painter, mut writer, it.text, place.x + layout.SWITCH + 10.0, place, it.size, 0, ink)
+        }
+        item.Kind.Slider => {
+            draw_slider(it, place, state, colors, fade, mut painter)
+        }
+        item.Kind.Choice => {
+            draw_choice(it, place, state, colors, fade, mut writer, mut painter)
+        }
+        item.Kind.Progress => {
+            painter.box(place, theme.faded(theme.mix(colors.raised, colors.muted, 0.2), fade), line, 0.0, 3.0)
+            if state.shown > 0.0 {
+                painter.box(gpu.Area(x: place.x, y: place.y, width: (place.width * state.shown).max(6.0), height: place.height), theme.faded(colors.accent, fade), line, 0.0, 3.0)
+            }
+        }
+        item.Kind.Line => painter.box(place, line, line, 0.0, 0.0)
+        item.Kind.Space => {}
+        item.Kind.Card => {
+            let radius = it.radius.unwrap_or(14.0)
+            painter.shadow(gpu.Area(x: place.x, y: place.y + 4.0, width: place.width, height: place.height), colors.shadow, 10.0, radius)
+            painter.box(place, it.background.unwrap_or(colors.card), colors.line, 1.0, radius)
+        }
+        _ => background(it, place, mut painter)
+    }
+}
+
+const KNOB = 16.0
+
+fn background(it: item.Item, place: gpu.Area, mut painter: gpu.Painter) {
+    match it.background {
+        some(ink) => painter.box(place, ink, ink, 0.0, it.radius.unwrap_or(0.0))
+        none => {}
+    }
+}
+
+fn draw_button(it: item.Item, place: gpu.Area, state: State, colors: theme.Theme, fade: float, mut writer: text.Writer, mut painter: gpu.Painter) {
+    var fill = theme.mix(colors.raised, colors.hover, state.hover)
+    var ink = colors.text
+    var edge = 1.0
+    match it.look {
+        item.Look.Normal => {}
+        item.Look.Primary => {
+            fill = theme.mix(colors.accent, colors.accent_hover, state.hover)
+            ink = colors.on_accent
+            edge = 0.0
+        }
+        item.Look.Danger => {
+            fill = theme.mix(colors.danger, colors.danger_hover, state.hover)
+            ink = colors.on_accent
+            edge = 0.0
+        }
+        item.Look.Quiet => {
+            fill = theme.faded(colors.muted, 0.16 * state.hover)
+            edge = 0.0
+        }
+    }
+    match it.background {
+        some(own_fill) => fill = theme.mix(own_fill, colors.hover, state.hover * 0.2)
+        none => {}
+    }
+    match it.color {
+        some(own_ink) => ink = own_ink
+        none => {}
+    }
+    let radius = it.radius.unwrap_or(CORNER)
+    fill = theme.mix(fill, colors.background, state.press * 0.25)
+    if it.look == item.Look.Normal {
+        painter.shadow(gpu.Area(x: place.x, y: place.y + 1.0, width: place.width, height: place.height), theme.faded(colors.shadow, fade * 0.6), 1.5, radius)
+    }
+    painter.box(place, theme.faded(fill, fade), theme.faded(colors.line, fade), edge, radius)
+    let width = writer.width(it.text, it.size, 1)
+    label(mut painter, mut writer, it.text, place.x + (place.width - width) / 2.0, place, it.size, 1, theme.faded(ink, fade))
+}
+
+pub const INPUT_INSIDE = 11.0
+
+fn draw_input(it: item.Item, place: gpu.Area, state: State, colors: theme.Theme, fade: float, caret: bool, focused: bool, mut writer: text.Writer, mut painter: gpu.Painter) {
+    var edge = theme.mix(colors.line, theme.faded(colors.muted, 0.5), state.hover)
+    if focused {
+        painter.box(inset(place, -3.0), theme.faded(colors.accent, 0.28), colors.line, 0.0, CORNER + 3.0)
+        edge = colors.accent
+    }
+    painter.box(place, theme.faded(colors.field, fade), theme.faded(edge, fade), 1.0, CORNER)
+    let before = painter.clip
+    let inner = gpu.Area(x: place.x + INPUT_INSIDE - 2.0, y: place.y, width: place.width - 2.0 * INPUT_INSIDE + 4.0, height: place.height)
+    painter.narrow_clip(inner)
+    let x = place.x + INPUT_INSIDE - state.offset
+    if it.text == "" {
+        label(mut painter, mut writer, it.hint, x, place, it.size, 0, theme.faded(colors.muted, 0.8 * fade))
+    }
+    let rows = writer.rows(it.text, it.size, 0, 1000000.0)
+    if focused and state.caret != state.anchor {
+        let start = caret_x(rows[0], state.caret.min(state.anchor))
+        let end = caret_x(rows[0], state.caret.max(state.anchor))
+        painter.box(gpu.Area(x: x + start, y: place.y + 8.0, width: end - start, height: place.height - 16.0), theme.faded(colors.accent, 0.4), colors.line, 0.0, 3.0)
+    }
+    label(mut painter, mut writer, it.text, x, place, it.size, 0, theme.faded(colors.text, fade))
+    if caret {
+        painter.box(gpu.Area(x: x + caret_x(rows[0], state.caret) - 0.75, y: place.y + 9.0, width: 1.5, height: place.height - 18.0), colors.text, colors.line, 0.0, 0.0)
+    }
+    painter.clip = before
+}
+
+// Where the caret stands in front of the letter with this number.
+pub fn caret_x(row: text.Row, index: int) -> float {
+    if row.letters.len() == 0 or index <= 0 {
+        return 0.0
+    }
+    let last = row.letters[index.min(row.letters.len()) - 1]
+    return last.x + last.width
+}
+
+fn draw_slider(it: item.Item, place: gpu.Area, state: State, colors: theme.Theme, fade: float, mut painter: gpu.Painter) {
+    let middle = place.y + place.height / 2.0
+    let x = place.x + (place.width - KNOB) * state.shown
+    painter.box(gpu.Area(x: place.x, y: middle - 2.0, width: place.width, height: 4.0), theme.faded(theme.mix(colors.raised, colors.muted, 0.35), fade), colors.line, 0.0, 2.0)
+    painter.box(gpu.Area(x: place.x, y: middle - 2.0, width: x - place.x + KNOB / 2.0, height: 4.0), theme.faded(colors.accent, fade), colors.line, 0.0, 2.0)
+    let glow = (state.hover + state.press).min(1.0) * 5.0
+    let knob = gpu.Area(x: x, y: middle - KNOB / 2.0, width: KNOB, height: KNOB)
+    if glow > 0.05 {
+        painter.box(inset(knob, -glow), theme.faded(colors.accent, 0.22), colors.line, 0.0, 20.0)
+    }
+    painter.shadow(gpu.Area(x: knob.x, y: knob.y + 1.0, width: KNOB, height: KNOB), theme.faded(colors.shadow, fade), 2.0, 8.0)
+    painter.box(knob, theme.faded(colors.on_accent, fade), theme.faded(theme.mix(colors.line, colors.muted, 0.4), fade), 1.0, 8.0)
+}
+
+fn draw_choice(it: item.Item, place: gpu.Area, state: State, colors: theme.Theme, fade: float, mut writer: text.Writer, mut painter: gpu.Painter) {
+    painter.box(place, theme.faded(theme.mix(colors.background, colors.muted, 0.13), fade), colors.line, 0.0, CORNER + 1.0)
+    // The selected one glides from its old place to the new one.
+    var widths = List[float]()
+    var total = 6.0
+    for option in it.options {
+        let width = layout.option_width(mut writer, it, option)
+        widths.push(width)
+        total += width
+    }
+    let more = (place.width - total).max(0.0) / float(widths.len().max(1))
+    let low = int(state.shown.floor()).max(0).min((widths.len() - 1).max(0))
+    let part = state.shown - float(low)
+    var x = place.x + 3.0
+    var left = x
+    var width_shown = 0.0
+    for i in 0..widths.len() {
+        let width = widths[i] + more
+        if i == low {
+            left = x
+            width_shown = width
+        } else if i == low + 1 {
+            left += part * (widths[low] + more)
+            width_shown += part * (width - width_shown)
+        }
+        x += width
+    }
+    if widths.len() > 0 and it.value >= 0.0 {
+        let pill = gpu.Area(x: left, y: place.y + 3.0, width: width_shown, height: place.height - 6.0)
+        painter.shadow(gpu.Area(x: pill.x, y: pill.y + 1.0, width: pill.width, height: pill.height), theme.faded(colors.shadow, fade), 1.5, 6.0)
+        painter.box(pill, theme.faded(theme.mix(colors.raised, colors.hover, 0.5), fade), theme.faded(colors.line, fade), 1.0, 6.0)
+    }
+    x = place.x + 3.0
+    for i in 0..widths.len() {
+        let width = widths[i] + more
+        var ink = colors.muted
+        if i == int(it.value) {
+            ink = colors.text
+        }
+        let wide = writer.width(it.options[i], it.size, 1)
+        label(mut painter, mut writer, it.options[i], x + (width - wide) / 2.0, place, it.size, 1, theme.faded(ink, fade))
+        x += width
+    }
+}

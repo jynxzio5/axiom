@@ -1,0 +1,20 @@
+1: panic at threads.ax:26:17: every thread waits for another one, so the program stands still
+  threads.ax:26:17 waits for a thread to end
+  threads.ax:20:20 waits for a message, but nobody is left who could send one or call `close()`
+2: panic at threads.ax:34:22: every thread waits for another one, so the program stands still
+  threads.ax:34:22 started a thread that doesn't end
+  threads.ax:35:24 waits for a message, but nobody is left who could send one or call `close()` (3 threads)
+3: panic at threads.ax:49:21: every thread waits for another one, so the program stands still
+  threads.ax:49:21 waits for a message, but nobody is left who could send one or call `close()`
+4: panic at threads.ax:54:13: the channel is closed, so nobody would get this message
+5: panic at threads.ax:58:48: this `Shared` value is used inside its own `change`; use the parameter of the closure there
+6: panic at threads.ax:61:60: index 3 is outside the list, which has 3 items
+7: panic at threads.ax:68:21: the result of this thread was already taken through a copy
+8: panic at threads.ax:71:79: division by zero
+9: panic at threads.ax:89:17: every thread waits for another one, so the program stands still
+  threads.ax:89:17 waits for a `Shared` value that another thread is using
+  threads.ax:83:21 waits for a `Shared` value that another thread is using
+10: panic: the stack is full; a function probably calls itself without an end
+11: panic at threads.ax:108:21: every thread waits for another one, so the program stands still
+  threads.ax:108:21 waits for a message, but nobody is left who could send one or call `close()`
+12: panic at threads.ax:113:30: 5000 threads run at the same time; use `thread.map`, or a few threads that take their work from a channel

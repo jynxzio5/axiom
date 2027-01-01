@@ -65,6 +65,16 @@ fn a_text_over_several_lines_is_one_mistake() {
     let found = lex(&sources, file).1;
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].edits[0].text, "\"#..\\n.#.\\n..#\"");
+    // Quotes that don't end the text: after a backslash, and inside of a value.
+    let page = "let page = \"<html>\n<a href=\\\"x\\\">\n{rows.join(\"\")}\n</html>\"\nlet b = 1";
+    let file = sources.add("page.ax", page);
+    let found = lex(&sources, file).1;
+    assert_eq!(found.len(), 1);
+    assert!(found[0].edits[0].text.ends_with("</html>\""));
+    // Where nobody can tell the end, there is one message and nothing after it.
+    for text in ["let page = \"<html>\n<a href=\"x\">\n</html>\"\nlet b = ;", "let page = \"\"\"\n<a href=\"x\">\n\"\"\"\nlet b = ;"] {
+        assert_eq!(errors(text).len(), 1, "{text}");
+    }
     // A forgotten quote stays a forgotten quote.
     assert_eq!(errors("let a = \"abc\nlet b = \"def\"").len(), 1);
 }

@@ -1,0 +1,4 @@
+1: panic at ui.ax:35:16: nothing in the window can be clicked that says "Count 0"; there is: "Your name", "Add", "One", "Two"
+2: panic at ui.ax:36:16: nothing in the window can be clicked that says "Later"; there is: "Your name", "Add", "One", "Two"
+3: panic at ui.ax:37:16: no input was clicked before `write`
+4: panic at ui.ax:28:45: division by zero

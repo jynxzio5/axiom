@@ -1,0 +1,78 @@
+error[unknown-name] json_values.ax:4:18-4:22
+    let a = json.loads("[1]")
+                 ^^^^^
+wrong: the module `std.json` has no `loads`
+fix: replace 4:18-4:22 with `parse`
+
+error[type-mismatch] json_values.ax:6:13-6:25
+    let b = value["name"]
+            ^^^^^^^^^^^^^
+wrong: a `json.Value` has no items to pick with `[ ]`
+fix: take a field out with `value.get("name")?`, and items with `value.list()?`
+
+error[unknown-name] json_values.ax:7:31-7:34
+    let c = value.get("name").text()
+                              ^^^^
+wrong: a `Result[json.Value, json.Error]` has no method `text`
+fix: take the value out first: with `match`, `.unwrap_or(...)` or `.expect(...)`
+
+error[unknown-name] json_values.ax:8:18-8:26
+    let d = json.stringify(value)
+                 ^^^^^^^^^
+wrong: the module `std.json` has no `stringify`
+fix: a value that stands in a text is JSON: `"{value}"`
+
+error[unknown-name] json_values.ax:9:19-9:24
+    let e = value.as_int()
+                  ^^^^^^
+wrong: a `json.Value` has no method `as_int`
+fix: replace 9:19-9:24 with `int`
+
+error[unknown-name] json_values.ax:10:24-10:29
+    let f = json.Value.String("x")
+                       ^^^^^^
+wrong: the enum `Value` has no variant `String`
+fix: replace 10:24-10:29 with `Text`
+
+error[unknown-name] json_values.ax:11:18-11:23
+    let g = json.Object
+                 ^^^^^^
+wrong: the module `std.json` has no `Object`
+fix: replace 11:18-11:23 with `Value.Object`
+
+error[unknown-name] json_values.ax:12:19-12:21
+    let h = value.len()
+                  ^^^
+wrong: a `json.Value` has no method `len`
+fix: count the items with `value.list()?.len()`
+
+error[type-mismatch] json_values.ax:13:17-13:21
+    for item in value {
+                ^^^^^
+wrong: a loop goes over a `List` or a range, not over a `json.Value`
+fix: go over `value.list()?`
+
+error[type-mismatch] json_values.ax:17:22-17:26
+    user.set("name", "Ada")
+                     ^^^^^
+wrong: expected a `json.Value`, found a `str`
+fix: replace 17:22-17:26 with `json.Value.Text("Ada")`
+
+error[type-mismatch] json_values.ax:18:21-18:22
+    user.set("age", 36)
+                    ^^
+wrong: expected a `json.Value`, found an `int`
+fix: replace 18:21-18:22 with `json.Value.Int(36)`
+
+error[type-mismatch] json_values.ax:19:22-19:26
+    user.set("tags", ["a"])
+                     ^^^^^
+wrong: expected a `json.Value`, found a `List[str]`
+fix: use a value of type `json.Value` here
+
+error[type-mismatch] json_values.ax:20:11-20:15
+    print(value)
+          ^^^^^
+wrong: expected a `str`, found a `json.Value`
+fix: replace 20:11-20:15 with `"{value}"`
+

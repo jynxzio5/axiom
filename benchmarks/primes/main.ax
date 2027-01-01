@@ -1,0 +1,22 @@
+// Prime numbers up to 50 million, by crossing out their multiples.
+
+const LIMIT = 50_000_000
+
+fn main() {
+    var crossed = List[bool]()
+    for _ in 0..LIMIT {
+        crossed.push(false)
+    }
+    var count = 0
+    for i in 2..LIMIT {
+        if not crossed[i] {
+            count += 1
+            var multiple = i * i
+            while multiple < LIMIT {
+                crossed[multiple] = true
+                multiple += i
+            }
+        }
+    }
+    print("{count}")
+}

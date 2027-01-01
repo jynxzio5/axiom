@@ -1,0 +1,24 @@
+// Texts from and to the numbers behind their characters.
+
+builtin fn is_text(bytes: List[u8]) -> bool
+builtin fn text_of(bytes: List[u8]) -> str
+builtin fn text_of16(units: List[u16]) -> str
+
+// The text that these UTF-8 bytes stand for, or `none` when they aren't valid. `text.bytes()` is the way back.
+pub fn decode(bytes: List[u8]) -> Option[str] {
+    if not is_text(bytes) {
+        return none
+    }
+    return some(text_of(bytes))
+}
+
+// The same for bytes from anywhere: what isn't valid becomes the character U+FFFD.
+pub builtin fn repair(bytes: List[u8]) -> str
+
+// The text of UTF-16 units, as Windows uses them. What isn't valid becomes the character U+FFFD.
+pub fn decode16(units: List[u16]) -> str {
+    return text_of16(units)
+}
+
+// The number of every character: 65 for "A".
+pub builtin fn codes(text: str) -> List[u32]

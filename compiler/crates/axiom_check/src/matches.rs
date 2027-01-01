@@ -1,10 +1,11 @@
 //! Checks `match`: patterns, and that the cases cover everything exactly once.
 
+use crate::checker::Definition;
 use crate::program::*;
 use crate::statements::FunctionChecker;
 use crate::suggestions;
 use crate::types::Ty;
-use axiom_ast::{self as ast, ArmBody, PatternKind};
+use axiom_ast::{self as ast, ArmBody, BinaryOp, PatternKind};
 use axiom_diagnostics::{Diagnostic, Span};
 
 impl FunctionChecker<'_, '_> {
@@ -93,7 +94,7 @@ impl FunctionChecker<'_, '_> {
     }
 
     fn pattern(&mut self, tree: &ast::Pattern, ty: &Ty, own: bool) -> Pattern {
-        let shown = self.c.a(ty);
+        let shown = self.a(ty);
         match &tree.kind {
             PatternKind::Any => Pattern::Any,
             PatternKind::Bind(name) => {
@@ -137,7 +138,7 @@ impl FunctionChecker<'_, '_> {
     }
 
     /// Finds a variant by its name alone: its position, and how it is written in full.
-    fn variant_path(&self, ty: &Ty, name: &str) -> Option<(usize, String)> {
+    pub fn variant_path(&self, ty: &Ty, name: &str) -> Option<(usize, String)> {
         let Ty::Named(id, _) = ty else { return None };
         let def = self.c.program.type_def(*id);
         let Shape::Enum(variants) = &def.shape else { return None };
@@ -151,6 +152,13 @@ impl FunctionChecker<'_, '_> {
     fn variant_pattern(&mut self, tree: &ast::Pattern, path: &[ast::Name], args: &[ast::Pattern], ty: &Ty, own: bool) -> Pattern {
         let name = path.last().expect("a path has a name");
         let path_span = path[0].span.to(name.span);
+        if args.is_empty()
+            && !matches!(ty, Ty::Error)
+            && self.variant_path(ty, &name.text).is_none()
+            && let Some(index) = self.named_constant(path)
+        {
+            return self.constant_pattern(index, path_span, ty);
+        }
         let known = match ty {
             Ty::Named(id, type_args) => match &self.c.program.type_def(*id).shape {
                 Shape::Enum(variants) => Some((variants.iter().map(|v| v.name.clone()).collect::<Vec<_>>(), type_args.clone(), *id)),
@@ -166,14 +174,18 @@ impl FunctionChecker<'_, '_> {
         };
         let Some((variants, type_args, id)) = known else {
             if !ty.has_error() {
-                let shown = self.c.a(ty);
+                if args.is_empty() && name.text.chars().all(|c| !c.is_lowercase()) {
+                    self.unknown_constant(name);
+                    return any(self);
+                }
+                let shown = self.a(ty);
                 self.pattern_mismatch(path_span, &format!("the variant `{}`", self.c.sources.text(path_span)), &shown);
             }
             return any(self);
         };
         let written = self.c.sources.text(path_span).to_string();
         let Some((i, full)) = self.variant_path(ty, &name.text) else {
-            let shown = self.c.show(ty);
+            let shown = self.show(ty);
             let wrong = format!("`{shown}` has no variant `{}`", name.text);
             let error = match suggestions::closest(&name.text, variants.iter().map(String::as_str)) {
                 Some(found) => Diagnostic::with_edit("unknown-name", name.span, wrong, name.span, found),
@@ -199,6 +211,46 @@ impl FunctionChecker<'_, '_> {
             return any(self);
         }
         Pattern::Variant(i, args.iter().zip(&fields).map(|(a, t)| self.pattern(a, t, own)).collect())
+    }
+
+    /// The constant that a pattern names, as in `LIMIT` or `module.LIMIT`.
+    fn named_constant(&self, path: &[ast::Name]) -> Option<usize> {
+        let definition = match path {
+            [name] => self.c.lookup(self.module, &name.text)?,
+            [module, name] => {
+                let (target, _) = self.c.modules[self.module].uses.get(&module.text)?;
+                self.c.modules[*target].names.get(&name.text).filter(|d| d.1 || self.c.modules[*target].library && self.c.modules[self.module].library)?.0
+            }
+            _ => return None,
+        };
+        if let Definition::Constant(index) = definition { Some(index) } else { None }
+    }
+
+    fn unknown_constant(&mut self, name: &ast::Name) {
+        let wrong = format!("there is no constant `{}` here", name.text);
+        let names = self.c.modules[self.module].names.iter().filter(|(_, d)| matches!(d.0, Definition::Constant(_)));
+        let error = match suggestions::closest(&name.text, names.map(|(n, _)| n.as_str())) {
+            Some(found) => Diagnostic::with_edit("unknown-name", name.span, wrong, name.span, found),
+            None => Diagnostic::new("unknown-name", name.span, wrong, format!("declare it at the top of the file: `const {} = ...`", name.text)),
+        };
+        self.error(error);
+    }
+
+    fn constant_pattern(&mut self, index: usize, span: Span, ty: &Ty) -> Pattern {
+        let value = self.c.constant(index);
+        if value.ty.has_error() {
+            return Pattern::Any;
+        }
+        if value.ty != *ty {
+            let (found, wanted) = (self.a(&value.ty), self.a(ty));
+            self.pattern_mismatch(span, &format!("the constant `{}`, {found}", self.c.sources.text(span)), &wanted);
+            return Pattern::Any;
+        }
+        known(&value).unwrap_or_else(|| {
+            let wrong = format!("the value of `{}` can't be a pattern", self.c.sources.text(span));
+            self.error(Diagnostic::new("pattern", span, wrong, "compare with `==` and `if` instead"));
+            Pattern::Any
+        })
     }
 
     fn check_coverage(&mut self, tree: &ast::Match, ty: &Ty, arms: &[MatchArm]) {
@@ -305,5 +357,40 @@ fn binds(pattern: &Pattern, id: LocalId) -> bool {
         Pattern::Bind(bound) => *bound == id,
         Pattern::Variant(_, parts) => parts.iter().any(|p| binds(p, id)),
         _ => false,
+    }
+}
+
+/// What a constant is worth, as a pattern. Nothing for a `float`, and when the calculation would stop the program.
+fn known(value: &Value) -> Option<Pattern> {
+    let number = |v: &Value| if let Some(Pattern::Int(n)) = known(v) { Some(n) } else { None };
+    let result = match &value.kind {
+        ValueKind::Int(n) => Pattern::Int(*n),
+        ValueKind::Bool(b) => Pattern::Bool(*b),
+        ValueKind::Text(t) => Pattern::Text(t.clone()),
+        ValueKind::Negate(of) => Pattern::Int(-number(of)?),
+        ValueKind::Convert(of) => Pattern::Int(number(of)?),
+        ValueKind::Not(of) => match known(of)? {
+            Pattern::Bool(b) => Pattern::Bool(!b),
+            _ => return None,
+        },
+        ValueKind::Binary(op, a, b) => {
+            let (a, b) = (number(a)?, number(b)?);
+            Pattern::Int(match op {
+                BinaryOp::Add => a + b,
+                BinaryOp::Subtract => a - b,
+                BinaryOp::Multiply => a.checked_mul(b)?,
+                BinaryOp::Divide => a.checked_div(b)?,
+                BinaryOp::Remainder => a.checked_rem(b)?,
+                BinaryOp::BitAnd => a & b,
+                BinaryOp::BitOr => a | b,
+                BinaryOp::BitXor => a ^ b,
+                _ => return None,
+            })
+        }
+        _ => return None,
+    };
+    match (&result, &value.ty) {
+        (Pattern::Int(n), Ty::Int(int)) if *n < int.lowest() || *n > int.highest() => None,
+        _ => Some(result),
     }
 }

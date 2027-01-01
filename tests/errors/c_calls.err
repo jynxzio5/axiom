@@ -16,9 +16,9 @@ error[unsafe] c_calls.ax:14:17-14:30
 wrong: the compiler can't check a C function, so this call has to be marked
 fix: insert `unsafe ` at 14:17
 
-error[unsafe] c_calls.ax:15:12-15:17
+error[unsafe] c_calls.ax:15:5-15:17
     unsafe safe()
-           ^^^^^^
+    ^^^^^^^^^^^^^
 wrong: `unsafe` is only for calls to C and for reading or writing through a `Ptr`
 fix: delete 15:5-15:11
 

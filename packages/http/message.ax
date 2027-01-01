@@ -1,0 +1,192 @@
+// What goes over the connection in HTTP/1.1: a first line, headers, and the body.
+
+use std.net
+
+pub struct Header {
+    // In small letters.
+    pub name: str
+    pub value: str
+}
+
+pub struct Head {
+    pub first: str
+    pub headers: List[Header]
+}
+
+// The most bytes of the first line and all headers together.
+const LONGEST_HEAD = 65536
+
+pub fn find(headers: List[Header], name: str) -> Option[str] {
+    let wanted = name.to_lower()
+    for header in headers {
+        if header.name == wanted {
+            return some(header.value.clone())
+        }
+    }
+    return none
+}
+
+// Replaces what there is under this name. Only cookies can be there several times.
+pub fn set(mut headers: List[Header], name: str, value: str) {
+    let small = name.to_lower()
+    if small != "set-cookie" {
+        for i in 0..headers.len() {
+            if headers[i].name == small {
+                headers[i].value = value.clone()
+                return
+            }
+        }
+    }
+    headers.push(Header(name: small, value: value.clone()))
+}
+
+pub fn remove(mut headers: List[Header], name: str) {
+    for i in 0..headers.len() {
+        if headers[i].name == name {
+            headers.remove(i)
+            return
+        }
+    }
+}
+
+// What is wrong with the headers, if anything. A line break in one would start a header of its own, which somebody
+// could misuse.
+pub fn problem(headers: List[Header]) -> Option[str] {
+    for header in headers {
+        if header.name == "" {
+            return some("a header has no name")
+        }
+        for byte in header.name.bytes() {
+            if byte <= 32 or byte >= 127 or byte == 58 {
+                return some("the header name \"{header.name}\" contains a sign that can't be there")
+            }
+        }
+        for byte in header.value.bytes() {
+            if byte < 32 and byte != 9 or byte == 127 {
+                return some("the value of the header \"{header.name}\" contains a line break or another sign that can't be there")
+            }
+        }
+    }
+    return none
+}
+
+// Waits for a first line and its headers; `none` when the connection ends before.
+pub fn read_head(connection: net.Connection) -> Result[Option[Head], net.Error] {
+    var first = ""
+    // Some programs send an empty line more than they should.
+    while first == "" {
+        match connection.line(LONGEST_HEAD)? {
+            none => return ok(none)
+            some(line) => first = line
+        }
+    }
+    var headers = List[Header]()
+    var size = first.len()
+    while true {
+        match connection.line(LONGEST_HEAD)? {
+            none => return err(net.Error.Closed(connection.name.clone()))
+            some(line) => {
+                if line == "" {
+                    return ok(some(Head(first: first, headers: headers)))
+                }
+                size += line.len() + 32
+                if size > LONGEST_HEAD {
+                    return err(net.Error.Invalid("{connection.name} sends too many headers"))
+                }
+                let end = line.find(":").unwrap_or(0)
+                let name = line[0..end]
+                if end == 0 or name.contains(" ") or name.contains("\t") {
+                    return err(net.Error.Invalid("{connection.name} sends a header that isn't one"))
+                }
+                headers.push(Header(name: name.to_lower(), value: line[end + 1..line.len()].trim().clone()))
+            }
+        }
+    }
+}
+
+pub fn is_chunked(headers: List[Header]) -> bool {
+    return find(headers, "transfer-encoding").unwrap_or("").to_lower().ends_with("chunked")
+}
+
+// The length of the body that the headers promise.
+pub fn length(connection: net.Connection, headers: List[Header]) -> Result[Option[int], net.Error] {
+    match find(headers, "content-length") {
+        none => return ok(none)
+        some(text) => {
+            var is_number = text != ""
+            for byte in text.bytes() {
+                is_number = is_number and byte >= 48 and byte <= 57
+            }
+            var count = 0
+            for header in headers {
+                if header.name == "content-length" {
+                    count += 1
+                }
+            }
+            if is_number and count == 1 {
+                match text.parse_int() {
+                    ok(number) => return ok(some(number))
+                    err(_) => {}
+                }
+            }
+            return err(net.Error.Invalid("{connection.name} promises a body of \"{text}\" bytes"))
+        }
+    }
+}
+
+// A body whose length isn't known before: each piece comes with its own length.
+pub fn read_chunks(connection: net.Connection, most: int) -> Result[List[u8], net.Error] {
+    var body = List[u8]()
+    while true {
+        let line = connection.line(LONGEST_HEAD)?.unwrap_or("")
+        let size = hex(line[0..line.find(";").unwrap_or(line.len())].trim())
+        if size < 0 {
+            return err(net.Error.Invalid("{connection.name} sends a broken body"))
+        }
+        if size == 0 {
+            // There may be more headers after the end.
+            while connection.line(LONGEST_HEAD)?.unwrap_or("") != "" {
+            }
+            return ok(body)
+        }
+        if body.len() + size > most {
+            return err(too_large(connection, most))
+        }
+        net.add_all(mut body, connection.read_exact(size)?)
+        connection.line(LONGEST_HEAD)?
+    }
+}
+
+pub fn too_large(connection: net.Connection, most: int) -> net.Error {
+    return net.Error.Invalid("{connection.name} sends more than {most} bytes")
+}
+
+// -1 when it isn't a number, or one that is far too large.
+fn hex(text: str) -> int {
+    if text == "" or text.len() > 12 {
+        return -1
+    }
+    var number = 0
+    for byte in text.to_lower().bytes() {
+        if byte >= 48 and byte <= 57 {
+            number = number * 16 + int(byte) - 48
+        } else if byte >= 97 and byte <= 102 {
+            number = number * 16 + int(byte) - 87
+        } else {
+            return -1
+        }
+    }
+    return number
+}
+
+// Everything in one piece, so that it also leaves in one.
+pub fn write(connection: net.Connection, first: str, headers: List[Header], body: List[u8]) -> Result[Unit, net.Error] {
+    var lines = [first.clone()]
+    for header in headers {
+        lines.push("{header.name}: {header.value}")
+    }
+    lines.push("\r\n")
+    var bytes = lines.join("\r\n").bytes()
+    net.add_all(mut bytes, body)
+    return connection.write(bytes)
+}

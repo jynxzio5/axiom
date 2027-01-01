@@ -75,6 +75,8 @@ pub enum Ty {
     Never,
     List(Rc<Ty>),
     Pool(Rc<Ty>),
+    /// Memory several values refer to, with a lock. Only the standard library uses it.
+    Cell(Rc<Ty>),
     Id(Rc<Ty>),
     Ptr(Rc<Ty>),
     /// A struct or enum with its type arguments.
@@ -120,6 +122,7 @@ impl Ty {
             Ty::Param(i, name) => with(*i, name)?,
             Ty::List(of) => Ty::List(Rc::new(of.map_params(with)?)),
             Ty::Pool(of) => Ty::Pool(Rc::new(of.map_params(with)?)),
+            Ty::Cell(of) => Ty::Cell(Rc::new(of.map_params(with)?)),
             Ty::Id(of) => Ty::Id(Rc::new(of.map_params(with)?)),
             Ty::Ptr(of) => Ty::Ptr(Rc::new(of.map_params(with)?)),
             Ty::Named(id, args) if !args.is_empty() => {
@@ -137,7 +140,7 @@ impl Ty {
     pub fn has_error(&self) -> bool {
         match self {
             Ty::Error => true,
-            Ty::List(of) | Ty::Pool(of) | Ty::Id(of) | Ty::Ptr(of) => of.has_error(),
+            Ty::List(of) | Ty::Pool(of) | Ty::Cell(of) | Ty::Id(of) | Ty::Ptr(of) => of.has_error(),
             Ty::Named(_, args) => args.iter().any(Ty::has_error),
             Ty::Function(f) => f.result.has_error() || f.params.iter().any(|(_, t)| t.has_error()),
             _ => false,

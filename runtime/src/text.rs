@@ -1,7 +1,11 @@
 //! The methods of `str`.
 
 use crate::panics::{Place, stop};
+use crate::search::find;
+use crate::show::text;
 use crate::values::{List, Text};
+use alloc::string::String;
+use alloc::vec::Vec;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ax_str_equal(a: &Text, b: &Text) -> bool {
@@ -24,11 +28,11 @@ pub extern "C" fn ax_str_clone(out: &mut Text, text: &Text) {
 pub extern "C" fn ax_str_slice(out: &mut Text, text: &Text, start: i64, end: i64, place: Place) {
     let t = text.text();
     if start < 0 || end < start || end > text.len {
-        stop(&format!("the range {start}..{end} doesn't fit into the text, which has {} bytes", text.len), Some(place));
+        stop(text!["the range ", start, "..", end, " doesn't fit into the text, which has ", text.len, " bytes"], Some(place));
     }
     for at in [start, end] {
         if !t.is_char_boundary(at as usize) {
-            stop(&format!("byte {at} is in the middle of a character; cut at a position from `find`, or use `chars()`"), Some(place));
+            stop(text!["byte ", at, " is in the middle of a character; cut at a position from `find`, or use `chars()`"], Some(place));
         }
     }
     // SAFETY: the range is inside the text. An empty text may have no address, and then the range is 0..0.
@@ -38,23 +42,23 @@ pub extern "C" fn ax_str_slice(out: &mut Text, text: &Text, start: i64, end: i64
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ax_str_contains(text: &Text, part: &Text) -> bool {
-    text.text().contains(part.text())
+    find(text.text().as_bytes(), part.text().as_bytes()).is_some()
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ax_str_starts_with(text: &Text, part: &Text) -> bool {
-    text.text().starts_with(part.text())
+    text.text().as_bytes().starts_with(part.text().as_bytes())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ax_str_ends_with(text: &Text, part: &Text) -> bool {
-    text.text().ends_with(part.text())
+    text.text().as_bytes().ends_with(part.text().as_bytes())
 }
 
 /// Where `part` starts, or -1.
 #[unsafe(no_mangle)]
 pub extern "C" fn ax_str_position(text: &Text, part: &Text) -> i64 {
-    text.text().find(part.text()).map_or(-1, |at| at as i64)
+    find(text.text().as_bytes(), part.text().as_bytes()).map_or(-1, |at| at as i64)
 }
 
 /// A borrowed part, like a slice.
@@ -76,25 +80,47 @@ pub extern "C" fn ax_str_to_lower(out: &mut Text, text: &Text) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ax_str_replace(out: &mut Text, text: &Text, old: &Text, new: &Text) {
-    let result = if old.len == 0 { text.text().to_string() } else { text.text().replace(old.text(), new.text()) };
-    *out = List::of(result.as_bytes());
+    let (mut rest, old, new) = (text.text().as_bytes(), old.text().as_bytes(), new.text().as_bytes());
+    *out = Text::EMPTY;
+    out.reserve(rest.len());
+    while !old.is_empty()
+        && let Some(at) = find(rest, old)
+    {
+        out.add(&rest[..at]);
+        out.add(new);
+        rest = &rest[at + old.len()..];
+    }
+    out.add(rest);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ax_str_repeat(out: &mut Text, text: &Text, times: i64, place: Place) {
     if times < 0 {
-        stop(&format!("a text can't be repeated {times} times"), Some(place));
+        stop(text!["a text can't be repeated ", times, " times"], Some(place));
     }
-    if text.len.checked_mul(times).is_none_or(|size| size > isize::MAX as i64 / 2) {
-        stop("the text is too large", Some(place));
+    let Some(size) = text.len.checked_mul(times).filter(|&size| size <= isize::MAX as i64 / 2) else { stop(text!["the text is too large"], Some(place)) };
+    *out = Text::EMPTY;
+    out.reserve(size as usize);
+    for _ in 0..if size == 0 { 0 } else { times } {
+        out.add(text.text().as_bytes());
     }
-    *out = List::of(text.text().repeat(times as usize).as_bytes());
 }
 
 /// An empty separator gives the whole text as the only part.
 #[unsafe(no_mangle)]
 pub extern "C" fn ax_str_split(out: &mut List, text: &Text, separator: &Text) {
-    *out = if separator.len == 0 { List::of_texts(std::iter::once(text.text())) } else { List::of_texts(text.text().split(separator.text())) };
+    let (mut rest, separator) = (text.text().as_bytes(), separator.text().as_bytes());
+    *out = List::EMPTY;
+    // SAFETY: the list only gets texts.
+    unsafe {
+        while !separator.is_empty()
+            && let Some(at) = find(rest, separator)
+        {
+            out.push(List::of(&rest[..at]));
+            rest = &rest[at + separator.len()..];
+        }
+        out.push(List::of(rest));
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -115,8 +141,10 @@ pub extern "C" fn ax_str_bytes(out: &mut List, text: &Text) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ax_str_to_c(out: &mut List, text: &Text) {
-    let bytes: Vec<u8> = text.text().bytes().chain([0]).collect();
-    *out = List::of(&bytes);
+    *out = List::EMPTY;
+    out.reserve(text.len as usize + 1);
+    out.add(text.text().as_bytes());
+    out.add(&[0]);
 }
 
 #[unsafe(no_mangle)]
@@ -133,7 +161,7 @@ const TOO_LARGE: i64 = 3;
 /// Reads a whole number, with spaces around it allowed. The result says what is wrong.
 #[unsafe(no_mangle)]
 pub extern "C" fn ax_read_int(text: &Text, value: &mut i64) -> i64 {
-    use std::num::IntErrorKind;
+    use core::num::IntErrorKind;
     match text.text().trim().parse() {
         Ok(number) => {
             *value = number;
@@ -165,4 +193,35 @@ pub extern "C" fn ax_read_float(text: &Text, value: &mut f64) -> i64 {
         }
         Err(_) => INVALID,
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ax_is_text(bytes: &List) -> bool {
+    // SAFETY: the compiler passes a `List[u8]`.
+    core::str::from_utf8(unsafe { bytes.slice() }).is_ok()
+}
+
+/// Bytes that `ax_is_text` found to be valid.
+#[unsafe(no_mangle)]
+pub extern "C" fn ax_text_of(out: &mut Text, bytes: &List) {
+    // SAFETY: as above.
+    *out = List::of(unsafe { bytes.slice::<u8>() });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ax_repair(out: &mut Text, bytes: &List) {
+    // SAFETY: as above.
+    *out = List::of(String::from_utf8_lossy(unsafe { bytes.slice() }).as_bytes());
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ax_text_of16(out: &mut Text, units: &List) {
+    // SAFETY: the compiler passes a `List[u16]`.
+    *out = List::of(String::from_utf16_lossy(unsafe { units.slice() }).as_bytes());
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ax_codes(out: &mut List, text: &Text) {
+    let codes: Vec<u32> = text.text().chars().map(u32::from).collect();
+    *out = List::of(&codes);
 }

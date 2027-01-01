@@ -1,0 +1,37 @@
+use std.thread
+
+struct Mine {
+    hits: thread.Shared[int]
+}
+
+fn main() {
+    let xs = [1, 2, 3]
+    thread.start(fn() { print("lost") })
+    let a = thread.start(fn() -> int { return xs.len() })
+    let b = thread.start(own fn() -> int { return xs.len() })
+    print("{xs}")
+    let channel = thread.Channel()
+    let other = thread.Channel[int]("x")
+    let shared = thread.Shared()
+    let hits = thread.Shared(1)
+    let more = thread.Shared(value: 1)
+    if hits == more {
+        print("{hits}")
+    }
+    hits.change(fn(mut n: int) -> str { return n })
+    hits += 1
+    hits.set(5)
+    hits.lock()
+    hits.value.lock()
+    for x in own other {
+        print("{x}")
+    }
+    for x in thread.Channel[int]() {
+        print("{x}")
+    }
+    let mine = [Mine(hits: thread.Shared(1))]
+    print("{mine.contains(Mine(hits: thread.Shared(1)))}")
+    var total = 0
+    thread.map(xs, fn(x: int) { total += x })
+    thread.spawn(fn() { print("x") })
+}

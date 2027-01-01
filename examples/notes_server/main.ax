@@ -1,0 +1,157 @@
+// A web server that keeps notes, with a page to write them and an interface for programs.
+//
+//     axiom build examples/notes_server/main.ax
+//     notes_server 8080        then open http://localhost:8080 in a browser
+//     notes_server test        asks itself and ends
+
+use std.env
+use std.http
+use std.json
+use std.net
+use std.thread
+
+struct Note {
+    number: int
+    text: str
+
+    fn to_json(self) -> json.Value {
+        var fields = Map[str, json.Value]()
+        fields.set("number", json.Value.Int(self.number))
+        fields.set("text", json.Value.Text(self.text.clone()))
+        return json.Value.Object(fields)
+    }
+}
+
+struct Notes {
+    list: List[Note]
+    last: int
+
+    fn add(mut self, text: str) -> Note {
+        self.last += 1
+        let note = Note(number: self.last, text: text.clone())
+        self.list.push(note.clone())
+        return note
+    }
+
+    // `false` when there is no such note.
+    fn remove(mut self, number: int) -> bool {
+        for i in 0..self.list.len() {
+            if self.list[i].number == number {
+                self.list.remove(i)
+                return true
+            }
+        }
+        return false
+    }
+}
+
+// Signs that mean something in HTML, replaced so that a note can't change the page.
+fn escaped(text: str) -> str {
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+fn page(notes: List[Note]) -> str {
+    var rows = List[str]()
+    for note in notes {
+        rows.push("<li>{escaped(note.text)}</li>")
+    }
+    return [
+        "<!doctype html>",
+        "<meta charset=\"utf-8\">",
+        "<title>Notes</title>",
+        "<h1>Notes</h1>",
+        "<ul>{rows.join("")}</ul>",
+        "<form method=\"post\" action=\"/\">",
+        "<input name=\"text\" autofocus>",
+        "<button>Add</button>",
+        "</form>",
+    ].join("\n")
+}
+
+fn all(notes: List[Note]) -> json.Value {
+    var items = List[json.Value]()
+    for note in notes {
+        items.push(note.to_json())
+    }
+    return json.Value.List(items)
+}
+
+// The text in `{"text": "..."}`.
+fn text_in(body: str) -> Result[str, json.Error] {
+    return json.parse(body)?.get("text")?.text()
+}
+
+fn problem(status: int, why: str) -> http.Response {
+    var fields = Map[str, json.Value]()
+    fields.set("error", json.Value.Text(why.clone()))
+    return http.json(status, json.Value.Object(fields))
+}
+
+fn answer(request: http.Request, notes: thread.Shared[Notes]) -> http.Response {
+    match "{request.method} {request.path}" {
+        "GET /" => return http.html(200, page(notes.get().list))
+        "POST /" => {
+            let text = request.field("text").unwrap_or("")
+            notes.change(fn(mut all: Notes) { all.add(text) })
+            return http.redirect("/")
+        }
+        "GET /notes" => return http.json(200, all(notes.get().list))
+        "POST /notes" => {
+            match text_in(request.body_text()) {
+                ok(text) => return http.json(201, notes.change(fn(mut all: Notes) -> Note { return all.add(text) }).to_json())
+                err(e) => return problem(400, "{e}")
+            }
+        }
+        _ => {}
+    }
+    if request.method == "DELETE" and request.path.starts_with("/notes/") {
+        let number = request.path["/notes/".len()..request.path.len()].parse_int().unwrap_or(0)
+        if notes.change(fn(mut all: Notes) -> bool { return all.remove(number) }) {
+            return http.empty(204)
+        }
+    }
+    return problem(404, "there is nothing at {request.path}")
+}
+
+fn start(port: int) -> Result[http.Server, net.Error] {
+    let notes = thread.Shared(Notes(list: List[Note](), last: 0))
+    return http.serve("localhost", port, own fn(request: http.Request) -> http.Response { return answer(request, notes) })
+}
+
+// Asks the server what a program would ask.
+fn test() -> Result[Unit, net.Error] {
+    let server = start(0)?
+    let base = "http://localhost:{server.port()}"
+    for text in ["{{\"text\": \"buy bread\"}}", "{{\"text\": \"<b>call</b> Ada\"}}", "{{\"note\": 1}}", "bread"] {
+        let reply = http.post("{base}/notes").with_text(text).send()?
+        print("{reply.status} {reply.text()}")
+    }
+    http.post(base).with_field("text", "from the page").send()?
+    print("{http.delete("{base}/notes/1").send()?.status} {http.delete("{base}/notes/1").send()?.status}")
+    print(http.get("{base}/notes").send()?.text())
+    print(http.get(base).send()?.text())
+    server.stop()
+    return ok()
+}
+
+fn main() {
+    let args = env.args()
+    if args.len() != 1 {
+        print("usage: notes_server <port>, or notes_server test")
+        return
+    }
+    if args[0] == "test" {
+        match test() {
+            ok(_) => return
+            err(e) => print("{e}")
+        }
+        return
+    }
+    match start(args[0].parse_int().unwrap_or(8080)) {
+        ok(server) => {
+            print("The notes are at http://localhost:{server.port()}, stop with Ctrl+C.")
+            server.wait()
+        }
+        err(e) => print("The server can't start: {e}")
+    }
+}

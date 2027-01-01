@@ -49,9 +49,9 @@ pub extern "C" fn ax_pool_add(pool: &mut Pool, slot_size: i64) -> u64 {
         if pool.len == pool.cap {
             let cap = (pool.cap * 2).max(4);
             if cap > u32::MAX as i64 {
-                crate::panics::stop("the pool is too large", None);
+                crate::panics::stop(crate::show::text!["the pool is too large"], None);
             }
-            pool.slots = if pool.cap == 0 { ax_alloc(cap * slot_size) } else { grow(pool.slots, (cap * slot_size) as usize) };
+            pool.slots = if pool.cap == 0 { ax_alloc(cap * slot_size) } else { grow(pool.slots, (pool.cap * slot_size) as usize, (cap * slot_size) as usize) };
             pool.cap = cap;
         }
         let index = pool.len as u32;
@@ -78,19 +78,20 @@ pub extern "C" fn ax_pool_remove(pool: &mut Pool, slot_size: i64, id: u64) {
     head.generation = head.generation.wrapping_add(1);
     // A slot that has used up all generations stays empty, so no old id ever matches again.
     if head.generation != 0 {
-        head.next_free = std::mem::replace(&mut pool.free, index + 1);
+        head.next_free = core::mem::replace(&mut pool.free, index + 1);
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ax_pool_ids(out: &mut List, pool: &Pool, slot_size: i64) {
-    let mut ids: Vec<u64> = Vec::with_capacity(pool.count as usize);
+    *out = List::EMPTY;
     for index in 0..pool.len as u32 {
-        // SAFETY: `index` is below `len`.
-        let generation = unsafe { pool.head(index, slot_size) }.generation;
-        if generation % 2 == 1 {
-            ids.push((generation as u64) << 32 | index as u64);
+        // SAFETY: `index` is below `len`, and the list only gets ids.
+        unsafe {
+            let generation = pool.head(index, slot_size).generation;
+            if generation % 2 == 1 {
+                out.push((generation as u64) << 32 | index as u64);
+            }
         }
     }
-    *out = List::of(&ids);
 }

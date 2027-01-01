@@ -1,0 +1,30 @@
+// Builds, counts and frees many trees of small lists.
+
+struct Node {
+    children: List[Node]
+}
+
+fn grow(depth: int) -> Node {
+    var children = List[Node]()
+    if depth > 0 {
+        children.push(grow(depth - 1))
+        children.push(grow(depth - 1))
+    }
+    return Node(children: children)
+}
+
+fn count(node: Node) -> int {
+    var total = 1
+    for child in node.children {
+        total += count(child)
+    }
+    return total
+}
+
+fn main() {
+    var total = 0
+    for _ in 0..40 {
+        total += count(grow(16))
+    }
+    print("{total}")
+}

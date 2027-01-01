@@ -1,60 +1,84 @@
-error[missing-case] matches.ax:8:12-8:22
+error[missing-case] matches.ax:12:12-12:22
     return match color {
            ^^^^^^^^^^^
 wrong: the case `Color.Green` is missing
-fix: add the line `Color.Green => ...` before the `}` at 11:5
+fix: add the line `Color.Green => ...` before the `}` at 15:5
 
-error[unknown-name] matches.ax:15:23-15:26
+error[unknown-name] matches.ax:19:23-19:26
     let wrong = Color.Gren
                       ^^^^
 wrong: the enum `Color` has no variant `Gren`
-fix: replace 15:23-15:26 with `Green`
+fix: replace 19:23-19:26 with `Green`
 
-error[pattern] matches.ax:18:9-18:11
+error[pattern] matches.ax:22:9-22:11
         Red => print("r")
         ^^^
 wrong: the variant is written `Color.Red`
-fix: replace 18:9-18:11 with `Color.Red`
+fix: replace 22:9-22:11 with `Color.Red`
 
-error[missing-case] matches.ax:23:5-23:17
+error[missing-case] matches.ax:27:5-27:17
     match some(5) {
     ^^^^^^^^^^^^^
 wrong: the case `some(_)` is missing
-fix: add the line `some(_) => ...` before the `}` at 26:5
+fix: add the line `some(_) => ...` before the `}` at 30:5
 
-error[missing-case] matches.ax:27:5-27:16
+error[missing-case] matches.ax:31:5-31:16
     match "text" {
     ^^^^^^^^^^^^
 wrong: the case `_` is missing
-fix: add the line `_ => ...` before the `}` at 29:5
+fix: add the line `_ => ...` before the `}` at 33:5
 
-error[pattern] matches.ax:31:9-31:20
+error[pattern] matches.ax:35:9-35:20
         Color.Red(x) => print("r")
         ^^^^^^^^^^^^
 wrong: `Color.Red` holds 0 values, but the pattern has 1
-fix: replace 31:9-31:20 with `Color.Red`
+fix: replace 35:9-35:20 with `Color.Red`
 
-error[pattern] matches.ax:32:9-32:22
+error[pattern] matches.ax:36:9-36:22
         Color.Mixed(x) => print("m")
         ^^^^^^^^^^^^^^
 wrong: `Color.Mixed` holds 2 values, but the pattern has 1
-fix: replace 32:9-32:22 with `Color.Mixed(_, _)`
+fix: replace 36:9-36:22 with `Color.Mixed(_, _)`
 
-error[type-mismatch] matches.ax:33:9
+error[type-mismatch] matches.ax:37:9
         5 => print("5")
         ^
 wrong: this is a whole number, but the value is a `Color`
 fix: write a pattern that fits the value, or `_`
 
-error[type-mismatch] matches.ax:38:18-38:21
+error[type-mismatch] matches.ax:42:18-42:21
         false => "no"
                  ^^^^
 wrong: expected an `int`, found a `str`
 fix: use a value of type `int` here
 
-error[type-mismatch] matches.ax:42:18-44:9
+error[type-mismatch] matches.ax:46:18-48:9
         false => {
                  ^
 wrong: this case gives no value, but the `match` is used as one
 fix: write the value directly after `=>`; a block is only possible here when it ends in `return`, `break`, `continue` or a call that never returns
+
+error[unknown-name] matches.ax:54:9-54:13
+        LARGE => print("large")
+        ^^^^^
+wrong: there is no constant `LARGE` here
+fix: declare it at the top of the file: `const LARGE = ...`
+
+error[type-mismatch] matches.ax:58:9-58:13
+        SMALL => print("a number")
+        ^^^^^
+wrong: this is the constant `SMALL`, an `int`, but the value is a `str`
+fix: write a pattern that fits the value, or `_`
+
+error[pattern] matches.ax:62:9-62:12
+        HALF => print("half")
+        ^^^^
+wrong: the value of `HALF` can't be a pattern
+fix: compare with `==` and `if` instead
+
+error[unreachable] matches.ax:67:9
+        1 => print("never")
+        ^
+wrong: this case is never reached, the ones above cover everything it matches
+fix: delete this case
 

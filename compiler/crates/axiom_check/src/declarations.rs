@@ -177,7 +177,7 @@ impl Checker<'_> {
         let definition = match &path[..] {
             [name] => self.lookup(module, &name.text),
             [of, name] => match self.modules[module].uses.get(&of.text).copied() {
-                Some((target, _)) => Some(self.lookup_in(target, name)?),
+                Some((target, _)) => Some(self.lookup_in(module, target, name)?),
                 None => None,
             },
             _ => None,
@@ -273,6 +273,7 @@ impl Checker<'_> {
                 let self_type = match b.name.text.as_str() {
                     "List" => Ty::List(param()),
                     "Pool" => Ty::Pool(param()),
+                    "Cell" => Ty::Cell(param()),
                     "Ptr" => Ty::Ptr(param()),
                     name => builtin_type(name).expect("the prelude only names known types"),
                 };
@@ -438,7 +439,7 @@ impl Checker<'_> {
                     self.count_arguments(ty, &name.text, 0, &resolved);
                     return ty_found;
                 }
-                if matches!(name.text.as_str(), "List" | "Pool" | "Id" | "Ptr") {
+                if matches!(name.text.as_str(), "List" | "Pool" | "Id" | "Ptr") || name.text == "Cell" && self.modules[module].library {
                     if !self.count_arguments(ty, &name.text, 1, &resolved) {
                         return Ty::Error;
                     }
@@ -446,6 +447,7 @@ impl Checker<'_> {
                     return match name.text.as_str() {
                         "List" => Ty::List(of),
                         "Pool" => Ty::Pool(of),
+                        "Cell" => Ty::Cell(of),
                         "Id" => Ty::Id(of),
                         _ => Ty::Ptr(of),
                     };
@@ -453,7 +455,7 @@ impl Checker<'_> {
                 self.lookup(module, &name.text)
             }
             [of, name] => match self.modules[module].uses.get(&of.text).copied() {
-                Some((target, _)) => match self.lookup_in(target, name) {
+                Some((target, _)) => match self.lookup_in(module, target, name) {
                     Some(found) => Some(found),
                     None => return Ty::Error,
                 },
@@ -557,6 +559,9 @@ impl Checker<'_> {
             _ if interface == "Hash" => "use a key made of whole numbers, `bool` and texts; a `float` can be written into a text: `\"{x}\"`".to_string(),
             Ty::Named(..) if self.arguments_of(ty, "Option").is_some() || self.arguments_of(ty, "Result").is_some() => {
                 "take the value out first with `match`, `?` or `.unwrap_or(...)`".to_string()
+            }
+            Ty::Named(id, _) if interface == "Show" && self.modules[self.program.type_def(*id).module].library => {
+                "show a part of it, or what one of its methods returns".to_string()
             }
             Ty::Named(..) if interface == "Show" => format!("declare `{}: Show` and give it `fn show(self) -> str {{ ... }}`", self.show(ty)),
             Ty::Named(..) if interface != "Order" => format!("declare `{}: {interface}` and give it the interface's methods", self.show(ty)),

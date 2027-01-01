@@ -95,6 +95,29 @@ impl<'a> Checker<'a> {
         self.program.show(ty)
     }
 
+    /// The name of the library's module that has this type, when `module` doesn't use it: `net` for an error of `std.http`.
+    pub fn unused_module(&self, module: usize, ty: &Ty) -> Option<&str> {
+        let Ty::Named(id, _) = ty else { return None };
+        let from = self.program.type_def(*id).module;
+        let other = &self.modules[from];
+        if !other.library || from == module || from == PRELUDE || self.modules[module].uses.values().any(|m| m.0 == from) {
+            return None;
+        }
+        other.name.strip_prefix("std.").filter(|name| !name.contains('.'))
+    }
+
+    /// A type as it has to be written in this module: `ui.Window[Message]`.
+    pub fn written(&self, module: usize, ty: &Ty) -> String {
+        self.program.show_named(ty, &|id| {
+            let (def, ty) = (self.program.type_def(id), Ty::Named(id, [].into()));
+            let used = self.modules[module].uses.iter().find(|(_, m)| m.0 == def.module && def.module != module).map(|(n, _)| n.as_str());
+            match used.or(self.unused_module(module, &ty)) {
+                Some(name) => format!("{name}.{}", def.name),
+                None => def.name.clone(),
+            }
+        })
+    }
+
     pub fn a(&self, ty: &Ty) -> String {
         self.program.a(ty)
     }
@@ -134,24 +157,33 @@ impl<'a> Checker<'a> {
     }
 
     /// Looks up `module.name` and reports it when it is missing or private.
-    pub fn lookup_in(&mut self, target: usize, name: &ast::Name) -> Option<Definition> {
+    pub fn lookup_in(&mut self, from: usize, target: usize, name: &ast::Name) -> Option<Definition> {
         let module = &self.modules[target];
         match module.names.get(&name.text) {
             Some((definition, true, _)) => Some(*definition),
-            Some((_, false, declared)) => {
+            // The modules of the standard library may use each other's private parts.
+            Some((definition, ..)) if module.library && self.modules[from].library => Some(*definition),
+            // What the library keeps to itself is nobody's business.
+            Some((_, false, declared)) if !module.library => {
                 let (declared, place) = (*declared, module.name.clone());
                 let wrong = format!("`{}` is private to the module `{place}`", name.text);
-                let fix = if module.library { "use one of the module's public functions".to_string() } else { format!("write `pub` before its declaration in {}", self.sources.get(declared.file).path) };
+                let fix = format!("write `pub` before its declaration in {}", self.sources.get(declared.file).path);
                 self.error(Diagnostic::new("private", name.span, wrong, fix));
                 None
             }
-            None => {
+            _ => {
                 let public = module.names.iter().filter(|(_, d)| d.1).map(|(n, _)| n.as_str());
                 let found = crate::suggestions::closest(&name.text, public).map(str::to_string);
                 let wrong = format!("the module `{}` has no `{}`", module.name, name.text);
                 let mut all: Vec<&str> = module.names.iter().filter(|(_, d)| d.1).map(|(n, _)| n.as_str()).collect();
                 all.sort();
-                let error = match found {
+                // The variant of an enum that was written without the enum.
+                let variant = module.names.iter().find_map(|(owner, (definition, public, _))| match definition {
+                    Definition::Type(id) if *public && matches!(&self.program.type_def(*id).shape, Shape::Enum(variants) if variants.iter().any(|v| v.name == name.text)) => Some(format!("{owner}.{}", name.text)),
+                    _ => None,
+                });
+                let error = match found.or(variant) {
+                    _ if let Some(fix) = crate::hints::advice(&module.name, &name.text, "").filter(|_| module.library) => Diagnostic::new("unknown-name", name.span, wrong, fix),
                     Some(found) => Diagnostic::with_edit("unknown-name", name.span, wrong, name.span, found),
                     None => Diagnostic::new("unknown-name", name.span, wrong, format!("use one of its public names: {}", all.join(", "))),
                 };
@@ -199,10 +231,12 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether `==` means something for a type: functions have no content to compare.
+    /// Whether `==` means something for a type: functions have no content to compare, and what threads
+    /// share can change at any time.
     pub fn comparable(&self, ty: &Ty, inside: &mut Vec<TypeId>) -> bool {
         match ty {
             Ty::Function(f) => f.external,
+            Ty::Cell(_) => false,
             Ty::List(of) | Ty::Pool(of) => self.comparable(of, inside),
             Ty::Named(id, args) => {
                 if !args.iter().all(|a| self.comparable(a, inside)) {
@@ -221,6 +255,17 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// What is wrong with comparing values of a type that isn't comparable, and what to do instead.
+    pub fn why_not_comparable(&self, ty: &Ty, with: &str) -> (String, String) {
+        match ty {
+            Ty::Function(_) => (format!("functions have no content that {with} could compare"), "compare a name or number that you keep next to the function".to_string()),
+            Ty::Named(id, _) if self.program.is_library_type(*id, "std.thread", "Shared") => {
+                (format!("other threads can change {} at any time, so {with} can't compare it", self.a(ty)), "compare copies of the values with `.get()`".to_string())
+            }
+            _ => (format!("{} holds something that {with} can't compare, such as a function", self.a(ty)), "compare a part of it, such as a name or a number".to_string()),
+        }
+    }
+
     /// The name under which a built-in type's methods are declared.
     pub fn builtin_name(ty: &Ty) -> Option<&'static str> {
         Some(match ty {
@@ -231,6 +276,7 @@ impl<'a> Checker<'a> {
             Ty::Str => "str",
             Ty::List(_) => "List",
             Ty::Pool(_) => "Pool",
+            Ty::Cell(_) => "Cell",
             Ty::Ptr(_) => "Ptr",
             _ => return None,
         })
@@ -248,7 +294,7 @@ impl<'a> Checker<'a> {
             _ => {
                 let methods = Checker::builtin_name(ty).and_then(|n| self.builtins.get(n)).map(|b| b.methods.clone()).unwrap_or_default();
                 let args = match ty {
-                    Ty::List(of) | Ty::Pool(of) | Ty::Ptr(of) => vec![(**of).clone()],
+                    Ty::List(of) | Ty::Pool(of) | Ty::Cell(of) | Ty::Ptr(of) => vec![(**of).clone()],
                     _ => Vec::new(),
                 };
                 (methods, args)

@@ -1,0 +1,525 @@
+// Sockets of the operating system. Together with `tls.ax` the only file here that knows Windows.
+
+use std.thread
+
+extern struct Found {
+    flags: i32
+    family: i32
+    kind: i32
+    protocol: i32
+    length: u64
+    name: Option[Ptr[u16]]
+    address: Option[Ptr[u8]]
+    next: Option[Ptr[Found]]
+}
+
+extern struct Watched {
+    socket: u64
+    wanted: i16
+    found: i16
+}
+
+extern struct Time {
+    year: u16
+    month: u16
+    weekday: u16
+    day: u16
+    hour: u16
+    minute: u16
+    second: u16
+    thousandths: u16
+}
+
+extern "kernel32" {
+    fn GetSystemTime(mut time: Time)
+    fn CancelIoEx(file: u64, work: u64) -> i32
+    fn RtlMoveMemory(to: Ptr[u8], from: Ptr[u8], count: u64)
+}
+
+extern "ws2_32" {
+    fn WSAStartup(version: u16, data: Ptr[u8]) -> i32
+    fn WSAGetLastError() -> i32
+    fn GetAddrInfoW(name: Ptr[u16], service: Ptr[u16], wanted: Ptr[Found], mut found: Option[Ptr[Found]]) -> i32
+    fn FreeAddrInfoW(found: Option[Ptr[Found]])
+    fn socket(family: i32, kind: i32, protocol: i32) -> u64
+    fn closesocket(socket: u64) -> i32
+    fn shutdown(socket: u64, how: i32) -> i32
+    fn connect(socket: u64, address: Ptr[u8], length: i32) -> i32
+    fn bind(socket: u64, address: Ptr[u8], length: i32) -> i32
+    fn listen(socket: u64, waiting: i32) -> i32
+    fn accept(socket: u64, address: u64, length: u64) -> u64
+    fn getsockname(socket: u64, address: Ptr[u8], mut length: i32) -> i32
+    fn recv(socket: u64, bytes: Ptr[u8], length: i32, flags: i32) -> i32
+    fn send(socket: u64, bytes: Ptr[u8], length: i32, flags: i32) -> i32
+    fn recvfrom(socket: u64, bytes: Ptr[u8], length: i32, flags: i32, address: Ptr[u8], mut size: i32) -> i32
+    fn sendto(socket: u64, bytes: Ptr[u8], length: i32, flags: i32, address: Ptr[u8], size: i32) -> i32
+    fn setsockopt(socket: u64, level: i32, option: i32, mut value: i32, length: i32) -> i32
+    fn getsockopt(socket: u64, level: i32, option: i32, mut value: i32, mut length: i32) -> i32
+    fn ioctlsocket(socket: u64, command: i32, mut value: u32) -> i32
+    fn WSAPoll(mut sockets: Watched, count: u32, milliseconds: i32) -> i32
+    fn WSACreateEvent() -> u64
+    fn WSACloseEvent(event: u64) -> i32
+    fn WSASetEvent(event: u64) -> i32
+    fn WSAResetEvent(event: u64) -> i32
+    fn WSAEventSelect(socket: u64, event: u64, what: i32) -> i32
+    fn WSAWaitForMultipleEvents(count: u32, events: Ptr[u64], all: i32, milliseconds: u32, alertable: i32) -> u32
+}
+
+const NO_SOCKET = u64(18446744073709551615)
+const IPV4 = 2
+const IPV6 = 23
+const STREAM = i32(1)
+const PACKETS = i32(2)
+const ALL_OPTIONS = i32(65535)
+const TCP_OPTIONS = i32(6)
+const IPV6_OPTIONS = i32(41)
+const NO_DELAY = 1
+const ONLY_IPV6 = 27
+const ONLY_MINE = -5
+const RECEIVE_LIMIT = 4102
+const SEND_LIMIT = 4101
+const LAST_ERROR = i32(4103)
+const BLOCKING = i32(-2147195266)
+const CAN_WRITE = i16(16)
+const HAS_DATA = 1
+const HAS_GUEST = 8
+// The most bytes of an address.
+const ADDRESS = 128
+const PIECE = 65536
+
+// Error numbers of Windows that mean something special here.
+const CANCELED = 995
+const INTERRUPTED = 10004
+pub const WOULD_WAIT = 10035
+pub const TOO_LONG = 10040
+pub const IN_USE = 10048
+pub const ABORTED = 10053
+pub const RESET = 10054
+pub const SHUT_DOWN = 10058
+pub const TIMED_OUT = 10060
+pub const REFUSED = 10061
+pub const NOT_ALLOWED = 10013
+pub const UNREACHABLE = 10051
+pub const NO_ROUTE = 10065
+pub const NO_SUCH_NAME = 11001
+pub const NO_ANSWER_NOW = 11002
+pub const NO_ADDRESS = 11004
+
+// Where something is in the network, in the form that Windows uses.
+pub struct Address {
+    bytes: List[u8]
+
+    fn family(self) -> int {
+        return int(self.bytes[0]) + int(self.bytes[1]) * 256
+    }
+
+    pub fn port(self) -> int {
+        return int(self.bytes[2]) * 256 + int(self.bytes[3])
+    }
+
+    // Such as "127.0.0.1" or "2001:db8::1".
+    pub fn host(self) -> str {
+        if self.family() == IPV4 {
+            return "{self.bytes[4]}.{self.bytes[5]}.{self.bytes[6]}.{self.bytes[7]}"
+        }
+        var parts = List[int]()
+        for i in 0..8 {
+            parts.push(int(self.bytes[8 + i * 2]) * 256 + int(self.bytes[9 + i * 2]))
+        }
+        // An IPv4 address that came in through an IPv6 socket.
+        if parts[0..5].join("") == "00000" and parts[5] == 65535 {
+            return "{self.bytes[20]}.{self.bytes[21]}.{self.bytes[22]}.{self.bytes[23]}"
+        }
+        return short_form(parts)
+    }
+}
+
+// An IPv6 address with its longest row of zeros left out.
+fn short_form(parts: List[int]) -> str {
+    var best = 0
+    var best_length = 1
+    for start in 0..8 {
+        var length = 0
+        while start + length < 8 and parts[start + length] == 0 {
+            length += 1
+        }
+        if length > best_length {
+            best = start
+            best_length = length
+        }
+    }
+    var words = List[str]()
+    for part in parts {
+        words.push(hex(part))
+    }
+    if best_length < 2 {
+        return words.join(":")
+    }
+    return "{words[0..best].join(":")}::{words[best + best_length..8].join(":")}"
+}
+
+fn hex(number: int) -> str {
+    let digits = "0123456789abcdef"
+    var text = digits[number % 16..number % 16 + 1].clone()
+    var rest = number / 16
+    while rest > 0 {
+        text = "{digits[rest % 16..rest % 16 + 1]}{text}"
+        rest /= 16
+    }
+    return text
+}
+
+// A socket that is closed with its owner.
+pub struct Socket {
+    pub number: u64
+
+    fn free(self) {
+        unsafe closesocket(self.number)
+    }
+}
+
+// Two bells of Windows that threads can wait for.
+struct Bells {
+    // Something has arrived.
+    ready: u64
+    // The gate was closed.
+    stop: u64
+
+    fn free(self) {
+        unsafe WSACloseEvent(self.ready)
+        unsafe WSACloseEvent(self.stop)
+    }
+}
+
+// A socket where several threads wait for guests or packets, and which one of them can close for all. A copy is the
+// same gate.
+pub struct Gate {
+    // Only held for moments, never while waiting.
+    socket: thread.Shared[Option[Socket]]
+    bells: thread.Shared[Bells]
+    ready: u64
+    stop: u64
+    pub address: Address
+
+    // Gives the port back, and lets every thread go on that waits here.
+    pub fn close(self) {
+        self.socket.change(fn(mut socket: Option[Socket]) { socket = none })
+        unsafe WSASetEvent(self.stop)
+    }
+
+    fn wait(self) {
+        flush()
+        let events = [self.stop, self.ready]
+        unsafe WSAWaitForMultipleEvents(2, events.ptr(), 0, 4294967295, 0)
+    }
+}
+
+// Shows what was printed. The library does this before it waits for somebody.
+builtin fn flush()
+
+fn zeros(count: int) -> List[u8] {
+    var bytes = List[u8]()
+    for _ in 0..count {
+        bytes.push(0)
+    }
+    return bytes
+}
+
+fn last_error() -> int {
+    return int(unsafe WSAGetLastError())
+}
+
+// Before the first use of the network. Windows counts how often, so doing it again costs nothing.
+fn start() {
+    let data = zeros(512)
+    unsafe WSAStartup(514, data.ptr())
+}
+
+// All addresses of a computer. Those of the older IPv4 come first for this computer itself, because servers in
+// tests usually only listen there.
+pub fn find(host: str, port: int, packets: bool) -> Result[List[Address], int] {
+    start()
+    flush()
+    let kind = match packets {
+        true => PACKETS
+        false => STREAM
+    }
+    let wanted = [Found(flags: 0, family: 0, kind: kind, protocol: 0, length: 0, name: none, address: none, next: none)]
+    let name = host.to_c16()
+    let service = "{port}".to_c16()
+    var found = none_found()
+    let code = unsafe GetAddrInfoW(name.ptr(), service.ptr(), wanted.ptr(), mut found)
+    if code != 0 {
+        return err(int(code))
+    }
+    var addresses = List[Address]()
+    var others = List[Address]()
+    var next = found
+    while true {
+        match next {
+            none => break
+            some(place) => {
+                let one = unsafe place.read()
+                let address = Address(bytes: copied(one.address.expect("Windows gives an address"), int(one.length)))
+                if host == "localhost" and address.family() != IPV4 {
+                    others.push(address)
+                } else {
+                    addresses.push(address)
+                }
+                next = one.next
+            }
+        }
+    }
+    unsafe FreeAddrInfoW(found)
+    for address in own others {
+        addresses.push(address)
+    }
+    return ok(addresses)
+}
+
+// The bytes at some place in memory.
+pub fn copied(from: Ptr[u8], count: int) -> List[u8] {
+    let bytes = zeros(count)
+    unsafe RtlMoveMemory(bytes.ptr(), from, u64(count))
+    return bytes
+}
+
+fn none_found() -> Option[Ptr[Found]] {
+    return none
+}
+
+fn set_option(socket: u64, level: i32, option: int, value: int) {
+    var setting = i32(value)
+    unsafe setsockopt(socket, level, i32(option), mut setting, 4)
+}
+
+fn set_blocking(socket: u64, blocking: bool) {
+    var on = match blocking {
+        true => u32(0)
+        false => u32(1)
+    }
+    unsafe ioctlsocket(socket, BLOCKING, mut on)
+}
+
+// How long a thread waits for the other side before it gives up, 0 for ever.
+pub fn set_limit(socket: u64, milliseconds: int) {
+    set_option(socket, ALL_OPTIONS, RECEIVE_LIMIT, milliseconds)
+    set_option(socket, ALL_OPTIONS, SEND_LIMIT, milliseconds)
+}
+
+pub fn connect_to(address: Address, milliseconds: int) -> Result[Socket, int] {
+    let number = unsafe socket(i32(address.family()), STREAM, 0)
+    if number == NO_SOCKET {
+        return err(last_error())
+    }
+    let new = Socket(number: number)
+    set_blocking(number, false)
+    if unsafe connect(number, address.bytes.ptr(), i32(address.bytes.len())) != 0 {
+        let code = last_error()
+        if code != WOULD_WAIT {
+            return err(code)
+        }
+        flush()
+        var watched = Watched(socket: number, wanted: CAN_WRITE, found: 0)
+        if unsafe WSAPoll(mut watched, 1, i32(milliseconds)) == 0 {
+            return err(TIMED_OUT)
+        }
+        var problem = i32(0)
+        var size = i32(4)
+        unsafe getsockopt(number, ALL_OPTIONS, LAST_ERROR, mut problem, mut size)
+        if problem != 0 {
+            return err(int(problem))
+        }
+    }
+    set_blocking(number, true)
+    set_option(number, TCP_OPTIONS, NO_DELAY, 1)
+    return ok(new)
+}
+
+// A socket that waits at an address, for guests or for packets.
+pub fn open_at(address: Address, packets: bool) -> Result[Gate, int] {
+    let kind = match packets {
+        true => PACKETS
+        false => STREAM
+    }
+    let number = unsafe socket(i32(address.family()), kind, 0)
+    if number == NO_SOCKET {
+        return err(last_error())
+    }
+    let new = Socket(number: number)
+    // Otherwise a second program could take the same port and get some of the guests.
+    set_option(number, ALL_OPTIONS, ONLY_MINE, 1)
+    if address.family() == IPV6 {
+        set_option(number, IPV6_OPTIONS, ONLY_IPV6, 0)
+    }
+    if unsafe bind(number, address.bytes.ptr(), i32(address.bytes.len())) != 0 {
+        return err(last_error())
+    }
+    let what = match packets {
+        true => HAS_DATA
+        false => HAS_GUEST
+    }
+    let ready = unsafe WSACreateEvent()
+    let stop = unsafe WSACreateEvent()
+    let bells = thread.Shared(Bells(ready: ready, stop: stop))
+    unsafe WSAEventSelect(number, ready, i32(what))
+    if not packets and unsafe listen(number, 2147483647) != 0 {
+        return err(last_error())
+    }
+    let place = address_of(number)
+    return ok(Gate(socket: thread.Shared(some(new)), bells: bells, ready: ready, stop: stop, address: place))
+}
+
+fn address_of(socket: u64) -> Address {
+    let bytes = zeros(ADDRESS)
+    var length = i32(ADDRESS)
+    unsafe getsockname(socket, bytes.ptr(), mut length)
+    return Address(bytes: bytes)
+}
+
+// Waits for the next guest; `none` when the gate was closed.
+pub fn welcome(gate: Gate) -> Result[Option[Socket], int] {
+    while true {
+        let guest = gate.socket.change(fn(mut door: Option[Socket]) -> Result[Option[u64], int] {
+            match door {
+                none => return ok(none)
+                some(socket) => {
+                    unsafe WSAResetEvent(gate.ready)
+                    let number = unsafe accept(socket.number, 0, 0)
+                    if number == NO_SOCKET {
+                        return err(last_error())
+                    }
+                    return ok(some(number))
+                }
+            }
+        })
+        match guest {
+            ok(none) => return ok(none)
+            ok(some(number)) => {
+                // The guest starts with the settings of the door.
+                unsafe WSAEventSelect(number, 0, 0)
+                set_blocking(number, true)
+                set_option(number, TCP_OPTIONS, NO_DELAY, 1)
+                return ok(some(Socket(number: number)))
+            }
+            err(WOULD_WAIT) => gate.wait()
+            // A guest who left again before we came to the door is no reason to stop.
+            err(RESET) => {}
+            err(code) => return err(code)
+        }
+    }
+}
+
+// Waits for bytes and puts them into the list from `start` on. Returns how many, 0 at the end.
+pub fn receive(socket: u64, bytes: List[u8], start: int) -> Result[int, int] {
+    flush()
+    let count = unsafe recv(socket, bytes.ptr().offset(start), i32((bytes.len() - start).min(PIECE * 16)), 0)
+    if count >= 0 {
+        return ok(int(count))
+    }
+    let code = last_error()
+    // We have ended the connection ourselves.
+    if code == SHUT_DOWN or code == CANCELED or code == INTERRUPTED {
+        return ok(0)
+    }
+    return err(code)
+}
+
+pub fn send_all(socket: u64, bytes: List[u8]) -> Result[Unit, int] {
+    var done = 0
+    while done < bytes.len() {
+        let count = unsafe send(socket, bytes.ptr().offset(done), i32((bytes.len() - done).min(PIECE * 16)), 0)
+        if count < 0 {
+            return err(last_error())
+        }
+        done += int(count)
+    }
+    return ok()
+}
+
+// Says that nothing more will come from this side.
+pub fn end_writing(socket: u64) {
+    unsafe shutdown(socket, 1)
+}
+
+// Ends the connection in both directions, so that nobody waits for it any more.
+pub fn hang_up(socket: u64) {
+    unsafe shutdown(socket, 2)
+    // Windows lets those wait on who were already waiting.
+    unsafe CancelIoEx(socket, 0)
+}
+
+// The time in the form that is used in the web: "Fri, 01 Jan 2027 02:33:13 GMT".
+pub fn clock() -> str {
+    var time = Time(year: 0, month: 0, weekday: 0, day: 0, hour: 0, minute: 0, second: 0, thousandths: 0)
+    unsafe GetSystemTime(mut time)
+    let weekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][int(time.weekday)].clone()
+    let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][int(time.month) - 1].clone()
+    return "{weekday}, {two(time.day)} {month} {time.year} {two(time.hour)}:{two(time.minute)}:{two(time.second)} GMT"
+}
+
+fn two(number: u16) -> str {
+    if number < 10 {
+        return "0{number}"
+    }
+    return "{number}"
+}
+
+pub struct Packet {
+    pub from: Address
+    pub bytes: List[u8]
+}
+
+// Waits for the next packet; `none` when the gate was closed.
+pub fn receive_packet(gate: Gate) -> Result[Option[Packet], int] {
+    let buffer = zeros(PIECE)
+    let from = zeros(ADDRESS)
+    while true {
+        let packet = gate.socket.change(fn(mut door: Option[Socket]) -> Result[Option[Packet], int] {
+            match door {
+                none => return ok(none)
+                some(socket) => {
+                    unsafe WSAResetEvent(gate.ready)
+                    var size = i32(ADDRESS)
+                    let count = int(unsafe recvfrom(socket.number, buffer.ptr(), i32(PIECE), 0, from.ptr(), mut size))
+                    if count < 0 {
+                        return err(last_error())
+                    }
+                    return ok(some(Packet(from: Address(bytes: from[0..int(size)].clone()), bytes: buffer[0..count].clone())))
+                }
+            }
+        })
+        match own packet {
+            ok(none) => return ok(none)
+            ok(some(found)) => return ok(some(found))
+            err(WOULD_WAIT) => gate.wait()
+            // This says that an earlier packet of ours found nobody. That isn't about the next one.
+            err(RESET) => {}
+            err(code) => return err(code)
+        }
+    }
+}
+
+pub fn send_packet(gate: Gate, to: Address, bytes: List[u8]) -> Result[Unit, int] {
+    while true {
+        let code = gate.socket.change(fn(mut door: Option[Socket]) -> int {
+            match door {
+                none => return SHUT_DOWN
+                some(socket) => {
+                    if unsafe sendto(socket.number, bytes.ptr(), i32(bytes.len()), 0, to.bytes.ptr(), i32(to.bytes.len())) < 0 {
+                        return last_error()
+                    }
+                    return 0
+                }
+            }
+        })
+        if code == 0 {
+            return ok()
+        }
+        if code != WOULD_WAIT {
+            return err(code)
+        }
+        // Windows still has too much to send.
+        thread.sleep(1)
+    }
+}

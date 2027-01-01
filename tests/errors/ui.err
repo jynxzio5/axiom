@@ -1,0 +1,72 @@
+error[type-mismatch] ui.ax:14:17-14:25
+        ui.text(app.count),
+                ^^^^^^^^^
+wrong: expected a `str`, found an `int`
+fix: replace 14:17-14:25 with `"{app.count}"`
+
+error[type-mismatch] ui.ax:15:26-15:48
+        ui.button("Add", fn() { app.count += 1 }),
+                         ^^^^^^^^^^^^^^^^^^^^^^^
+wrong: expected a `Message`, found a `fn()`
+fix: write the value itself here instead of a function, such as `Message.Add`
+
+error[not-changeable] ui.ax:15:33-15:41
+        ui.button("Add", fn() { app.count += 1 }),
+                                ^^^^^^^^^
+wrong: `app` can't be changed in here, a closure only looks at the variables around it
+fix: give the closure a parameter `mut app2: App` and pass the variable to it, or use a `for` loop instead of a closure
+
+error[arguments] ui.ax:16:9-16:35
+        ui.input("x", Message.Name),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: `input` takes 3 arguments, found 2
+fix: call it as `input(value: str, hint: str, own change: fn(own str) -> M)`
+
+error[unknown-name] ui.ax:17:12-17:16
+        ui.label("hi"),
+           ^^^^^
+wrong: the module `std.ui` has no `label`
+fix: replace 17:12-17:16 with `text`
+
+error[unknown-name] ui.ax:18:26-18:28
+        ui.button("Add", Add),
+                         ^^^
+wrong: there is no `Add` here; the variant is written `Message.Add`
+fix: replace 18:26-18:28 with `Message.Add`
+
+error[type-mismatch] ui.ax:19:30
+        ui.text("x").padding(8),
+                             ^
+wrong: expected a `float`, found an `int`
+fix: replace 19:30 with `8.0`
+
+error[type-mismatch] ui.ax:20:19-20:32
+        ui.column(ui.text("one")),
+                  ^^^^^^^^^^^^^^
+wrong: expected a `List[ui.View[Message]]`, found a `ui.View[?]`
+fix: replace 20:19-20:32 with `[ui.text("one")]`
+
+error[missing-case] ui.ax:25:5-25:17
+    match message {
+    ^^^^^^^^^^^^^
+wrong: the case `Message.Name(_)` is missing
+fix: add the line `Message.Name(_) => ...` before the `}` at 27:5
+
+error[type-mismatch] ui.ax:31:17-31:19
+    ui.run("x", 100, 100, App(count: 0), view, update)
+                ^^^
+wrong: expected a `float`, found an `int`
+fix: replace 31:17-31:19 with `100.0`
+
+error[type-mismatch] ui.ax:31:22-31:24
+    ui.run("x", 100, 100, App(count: 0), view, update)
+                     ^^^
+wrong: expected a `float`, found an `int`
+fix: replace 31:22-31:24 with `100.0`
+
+error[type-mismatch] ui.ax:31:48-31:53
+    ui.run("x", 100, 100, App(count: 0), view, update)
+                                               ^^^^^^
+wrong: expected a `fn(mut App, Message, ui.Window[Message])`, found a `fn(mut App, Message)`
+fix: declare it as `fn update(mut app: App, message: Message, window: ui.Window[Message])`
+

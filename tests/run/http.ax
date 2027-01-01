@@ -1,0 +1,174 @@
+use std.http
+use std.json
+use std.net
+use std.thread
+
+fn answer(request: http.Request) -> http.Response {
+    return match "{request.method} {request.path}" {
+        "GET /" => http.html(200, "<h1>Hello {request.query("name").unwrap_or("you")}</h1>")
+        "GET /old" => http.redirect("/new place?a=1")
+        "GET /new place" => http.text(200, "new {request.query("a").unwrap_or("-")} {request.header("x").unwrap_or("-")}")
+        "GET /around" => http.redirect("around")
+        "GET /out" => http.redirect("http://127.0.0.1:{request.query("port").unwrap_or("")}/secret")
+        "GET /secret" => http.text(200, "authorization: {request.header("Authorization").unwrap_or("none")}")
+        "POST /moved" => http.empty(307).with_header("location", "/echo")
+        "POST /seen" => http.empty(302).with_header("location", "/echo")
+        "GET /echo" => http.text(200, "GET of {request.body.len()}")
+        "POST /echo" => http.text(201, "{request.header("content-type").unwrap_or("-")}: {request.body_text()}")
+        "POST /form" => http.text(200, "{request.field("name").unwrap_or("-")}, {request.field("city").unwrap_or("-")}, {request.field("none").unwrap_or("-")}")
+        "DELETE /echo" => http.empty(204)
+        "PUT /number" => doubled(request)
+        "GET /broken" => http.text(200, "x").with_header("name", "a\r\nset-cookie: b")
+        "GET /strange" => http.text(99, "x")
+        "GET /cookies" => http.text(200, "").with_header("set-cookie", "a=1").with_header("set-cookie", "b=2").with_header("x", "1").with_header("X", "2")
+        _ => http.text(404, "There is no {request.path}.")
+    }
+}
+
+fn doubled(request: http.Request) -> http.Response {
+    match json.parse(request.body_text()) {
+        ok(value) => {
+            match value.int() {
+                ok(number) => return http.json(200, json.Value.Int(number * 2))
+                err(e) => return http.text(400, "{e}")
+            }
+        }
+        err(e) => return http.text(400, "{e}")
+    }
+}
+
+fn show(request: http.Request) {
+    match request.send() {
+        ok(reply) => print("{reply.status} {reply.text()}")
+        err(e) => print("error: {e}")
+    }
+}
+
+// What the server answers to exactly this text.
+fn raw(port: int, text: str) -> Result[str, net.Error] {
+    let connection = net.connect("localhost", port)?
+    connection.set_timeout(20000)
+    connection.write_text(text)?
+    var rows = List[str]()
+    while true {
+        match connection.read_line()? {
+            none => return ok(rows.join("|"))
+            some(row) => {
+                if not row.starts_with("date: ") {
+                    rows.push(row)
+                }
+            }
+        }
+    }
+}
+
+fn client(port: int) {
+    let base = "http://localhost:{port}"
+    show(http.get(base))
+    show(http.get("{base}/?x=1#part").with_query("name", "Ada & Bob/ä"))
+    show(http.get("{base}/old").with_header("X", "kept"))
+    show(http.get("{base}/around"))
+    show(http.get("{base}/secret").with_header("authorization", "key"))
+    show(http.get("{base}/out?port={port}").with_header("authorization", "key"))
+    show(http.post("{base}/moved").with_text("again"))
+    show(http.post("{base}/seen").with_text("once"))
+    show(http.post("{base}/echo").with_body("application/x-thing", [65, 255, 66]))
+    show(http.post("{base}/echo"))
+    show(http.post("{base}/form").with_field("name", "Ada Lovelace").with_field("city", "a=b&c"))
+    show(http.delete("{base}/echo"))
+    show(http.put("{base}/number").with_json(json.Value.Int(21)))
+    show(http.put("{base}/number").with_json(json.Value.Text("many")))
+    show(http.put("{base}/number").with_text("{{"))
+    show(http.patch("{base}/number"))
+    show(http.get("{base}/broken"))
+    show(http.get("{base}/strange"))
+    let long = http.post("{base}/echo").with_text("0123456789".repeat(100000)).send().expect("an answer")
+    print("{long.body.len()} {long.header("Content-Type").unwrap_or("-")}")
+    for address in ["example.com", "ftp://example.com", "https://", "http://a:b@c/", "http://a:port/", "http://a b/", "/path"] {
+        show(http.get(address))
+    }
+    show(http.get(base).with_header("a", "b\nc"))
+    show(http.get(base).with_header("a b", "c"))
+    print(http.encode("a b/ä~"))
+}
+
+fn server(port: int) -> Result[Unit, net.Error] {
+    print(raw(port, "HEAD / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")?)
+    print(raw(port, "GET /echo HTTP/1.1\r\nHost: a\r\n\r\nPOST /echo HTTP/1.1\r\nhost:a\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nabc\r\nA;x=y\r\n0123456789\r\n0\r\nmore: 1\r\n\r\n")?)
+    print(raw(port, "GET /cookies HTTP/1.0\r\n\r\n")?)
+    for text in ["hello\r\n\r\n", "GET / HTTP/1.1\r\n\r\n", "GET / HTTP/3\r\nhost: a\r\n\r\n", "GET /a/%2e%2e/b HTTP/1.1\r\nhost: a\r\n\r\n", "GET / HTTP/1.1\r\nhost: a\r\nx: {"y".repeat(70000)}\r\n\r\n", "POST / HTTP/1.1\r\nhost: a\r\ncontent-length: 99999999\r\n\r\n", "POST / HTTP/1.1\r\nhost: a\r\ncontent-length: 1\r\ntransfer-encoding: chunked\r\n\r\n", "POST / HTTP/1.1\r\nhost: a\r\ntransfer-encoding: chunked\r\n\r\nx\r\n"] {
+        let rows = raw(port, text)?.split("|")
+        print("{rows[0]}: {rows[rows.len() - 1]}")
+    }
+    return ok()
+}
+
+// A server that gives one fixed answer to each guest.
+fn fixed(listener: net.Listener, answers: List[str]) -> Result[Unit, net.Error] {
+    for text in answers {
+        match listener.accept()? {
+            none => return ok()
+            some(guest) => {
+                while guest.read_line()?.unwrap_or("") != "" {
+                }
+                guest.write_text(text)?
+                if text == "" {
+                    guest.read()?
+                }
+            }
+        }
+    }
+    return ok()
+}
+
+fn others() -> Result[Unit, net.Error] {
+    let listener = net.listen("localhost", 0)?
+    let base = "http://localhost:{listener.port()}/a/b?c"
+    let answers = [
+        "HTTP/1.1 200 OK\r\n\r\nuntil the end",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n1\r\nc\r\n0\r\n\r\n",
+        "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200\r\nContent-Length: 2\r\n\r\nokay",
+        "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-2\r\nab\r\n",
+        "SSH-2.0-OpenSSH\r\n\r\n",
+        "HTTP/1.1 304 Not Modified\r\nContent-Length: 9\r\n\r\n",
+        "",
+    ]
+    let count = answers.len()
+    let server = thread.start(own fn() -> Result[Unit, net.Error] { return fixed(listener, answers) })
+    for i in 0..count {
+        let request = match i == count - 1 {
+            true => http.get(base).with_timeout(100)
+            false => http.get(base)
+        }
+        match request.send() {
+            ok(reply) => print("{reply.status} [{reply.text()}]")
+            err(net.Error.Closed(_)) => print("closed")
+            err(net.Error.TimedOut(_)) => print("timed out")
+            err(net.Error.Invalid(why)) => print("invalid: {why[why.find(" ").unwrap_or(0)..why.len()]}")
+            err(e) => print("{e}")
+        }
+    }
+    server.wait()?
+    return ok()
+}
+
+fn main() {
+    let web = http.serve("localhost", 0, answer).expect("a free port")
+    client(web.port())
+    server(web.port()).expect("answers")
+    others().expect("answers")
+    // Without a network: a request is a value like any other.
+    print("{answer(http.get("/?name=Test")).text()}")
+    print("{answer(http.get("/nothing")).status}")
+
+    // A silent connection doesn't stop the server from stopping.
+    let silent = net.connect("localhost", web.port()).expect("it is running")
+    web.stop()
+    web.wait()
+    print("{silent.read().expect("an end").len()}")
+    match net.connect("localhost", web.port()) {
+        ok(_) => print("still there")
+        err(_) => print("gone")
+    }
+}

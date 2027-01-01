@@ -1,0 +1,24 @@
+use std.net
+
+fn talk() -> Result[Unit, net.Error] {
+    let connection = net.connect("localhost", 7000)?
+    connection.write("hello")?
+    connection.write_text("hello")
+    connection.send("hello".bytes())?
+    let size = connection.read_line()?.len()
+    print(connection.read()?)
+    return ok()
+}
+
+fn main() {
+    let a = net.bind("localhost", 80)
+    let b = net.socket()
+    let c = net.connect("localhost:80")
+    let listener = net.listen("localhost", 80).expect("the port is free")
+    for guest in listener {
+        print("hello")
+    }
+    let port = net.udp("localhost", 0).expect("a free port")
+    let sent = port.send("localhost:5", [1])
+    let d = port.send_to([1], "localhost", 5)
+}

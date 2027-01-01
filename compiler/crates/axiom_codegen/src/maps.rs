@@ -56,7 +56,7 @@ impl Function<'_, '_> {
         self.offset(&at, offset)
     }
 
-    fn can_show(&self, ty: &Ty) -> bool {
+    pub fn can_show(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Int(_) | Ty::Bool | Ty::Str => true,
             Ty::Named(id, _) => self.g.program.type_def(*id).methods.iter().any(|(name, _)| name == "show"),

@@ -1,64 +1,65 @@
 //! Start, end, output and input of a program.
 
-use crate::panics::stop;
+use crate::local;
+use crate::show::text;
+use crate::system::{self, Lock};
 use crate::values::{List, Text};
-use std::cell::UnsafeCell;
-use std::ffi::c_void;
-use std::io::{IsTerminal, Write};
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicPtr, Ordering};
 
-struct State {
-    /// Text that was printed but not sent yet.
-    output: Vec<u8>,
-    /// Someone is watching, so every line appears at once.
-    console: bool,
-    thread: u32,
+struct Output {
+    /// Printed but not sent yet.
+    text: Vec<u8>,
+    /// Someone is watching, so every line appears at once. Unknown until something is sent for the first time.
+    watched: Option<bool>,
 }
 
-struct Shared(UnsafeCell<State>);
-// SAFETY: version 1 has no threads, and callbacks from other threads are stopped before they get here.
-unsafe impl Sync for Shared {}
-static STATE: Shared = Shared(UnsafeCell::new(State { output: Vec::new(), console: false, thread: 0 }));
-
-fn state() -> &'static mut State {
-    // SAFETY: only one thread, and no function keeps the reference while calling another one that uses it.
-    unsafe { &mut *STATE.0.get() }
-}
+static OUTPUT: Lock<Output> = Lock::new(Output { text: Vec::new(), watched: None });
 
 const FULL: usize = 32 * 1024;
-const STACK_OVERFLOW: u32 = 0xC000_00FD;
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn GetCurrentThreadId() -> u32;
-    fn AddVectoredExceptionHandler(first: u32, handler: extern "system" fn(*const *const u32) -> i32) -> *mut c_void;
-    fn SetThreadStackGuarantee(size: *mut u32) -> i32;
+/// What has to happen after `main` when the program has started threads. Only `threads.rs` sets it, so
+/// that a program without threads doesn't get any of that code.
+static AFTER_MAIN: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+
+pub fn after_main(action: fn()) {
+    // `black_box`, or the optimizer sees that only one function ever comes here and builds it into every program.
+    AFTER_MAIN.store(core::hint::black_box(action as *mut ()), Ordering::Release);
 }
 
-extern "system" fn on_exception(info: *const *const u32) -> i32 {
-    // SAFETY: Windows passes a valid record whose first field is the code.
-    if unsafe { **info } == STACK_OVERFLOW {
-        stop("the stack is full; a function probably calls itself without an end", None);
+unsafe extern "C" {
+    /// Written by the compiler: `ax_start`, the program's `main`, `ax_finish`.
+    fn main() -> i32;
+    /// Part of Microsoft's compiler: lets its functions that copy memory find out what the processor can do.
+    fn __isa_available_init() -> i32;
+}
+
+/// Where Windows starts a program that doesn't need the C library. Otherwise the C library calls `main`.
+#[unsafe(no_mangle)]
+pub extern "C" fn ax_begin() -> ! {
+    // SAFETY: both exist in every program.
+    unsafe {
+        __isa_available_init();
+        system::exit(main())
     }
-    0
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ax_start() {
-    // SAFETY: plain calls to Windows; the handler only acts on a full stack.
-    unsafe {
-        let mut reserve = 64 * 1024;
-        SetThreadStackGuarantee(&mut reserve);
-        AddVectoredExceptionHandler(1, on_exception);
-        state().thread = GetCurrentThreadId();
-    }
-    state().console = std::io::stdout().is_terminal();
+    local::start();
+    system::prepare_stack();
+    system::on_stack_overflow(crate::panics::stack_is_full);
     crate::memory::start_checks();
-    crate::hashes::choose_seed();
 }
 
 /// Called when `main` returns.
 #[unsafe(no_mangle)]
 pub extern "C" fn ax_finish() {
+    let action = AFTER_MAIN.load(Ordering::Acquire);
+    if !action.is_null() {
+        // SAFETY: only `after_main` stores something there.
+        unsafe { core::mem::transmute::<*mut (), fn()>(action)() };
+    }
     flush();
     crate::memory::finish_checks();
 }
@@ -66,62 +67,148 @@ pub extern "C" fn ax_finish() {
 #[unsafe(no_mangle)]
 pub extern "C" fn ax_exit(code: i64) -> ! {
     flush();
-    std::process::exit(code as i32)
+    system::exit(code as i32)
 }
 
-/// Stops a callback that C makes on another thread.
-#[unsafe(no_mangle)]
-pub extern "C" fn ax_check_thread(place: crate::panics::Place) {
-    // SAFETY: a plain call to Windows.
-    if unsafe { GetCurrentThreadId() } != state().thread {
-        eprintln!("C called this function on another thread, and Axiom has no threads yet");
-        stop("callback on another thread", Some(place));
+impl Output {
+    fn send(&mut self) {
+        if !self.text.is_empty() {
+            system::write_output(&self.text);
+            self.text.clear();
+        }
     }
 }
 
 /// Sends everything that was printed.
-pub(crate) fn flush() {
-    let output = std::mem::take(&mut state().output);
-    if !output.is_empty() {
-        let mut out = std::io::stdout().lock();
-        // Nothing sensible can be done when the reader is gone.
-        let _ = out.write_all(&output).and_then(|()| out.flush());
+pub fn flush() {
+    OUTPUT.lock().send();
+}
+
+/// The same for the standard library. It calls this before it waits for something, so that nobody misses a message
+/// of a program that stands still.
+#[unsafe(no_mangle)]
+pub extern "C" fn ax_flush() {
+    flush();
+}
+
+/// The same when the program stops because of a bug. If that happened while this thread was printing,
+/// the output is lost, but the message about the bug still comes.
+pub fn flush_at_stop() {
+    for _ in 0..100 {
+        match OUTPUT.try_lock() {
+            Some(mut output) => return output.send(),
+            None => system::pause(1),
+        }
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ax_print(text: &Text) {
     crate::memory::check_text(text.text().as_bytes());
-    let state = state();
-    state.output.extend_from_slice(text.text().as_bytes());
-    state.output.push(b'\n');
-    if state.console || state.output.len() > FULL {
-        flush();
+    let mut output = OUTPUT.lock();
+    output.text.extend_from_slice(text.text().as_bytes());
+    output.text.push(b'\n');
+    if output.text.len() > FULL || *output.watched.get_or_insert_with(system::is_watched) {
+        output.send();
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ax_eprint(text: &Text) {
     flush();
-    eprintln!("{}", text.text());
+    // One piece, so that the lines of several threads don't get mixed.
+    system::write_error(text![text.text(), "\n"].text().as_bytes());
 }
+
+struct Input {
+    bytes: [u8; 4096],
+    start: usize,
+    end: usize,
+}
+
+static INPUT: Lock<Input> = Lock::new(Input { bytes: [0; 4096], start: 0, end: 0 });
 
 /// Reads one line without its line break; `false` at the end of the input.
 #[unsafe(no_mangle)]
 pub extern "C" fn ax_read_input(line: &mut Text) -> bool {
     flush();
+    let mut input = INPUT.lock();
     let mut bytes = Vec::new();
-    let read = std::io::BufRead::read_until(&mut std::io::stdin().lock(), b'\n', &mut bytes);
-    if !matches!(read, Ok(count) if count > 0) {
+    loop {
+        if input.start == input.end {
+            let count = system::read_input(&mut input.bytes);
+            (input.start, input.end) = (0, count);
+            if count == 0 {
+                break;
+            }
+        }
+        let rest = &input.bytes[input.start..input.end];
+        let (count, done) = match rest.iter().position(|&b| b == b'\n') {
+            Some(at) => (at + 1, true),
+            None => (rest.len(), false),
+        };
+        bytes.extend_from_slice(&rest[..count]);
+        input.start += count;
+        if done {
+            break;
+        }
+    }
+    if bytes.is_empty() {
         return false;
     }
-    let text = String::from_utf8_lossy(&bytes);
+    let text = alloc::string::String::from_utf8_lossy(&bytes);
     *line = List::of(text.trim_end_matches(['\n', '\r']).as_bytes());
     true
 }
 
+/// The words after the program's name, split as every Windows program splits them: a word with spaces stands in
+/// `"`; `\"` is a `"` inside a word, and so is `""` inside of quotes; other `\` are normal characters.
 #[unsafe(no_mangle)]
 pub extern "C" fn ax_args(out: &mut List) {
-    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
-    *out = List::of_texts(args.iter().map(String::as_str));
+    const QUOTE: u16 = b'"' as u16;
+    const BACKSLASH: u16 = b'\\' as u16;
+    let is_space = |unit: u16| unit == b' ' as u16 || unit == b'\t' as u16;
+    let line = system::command_line();
+    let mut words: Vec<alloc::string::String> = Vec::new();
+    // The name only ends at a space outside of quotes, and `\` means nothing special in it.
+    let mut quoted = false;
+    let mut at = 0;
+    while at < line.len() && (quoted || !is_space(line[at])) {
+        quoted ^= line[at] == QUOTE;
+        at += 1;
+    }
+    loop {
+        while at < line.len() && is_space(line[at]) {
+            at += 1;
+        }
+        if at == line.len() {
+            break;
+        }
+        let mut word: Vec<u16> = Vec::new();
+        quoted = false;
+        while at < line.len() && (quoted || !is_space(line[at])) {
+            let slashes = line[at..].iter().take_while(|&&unit| unit == BACKSLASH).count();
+            at += slashes;
+            if line.get(at) != Some(&QUOTE) {
+                word.extend(core::iter::repeat_n(BACKSLASH, slashes));
+                if slashes == 0 {
+                    word.push(line[at]);
+                    at += 1;
+                }
+                continue;
+            }
+            word.extend(core::iter::repeat_n(BACKSLASH, slashes / 2));
+            at += 1;
+            if slashes % 2 == 1 {
+                word.push(QUOTE);
+            } else if quoted && line.get(at) == Some(&QUOTE) {
+                word.push(QUOTE);
+                at += 1;
+            } else {
+                quoted = !quoted;
+            }
+        }
+        words.push(alloc::string::String::from_utf16_lossy(&word));
+    }
+    *out = List::of_texts(words.iter().map(|word| word.as_str()));
 }

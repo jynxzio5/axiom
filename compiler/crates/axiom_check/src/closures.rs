@@ -57,10 +57,13 @@ impl FunctionChecker<'_, '_> {
             locals,
             scopes: vec![names],
             loops: 0,
-            allow_unsafe: false,
+            marked: Vec::new(),
+            mark_used: false,
             declaring: self.declaring.clone(),
             closure: Some(tree.head),
             used: BTreeMap::new(),
+            to_threads: false,
+            on_thread: self.to_threads,
         };
         let block = inner.whole_body(&tree.body);
         if tree.result.is_none() && (inner.result == Ty::Error || params.iter().any(|p| p.ty.has_error())) {
@@ -103,6 +106,12 @@ impl FunctionChecker<'_, '_> {
         Value { kind: ValueKind::Local(id), ty: self.locals[id].ty.clone(), span, owned: false }
     }
 
+    /// Whether a parameter can be declared with one mode where the other one is needed. What is copied anyway can be
+    /// read or taken over, there is no difference.
+    pub fn same_mode(&self, a: Mode, b: Mode, ty: &Ty) -> bool {
+        a == b || a != Mode::Mut && b != Mode::Mut && self.c.program.is_copy(ty)
+    }
+
     /// Resolves the signature and compares it with what is needed; the needed one is taken if they differ.
     fn closure_signature(&mut self, tree: &ast::Closure, wanted: Option<&FunctionType>) -> (Vec<ParamDef>, Ty) {
         let fitting = wanted.filter(|w| w.params.len() == tree.params.len());
@@ -119,7 +128,7 @@ impl FunctionChecker<'_, '_> {
             let (mode, ty) = match (written, needed) {
                 (Some(ty), None) => (p.mode, ty),
                 (Some(ty), Some((mode, needed))) => {
-                    if !ty.has_error() && (ty != *needed || p.mode != *mode) {
+                    if !ty.has_error() && (ty != *needed || !self.same_mode(p.mode, *mode, &ty)) {
                         wrong.get_or_insert("this closure doesn't have the signature that is needed here");
                     }
                     (*mode, needed.clone())
@@ -167,8 +176,8 @@ impl FunctionChecker<'_, '_> {
 
     /// How a signature is written.
     fn head_text(&self, names: Vec<String>, params: &[(Mode, Ty)], result: &Ty) -> String {
-        let list: Vec<String> = names.iter().zip(params).map(|(n, (mode, ty))| format!("{}{n}: {}", mode_word(*mode), self.c.show(ty))).collect();
-        let arrow = if *result == Ty::Unit { String::new() } else { format!(" -> {}", self.c.show(result)) };
+        let list: Vec<String> = names.iter().zip(params).map(|(n, (mode, ty))| format!("{}{n}: {}", mode_word(*mode), self.show(ty))).collect();
+        let arrow = if *result == Ty::Unit { String::new() } else { format!(" -> {}", self.show(result)) };
         format!("fn({}){arrow}", list.join(", "))
     }
 

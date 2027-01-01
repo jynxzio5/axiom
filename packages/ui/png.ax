@@ -1,0 +1,149 @@
+// Writes pictures as PNG files.
+
+fn add_u32(mut file: List[u8], value: int) {
+    for shift in [24, 16, 8, 0] {
+        file.push(u8((value >> shift) & 255))
+    }
+}
+
+fn checksum_table() -> List[int] {
+    var table = List[int]()
+    for i in 0..256 {
+        var value = i
+        for _ in 0..8 {
+            if value % 2 == 1 {
+                value = 3988292384 ^ (value >> 1)
+            } else {
+                value = value >> 1
+            }
+        }
+        table.push(value)
+    }
+    return table
+}
+
+// One part of the file: its length, name, content and checksum.
+fn add_part(mut file: List[u8], table: List[int], name: str, content: List[u8]) {
+    add_u32(mut file, content.len())
+    var checksum = 4294967295
+    for byte in name.bytes() {
+        file.push(byte)
+        checksum = table[(checksum ^ int(byte)) & 255] ^ (checksum >> 8)
+    }
+    for byte in content {
+        file.push(byte)
+        checksum = table[(checksum ^ int(byte)) & 255] ^ (checksum >> 8)
+    }
+    add_u32(mut file, checksum ^ 4294967295)
+}
+
+// The file for a picture with red, green, blue and opacity for every pixel, from the top left.
+pub fn encode(pixels: List[u8], width: int, height: int) -> List[u8] {
+    let table = checksum_table()
+    var file = [u8(137), 80, 78, 71, 13, 10, 26, 10]
+    var header = List[u8]()
+    add_u32(mut header, width)
+    add_u32(mut header, height)
+    for byte in [u8(8), 6, 0, 0, 0] {
+        header.push(byte)
+    }
+    add_part(mut file, table, "IHDR", header)
+    var rows = List[u8]()
+    for y in 0..height {
+        rows.push(0)
+        for byte in pixels[y * width * 4..(y + 1) * width * 4] {
+            rows.push(byte)
+        }
+    }
+    add_part(mut file, table, "IDAT", pack(rows))
+    add_part(mut file, table, "IEND", List[u8]())
+    return file
+}
+
+// The content in the format that PNG demands, where each run of equal pixels costs only a few bits.
+fn pack(content: List[u8]) -> List[u8] {
+    var out = Bits(bytes: [u8(120), 1], rest: 0, count: 0)
+    out.add(3, 3)
+    var at = 0
+    while at < content.len() {
+        // Is the next part the same as four bytes before?
+        var same = 0
+        while at >= 4 and same < 258 and at + same < content.len() and content[at + same] == content[at + same - 4] {
+            same += 1
+        }
+        if same >= 3 {
+            out.add_length(same)
+            out.add_code(3, 5)
+            at += same
+        } else {
+            out.add_literal(int(content[at]))
+            at += 1
+        }
+    }
+    out.add_literal(256)
+    out.add(0, 7)
+    var a = 1
+    var b = 0
+    for byte in content {
+        a = (a + int(byte)) % 65521
+        b = (b + a) % 65521
+    }
+    add_u32(mut out.bytes, b * 65536 + a)
+    return out.bytes.clone()
+}
+
+struct Bits {
+    bytes: List[u8]
+    rest: int
+    count: int
+
+    // Adds the lowest bits of a number.
+    fn add(mut self, value: int, bits: int) {
+        self.rest += value << self.count
+        self.count += bits
+        while self.count >= 8 {
+            self.bytes.push(u8(self.rest & 255))
+            self.rest = self.rest >> 8
+            self.count -= 8
+        }
+    }
+
+    // Codes are stored with their highest bit first.
+    fn add_code(mut self, code: int, bits: int) {
+        for i in 0..bits {
+            self.add((code >> (bits - 1 - i)) & 1, 1)
+        }
+    }
+
+    fn add_literal(mut self, value: int) {
+        if value < 144 {
+            self.add_code(48 + value, 8)
+        } else if value < 256 {
+            self.add_code(256 + value, 9)
+        } else if value < 280 {
+            self.add_code(value - 256, 7)
+        } else {
+            self.add_code(value - 88, 8)
+        }
+    }
+
+    // How many bytes are repeated, from 3 to 258.
+    fn add_length(mut self, length: int) {
+        if length == 258 {
+            self.add_literal(285)
+            return
+        }
+        var extra = 0
+        var rest = length - 3
+        while rest >= 8 {
+            rest /= 2
+            extra += 1
+        }
+        if extra > 0 {
+            self.add_literal(257 + extra * 4 + rest)
+            self.add((length - 3) & ((1 << extra) - 1), extra)
+        } else {
+            self.add_literal(257 + rest)
+        }
+    }
+}
