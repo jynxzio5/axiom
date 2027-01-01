@@ -1,0 +1,530 @@
+// Turns everything that was noted about the names of a program into an answer for an editor: what each name stands for,
+// what the open file declares, and what fits at the cursor.
+
+use check.checker
+use check.names
+use check.program
+use check.types
+use diagnostics.source
+use syntax.ast
+
+// More lines of a type aren't shown.
+const MOST_LINES = 16
+// Longer values of constants aren't shown.
+const LONGEST_VALUE = 60
+
+// Everything there is to say about one thing that has a name.
+pub struct Declaration {
+    pub name: str
+    // `function`, `method`, `type`, ...
+    pub kind: str
+    // As it is written in Axiom: `fn area(self) -> float`.
+    pub text: str
+    // The type of a variable.
+    pub ty: str
+    // The type it belongs to.
+    pub owner: str
+    // `std.json`; empty for the program's main file.
+    pub module: str
+    pub library: bool
+    // The comment above it.
+    pub comment: str
+    // Missing for what only the compiler knows.
+    pub place: Option[source.Span]
+}
+
+// A declaration with what is inside it. `span` is all of it.
+pub struct Part {
+    pub declaration: int
+    pub span: source.Span
+    pub parts: List[Part]
+}
+
+// A name in the text, with the number of its declaration.
+pub struct Name {
+    pub span: source.Span
+    pub declaration: int
+}
+
+pub struct Fitting {
+    pub text: str
+    // -1 for keywords.
+    pub declaration: int
+}
+
+pub struct Inspection {
+    pub declarations: List[Declaration]
+    // Every name in the program's own files and in the open one, in order.
+    pub names: List[Name]
+    // What the open file declares.
+    pub outline: List[Part]
+    pub fitting: List[Fitting]
+}
+
+pub fn nothing() -> Inspection {
+    return Inspection(declarations: List[Declaration](), names: List[Name](), outline: List[Part](), fitting: List[Fitting]())
+}
+
+// Gives every declaration its number.
+struct Numbers {
+    known: Map[names.Meaning, int]
+    // The declaration at each place.
+    at: Map[source.Span, int]
+    declarations: List[Declaration]
+}
+
+// `open` is the path of the file in the editor.
+pub fn read(mut c: checker.Checker, trees: List[List[ast.Item]], open: str) -> Inspection {
+    note_declarations(mut c, trees)
+    var numbers = Numbers(known: Map[names.Meaning, int](), at: Map[source.Span, int](), declarations: List[Declaration]())
+    c.names.uses.sort_by(fn(use_of: names.Use) -> int { return use_of.span.end })
+    c.names.uses.sort_by(fn(use_of: names.Use) -> int { return use_of.span.start })
+    c.names.uses.sort_by(fn(use_of: names.Use) -> int { return use_of.span.file })
+    let shown = files_shown(c, open)
+    var found = List[Name]()
+    var last = source.Span(file: -1, start: 0, end: 0)
+    for noted in c.names.uses {
+        if shown[noted.span.file] and noted.span != last {
+            last = noted.span
+            found.push(Name(span: noted.span, declaration: number(c, trees, mut numbers, noted.meaning)))
+        }
+    }
+    let outline = outline_of(c, trees, numbers, open)
+    c.names.fitting.sort_by(fn(fitting: names.Fitting) -> str { return fitting.text.clone() })
+    var fitting = List[Fitting]()
+    for one in c.names.fitting {
+        if fitting.len() > 0 and fitting[fitting.len() - 1].text == one.text {
+            continue
+        }
+        let declaration = match one.meaning {
+            some(meaning) => number(c, trees, mut numbers, meaning)
+            none => -1
+        }
+        fitting.push(Fitting(text: one.text.clone(), declaration: declaration))
+    }
+    return Inspection(declarations: numbers.declarations.clone(), names: found, outline: outline, fitting: fitting)
+}
+
+// Which files an editor wants to hear about: those of the program, and the open one.
+fn files_shown(c: checker.Checker, open: str) -> List[bool] {
+    var shown = List[bool]()
+    for file in c.files.files {
+        shown.push(file.path == open)
+    }
+    for module in c.modules {
+        if not module.library {
+            shown[module.file] = true
+        }
+    }
+    return shown
+}
+
+// A declaration is also a place where the name stands.
+fn note_declarations(mut c: checker.Checker, trees: List[List[ast.Item]]) {
+    var found = List[names.Use]()
+    for id in 0..c.types.defs.len() {
+        let def = c.types.defs[id]
+        found.push(names.Use(span: def.span, meaning: names.Meaning.Type(id)))
+        for i in 0..def.fields.len() {
+            found.push(names.Use(span: def.fields[i].span, meaning: names.Meaning.Field(id, i)))
+        }
+        for i in 0..def.variants.len() {
+            found.push(names.Use(span: def.variants[i].span, meaning: names.Meaning.Variant(id, i)))
+        }
+    }
+    for i in 0..c.program.interfaces.len() {
+        found.push(names.Use(span: c.program.interfaces[i].span, meaning: names.Meaning.Interface(i)))
+    }
+    for i in 0..c.program.functions.len() {
+        found.push(names.Use(span: c.program.functions[i].span, meaning: names.Meaning.Function(i)))
+    }
+    for i in 0..c.modules.len() {
+        for entry in c.modules[i].names {
+            match entry.value.definition {
+                checker.Definition.Constant(index) => found.push(names.Use(span: entry.value.span, meaning: names.Meaning.Constant(index)))
+                _ => {}
+            }
+        }
+        for item in trees[i] {
+            match item.kind {
+                ast.ItemKind.Builtin(known) => found.push(names.Use(span: known.name.span, meaning: names.Meaning.Builtin(known.name.text.clone())))
+                _ => {}
+            }
+        }
+    }
+    for use_of in own found {
+        c.names.uses.push(use_of)
+    }
+}
+
+// ---- declarations as they are written
+
+fn generics_text(c: checker.Checker, generics: List[types.Generic]) -> str {
+    var list = List[str]()
+    for generic in generics {
+        list.push(names.generic_text(c, generic))
+    }
+    if list.len() == 0 {
+        return ""
+    }
+    return "[{list.join(", ")}]"
+}
+
+fn function_text(c: checker.Checker, f: program.Function) -> str {
+    var external = ""
+    if f.is_external() {
+        external = "extern "
+    }
+    var params = List[str]()
+    for param in f.params {
+        var ty = ""
+        if param.name != "self" {
+            ty = ": {c.types.show(param.ty)}"
+        }
+        params.push("{types.mode_word(param.mode)}{param.name}{ty}")
+    }
+    var result = ""
+    if f.result != types.UNIT {
+        result = " -> {c.types.show(f.result)}"
+    }
+    if f.source >= 0 {
+        result = "{result} from {f.params[f.source].name}"
+    }
+    let generics = generics_text(c, f.generics[f.type_generics..f.generics.len()])
+    return "{external}fn {f.short_name()}{generics}({params.join(", ")}){result}"
+}
+
+fn type_text(c: checker.Checker, def: types.TypeDef) -> str {
+    var word = "struct"
+    var lines = List[str]()
+    for field in def.fields {
+        if field.public or not def.library {
+            lines.push("    {field.name}: {c.types.show(field.ty)}")
+        }
+    }
+    if def.is_enum {
+        word = "enum"
+    }
+    for variant in def.variants {
+        lines.push("    {variant_text(c, variant)}")
+    }
+    if lines.len() > MOST_LINES {
+        lines = lines[0..MOST_LINES - 1].clone()
+        lines.push("    ...")
+    }
+    var interfaces = List[str]()
+    for supported in def.interfaces {
+        interfaces.push(c.program.interfaces[supported.bound].name.clone())
+    }
+    var head = "{word} {def.name}{generics_text(c, def.generics)}"
+    if def.external {
+        head = "extern {head}"
+    }
+    if interfaces.len() > 0 {
+        head = "{head}: {interfaces.join(", ")}"
+    }
+    if lines.len() == 0 {
+        return head
+    }
+    return "{head} {{\n{lines.join("\n")}\n}}"
+}
+
+fn variant_text(c: checker.Checker, variant: types.Variant) -> str {
+    if variant.fields.len() == 0 {
+        return variant.name.clone()
+    }
+    var fields = List[str]()
+    for field in variant.fields {
+        fields.push(c.types.show(field))
+    }
+    return "{variant.name}({fields.join(", ")})"
+}
+
+fn constant_text(c: checker.Checker, constant: checker.Constant) -> str {
+    var ty = "?"
+    for value in constant.value {
+        ty = c.types.show(value.ty)
+    }
+    var written = c.text(constant.tree.span).clone()
+    if written.contains("\n") or written.chars().len() > LONGEST_VALUE {
+        written = "..."
+    }
+    return "const {constant.name}: {ty} = {written}"
+}
+
+fn interface_text(c: checker.Checker, interface_of: program.Interface) -> str {
+    if interface_of.methods.len() == 0 {
+        return "interface {interface_of.name}"
+    }
+    var lines = List[str]()
+    for method in interface_of.methods {
+        lines.push("    {function_text(c, c.program.functions[method])}\n")
+    }
+    return "interface {interface_of.name} {{\n{lines.join("")}}}"
+}
+
+// ---- what a name stands for
+
+fn number(c: checker.Checker, trees: List[List[ast.Item]], mut numbers: Numbers, meaning: names.Meaning) -> int {
+    match numbers.known.get(meaning) {
+        some(known) => return known
+        none => {}
+    }
+    let found = declaration(c, trees, meaning)
+    let id = numbers.declarations.len()
+    match found.place {
+        some(place) => numbers.at.set(place, id)
+        none => {}
+    }
+    numbers.declarations.push(found)
+    numbers.known.set(meaning.clone(), id)
+    return id
+}
+
+fn make(c: checker.Checker, kind: str, name: str, own text: str, module: int, place: Option[source.Span]) -> Declaration {
+    let comment = match place {
+        some(span) => comment_above(c.files.files[span.file], span)
+        none => ""
+    }
+    return Declaration(
+        name: name.clone(),
+        kind: kind.clone(),
+        text: text,
+        ty: "",
+        owner: "",
+        module: c.modules[module].name.clone(),
+        library: c.modules[module].library,
+        comment: comment,
+        place: place.clone(),
+    )
+}
+
+fn declaration(c: checker.Checker, trees: List[List[ast.Item]], meaning: names.Meaning) -> Declaration {
+    match meaning {
+        names.Meaning.Module(id) => {
+            let module = c.modules[id]
+            let top = source.Span(file: module.file, start: 0, end: 0)
+            var found = make(c, "module", module.name, "use {module.name}", id, some(top))
+            found.comment = comment_at_top(c.files.files[module.file])
+            return found
+        }
+        names.Meaning.Type(id) => {
+            let def = c.types.defs[id]
+            return make(c, "type", def.name, type_text(c, def), def.module, some(def.span))
+        }
+        names.Meaning.Builtin(name) => return builtin_type(c, trees, name)
+        names.Meaning.Interface(id) => {
+            let def = c.program.interfaces[id]
+            return make(c, "interface", def.name, interface_text(c, def), def.module, some(def.span))
+        }
+        names.Meaning.Function(id) => {
+            let f = c.program.functions[id]
+            let short = f.short_name()
+            if short == f.name {
+                return make(c, "function", short, function_text(c, f), f.module, some(f.span))
+            }
+            var found = make(c, "method", short, function_text(c, f), f.module, some(f.span))
+            found.owner = f.name[0..f.name.len() - short.len() - 1].clone()
+            return found
+        }
+        names.Meaning.Clone => {
+            var found = make(c, "method", "clone", "fn clone(self)", checker.PRELUDE, none)
+            found.comment = "A copy of the whole value. Every type has it."
+            return found
+        }
+        names.Meaning.Constant(index) => {
+            let constant = c.constants[index]
+            var place = none_yet()
+            match c.modules[constant.module].names.get(constant.name) {
+                some(declared) => place = some(declared.span)
+                none => {}
+            }
+            return make(c, "constant", constant.name, constant_text(c, constant), constant.module, place)
+        }
+        names.Meaning.Field(id, i) => {
+            let def = c.types.defs[id]
+            let field = def.fields[i]
+            var found = make(c, "field", field.name, "{field.name}: {c.types.show(field.ty)}", def.module, some(field.span))
+            found.owner = def.name.clone()
+            return found
+        }
+        names.Meaning.Variant(id, i) => {
+            let def = c.types.defs[id]
+            let variant = def.variants[i]
+            var found = make(c, "variant", variant.name, variant_text(c, variant), def.module, some(variant.span))
+            found.owner = def.name.clone()
+            return found
+        }
+        names.Meaning.Local(span) => return local(c, span)
+    }
+}
+
+fn none_yet() -> Option[source.Span] {
+    return none
+}
+
+fn local(c: checker.Checker, span: source.Span) -> Declaration {
+    var module = checker.PRELUDE
+    for i in 0..c.modules.len() {
+        if c.modules[i].file == span.file {
+            module = i
+            break
+        }
+    }
+    match c.names.locals.get(span) {
+        some(known) => {
+            var found = make(c, known.kind, known.name, known.text.clone(), module, some(span))
+            found.ty = known.ty.clone()
+            found.comment = known.comment.clone()
+            return found
+        }
+        none => return make(c, "variable", c.text(span), c.text(span).clone(), module, some(span))
+    }
+}
+
+fn builtin_type(c: checker.Checker, trees: List[List[ast.Item]], name: str) -> Declaration {
+    var place = none_yet()
+    for item in trees[checker.PRELUDE] {
+        match item.kind {
+            ast.ItemKind.Builtin(known) => {
+                if known.name.text == name and place == none {
+                    place = some(known.name.span)
+                }
+            }
+            _ => {}
+        }
+    }
+    var text = name.clone()
+    if types.holder(name) != none {
+        text = "{name}[T]"
+    }
+    var found = make(c, "type", name, text, checker.PRELUDE, place)
+    if name == "Never" {
+        found.comment = "The result of something that never comes back."
+    } else if name == "Id" {
+        found.comment = "The place of a value in a `Pool`. It stays valid until that value is removed."
+    }
+    return found
+}
+
+// The comment in the lines directly above a declaration.
+fn comment_above(file: source.File, place: source.Span) -> str {
+    var lines = List[str]()
+    var number_of = file.position(place.start).line - 1
+    while number_of > 0 {
+        let line = file.line(number_of).trim()
+        if not line.starts_with("//") {
+            break
+        }
+        lines.push(line.clone())
+        number_of -= 1
+    }
+    lines.reverse()
+    return without_slashes(lines)
+}
+
+fn comment_at_top(file: source.File) -> str {
+    var lines = List[str]()
+    for line in file.text.lines() {
+        let content = line.trim()
+        if not content.starts_with("//") {
+            break
+        }
+        lines.push(content.clone())
+    }
+    return without_slashes(lines)
+}
+
+fn without_slashes(lines: List[str]) -> str {
+    var plain = List[str]()
+    for line in lines {
+        var start = 0
+        while line[start..line.len()].starts_with("/") {
+            start += 1
+        }
+        if line[start..line.len()].starts_with(" ") {
+            start += 1
+        }
+        plain.push(line[start..line.len()].clone())
+    }
+    return plain.join("\n")
+}
+
+// ---- the outline
+
+// What a file declares, in the order of the text.
+fn outline_of(c: checker.Checker, trees: List[List[ast.Item]], numbers: Numbers, open: str) -> List[Part] {
+    var module = -1
+    for i in 0..c.modules.len() {
+        if c.files.files[c.modules[i].file].path == open {
+            module = i
+        }
+    }
+    var outline = List[Part]()
+    if module < 0 {
+        return outline
+    }
+    for item in trees[module] {
+        match item.kind {
+            ast.ItemKind.Use(_) => {}
+            ast.ItemKind.Const(constant) => add(mut outline, numbers, constant.name, item.span, List[Part]())
+            ast.ItemKind.Struct(tree) => {
+                var parts = List[Part]()
+                for field in tree.fields {
+                    add(mut parts, numbers, field.name, field.name.span.to(field.ty.span), List[Part]())
+                }
+                add_methods(mut parts, numbers, tree.methods)
+                add(mut outline, numbers, tree.name, item.span, parts)
+            }
+            ast.ItemKind.Enum(tree) => {
+                var parts = List[Part]()
+                for variant in tree.variants {
+                    var span = variant.name.span
+                    if variant.fields.len() > 0 {
+                        span = span.to(variant.fields[variant.fields.len() - 1].span)
+                    }
+                    add(mut parts, numbers, variant.name, span, List[Part]())
+                }
+                add_methods(mut parts, numbers, tree.methods)
+                add(mut outline, numbers, tree.name, item.span, parts)
+            }
+            ast.ItemKind.Interface(tree) => {
+                var parts = List[Part]()
+                for method in tree.methods {
+                    add_function(mut parts, numbers, method)
+                }
+                add(mut outline, numbers, tree.name, item.span, parts)
+            }
+            ast.ItemKind.Function(tree) => add(mut outline, numbers, tree.name, item.span, List[Part]())
+            ast.ItemKind.Extern(tree) => add_methods(mut outline, numbers, tree.functions)
+            ast.ItemKind.Builtin(tree) => {
+                var parts = List[Part]()
+                add_methods(mut parts, numbers, tree.methods)
+                add(mut outline, numbers, tree.name, item.span, parts)
+            }
+        }
+    }
+    return outline
+}
+
+// Names that are declared twice have no number, and no place in the outline.
+fn add(mut parts: List[Part], numbers: Numbers, name: ast.Name, span: source.Span, own inside: List[Part]) {
+    match numbers.at.get(name.span) {
+        some(id) => parts.push(Part(declaration: id, span: span, parts: inside))
+        none => {}
+    }
+}
+
+fn add_methods(mut parts: List[Part], numbers: Numbers, methods: List[ast.Method]) {
+    for method in methods {
+        add_function(mut parts, numbers, method.function)
+    }
+}
+
+fn add_function(mut parts: List[Part], numbers: Numbers, f: ast.Function) {
+    let span = match f.body {
+        some(body) => f.span.to(body.span)
+        none => f.span
+    }
+    add(mut parts, numbers, f.name, span, List[Part]())
+}

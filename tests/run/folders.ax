@@ -1,0 +1,80 @@
+// Folders, and files as a whole: list, create, copy, move, remove.
+
+use std.env
+use std.fs
+
+fn say(result: Result[Unit, fs.Error]) {
+    match result {
+        ok(_) => print("done")
+        err(error) => print(words(error))
+    }
+}
+
+// Most messages come from Windows, in its language.
+fn words(error: fs.Error) -> str {
+    return match error {
+        fs.Error.NotFound(_) => "{error}"
+        _ => "another problem"
+    }
+}
+
+fn show(path: str) {
+    match fs.list(path) {
+        ok(names) => print("{path}: {names}")
+        err(error) => print(words(error))
+    }
+}
+
+fn clear(path: str) {
+    for name in fs.list(path).unwrap_or(List[str]()) {
+        clear("{path}/{name}")
+    }
+    match fs.remove(path) {
+        _ => {}
+    }
+}
+
+fn main() {
+    clear("work")
+    show("work")
+    // The folders above are created, too, and nothing happens the second time.
+    say(fs.create_folder("work/a/b"))
+    say(fs.create_folder("work\\a\\b"))
+    say(fs.create_folder("work/é 😀"))
+    print("{fs.exists("work/a")} {fs.is_folder("work/a")} {fs.is_folder("work/none")}")
+    say(fs.write_text("work/one.txt", "one"))
+    print("{fs.exists("work/one.txt")} {fs.is_folder("work/one.txt")}")
+    say(fs.create_folder("work/one.txt"))
+    say(fs.create_folder("work/one.txt/x"))
+    say(fs.copy("work/one.txt", "work/a/two.txt"))
+    say(fs.append_text("work/a/two.txt", " two"))
+    say(fs.copy("work/a/two.txt", "work/one.txt"))
+    print(fs.read_text("work/one.txt").unwrap_or("nothing"))
+    say(fs.move("work/a/two.txt", "work/three.txt"))
+    say(fs.write_text("work/one.txt", "new"))
+    say(fs.move("work/one.txt", "work/three.txt"))
+    print(fs.read_text("work/three.txt").unwrap_or("nothing"))
+    say(fs.move("work/a", "work/c"))
+    show("work")
+    show("work/c")
+    show("work/three.txt")
+    say(fs.remove("work"))
+    say(fs.remove("work/none"))
+    say(fs.move("work/none", "work/some"))
+    say(fs.copy("work/none", "work/some"))
+    say(fs.remove("work/c/b"))
+    say(fs.remove("work/three.txt"))
+    show("work")
+    clear("work")
+    print("{fs.exists("work")}")
+    // A path that is longer than most Windows programs allow.
+    let long = "work/{"a".repeat(200)}/{"b".repeat(200)}"
+    say(fs.create_folder(long))
+    say(fs.write_text("{long}/c.txt", "deep"))
+    print("{fs.read_text("{long}/c.txt").unwrap_or("nothing")} {fs.list(long).unwrap_or(["nothing"])}")
+    clear("work")
+    print("{fs.exists("work")}")
+    let here = fs.full_path(".")
+    print("{fs.full_path("x.txt") == "{here}\\x.txt"} {fs.full_path("a/../b") == "{here}\\b"} {env.program().starts_with(here)}")
+    print("{env.variable("no such variable") == none} {env.variable("PATH") != none} {env.variable("path") == env.variable("PATH")}")
+}

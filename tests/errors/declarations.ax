@@ -1,0 +1,100 @@
+// Structs, enums, interfaces and functions that are declared wrong.
+struct Person: Order, Hash, Shown, int {
+    name: str
+    name: int
+
+    fn clone(self) -> Person {
+        return self.clone()
+    }
+
+    fn rename(name: str, self) {
+    }
+
+    fn create() -> int {
+        return 1
+    }
+}
+
+struct box {
+    content: box2
+}
+
+struct Loop {
+    inner: Loop
+}
+
+enum Nothing {
+}
+
+enum Signal {
+    red
+    Green
+    Green
+}
+
+interface Named {
+    fn title(self) -> str
+    fn make() -> int
+}
+
+struct Book: Named {
+    pages: int
+
+    fn title(mut self, other: int) -> str {
+        return "book"
+    }
+}
+
+fn given(own text: str) -> str from text {
+    return text
+}
+
+fn lost(text: str) -> str from txet {
+    return text
+}
+
+fn unknown_source(a: str, b: str) -> str from elsewhere {
+    return a
+}
+
+fn shown(value: Show) {
+}
+
+fn many(map: Map[int], list: List[int, int], number: int[str], text: str) {
+}
+
+fn twice(a: int, a: int) {
+}
+
+fn with_self(self) {
+}
+
+fn for_function[T: fn(int) -> int](value: T) {
+}
+
+fn for_path[T: a.b.c](value: T) {
+}
+
+fn missing(a: nowhere.Thing, b: Thing, c: thing.net.Value) {
+}
+
+fn BadName() {
+}
+
+fn print() {
+}
+
+fn twice() {
+}
+
+extern "kernel32" {
+    fn Beep[T](frequency: str, list: List[int], own_type: Book, call: fn(int), nothing: Pool[int], maybe: Option[int]) -> Never
+}
+
+extern fn back(value: Option[Ptr[u8]], other: Unit) -> bool {
+    return true
+}
+
+fn main(args: List[str]) -> int {
+    return 0
+}

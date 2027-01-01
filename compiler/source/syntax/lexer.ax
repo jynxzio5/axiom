@@ -16,6 +16,15 @@ const CLOSE_BRACE = 125
 // What `code_at` returns behind the last character.
 const NO_CODE = -1
 
+// How deep a program may be nested. Every stage of the compiler goes as deep as the program, so a limit here keeps all of
+// them from running out of stack; the worst kind of nesting would do so at more than twice this depth.
+pub const MOST_LEVELS = 200
+
+pub fn too_deep(span: source.Span) -> report.Message {
+    let wrong = "this is more than {MOST_LEVELS} levels deep; each bracket, block and operator in a row is one"
+    return report.words("nesting", span, wrong, "give a part of it a name with `let`, or move it into a function")
+}
+
 pub struct Lexer {
     pub text: str
     bytes: List[u8]
@@ -26,6 +35,8 @@ pub struct Lexer {
     // The tokens of the file, and after them those of every `{value}` in a text. Each one ends with `End`.
     pub streams: List[List[token.Token]]
     pub errors: List[report.Message]
+    // How many texts are around the current place.
+    level: int
 
     // Whether the whole file was read.
     pub fn is_complete(self) -> bool {
@@ -59,7 +70,7 @@ pub struct Lexer {
     }
 
     fn starts_with(self, word: str) -> bool {
-        return self.at + word.len() <= self.end and self.has_end(self.at + word.len()) and self.text[self.at..self.at + word.len()] == word
+        return self.at + word.len() <= self.end and self.has_end(self.at) and self.has_end(self.at + word.len()) and self.text[self.at..self.at + word.len()] == word
     }
 
     // Whether a character ends at this place, so that the text can be cut there.
@@ -72,6 +83,10 @@ pub struct Lexer {
     }
 
     fn error(mut self, own message: report.Message) {
+        // After the limit, everything around it is unfinished, too.
+        if self.level > MOST_LEVELS {
+            return
+        }
         self.errors.push(message)
     }
 
@@ -416,7 +431,19 @@ pub struct Lexer {
                 }
                 pieces.push("}}")
             } else {
+                if self.level == MOST_LEVELS {
+                    self.error(too_deep(self.span(at)))
+                }
+                self.level += 1
+                if self.level > MOST_LEVELS {
+                    self.end = self.at
+                    break
+                }
                 let tokens = self.tokens(true)
+                // Beyond the limit it stays, for `error`.
+                if self.level <= MOST_LEVELS {
+                    self.level -= 1
+                }
                 let closed = self.peek() == CLOSE_BRACE
                 if closed {
                     self.at += 1
@@ -643,7 +670,7 @@ pub fn read(files: source.Files, file: int) -> Lexer {
     let text = files.files[file].text.clone()
     let bytes = files.files[file].bytes.clone()
     let size = bytes.len()
-    var lexer = Lexer(text: text, bytes: bytes, file: file, at: 0, end: size, streams: [List[token.Token]()], errors: List[report.Message]())
+    var lexer = Lexer(text: text, bytes: bytes, file: file, at: 0, end: size, streams: [List[token.Token]()], errors: List[report.Message](), level: 0)
     if lexer.text.starts_with("\u{FEFF}") {
         lexer.at = 3
     }

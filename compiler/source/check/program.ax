@@ -164,8 +164,8 @@ pub struct If {
 
 pub struct ForRange {
     pub local: int
-    pub start: Value
-    pub end: Value
+    // The start and the end.
+    pub ends: List[Value]
     pub body: List[Statement]
 }
 

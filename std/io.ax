@@ -1,8 +1,9 @@
-// Reading what the user types.
+// Input and output that isn't line by line.
 
 builtin fn read_input(mut line: str) -> bool
+builtin fn read_rest(mut bytes: List[u8])
 
-// The next line without its line break, or `none` at the end of the input.
+// The next line of the input without its line break, or `none` at its end.
 pub fn read_line() -> Option[str] {
     var line = ""
     if read_input(mut line) {
@@ -10,3 +11,13 @@ pub fn read_line() -> Option[str] {
     }
     return none
 }
+
+// Everything from the input that wasn't read yet.
+pub fn read_bytes() -> List[u8] {
+    var bytes = List[u8]()
+    read_rest(mut bytes)
+    return bytes
+}
+
+// Like `print`, but without a line break behind the text.
+pub builtin fn write(text: str)

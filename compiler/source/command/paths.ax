@@ -1,0 +1,79 @@
+// Paths as texts. They are always written with `/`.
+
+use std.fs
+
+pub fn shown(path: str) -> str {
+    return path.replace("\\", "/")
+}
+
+// The folder around a file or folder. `none` for the topmost one.
+pub fn parent(path: str) -> Option[str] {
+    let parts = path.split("/")
+    if path == "" or path.ends_with("/") {
+        return none
+    }
+    if parts.len() == 1 {
+        return some("")
+    }
+    let above = parts[0..parts.len() - 1].join("/")
+    if above == "" or above.ends_with(":") {
+        return some("{above}/")
+    }
+    return some(above)
+}
+
+pub fn folder_of(path: str) -> str {
+    return parent(path).unwrap_or("")
+}
+
+// The last part of a path.
+pub fn name(path: str) -> str {
+    let parts = path.split("/")
+    return parts[parts.len() - 1].clone()
+}
+
+// The same path without the ending of the file's name, such as `.ax`.
+pub fn without_ending(path: str) -> str {
+    let last = name(path)
+    let parts = last.split(".")
+    if parts.len() < 2 or parts.len() == 2 and parts[0] == "" {
+        return path.clone()
+    }
+    return path[0..path.len() - parts[parts.len() - 1].len() - 1].clone()
+}
+
+pub fn join(folder: str, path: str) -> str {
+    if folder == "" or folder.ends_with("/") {
+        return "{folder}{path}"
+    }
+    return "{folder}/{path}"
+}
+
+// The path as seen from a folder; the whole one if it isn't in there.
+pub fn inside(path: str, folder: str) -> str {
+    let start = join(folder, "")
+    if path.starts_with(start) {
+        return path[start.len()..path.len()].clone()
+    }
+    return path.clone()
+}
+
+// The folder itself and all folders around it.
+pub fn upwards(folder: str) -> List[str] {
+    var found = List[str]()
+    var next = some(folder.clone())
+    while true {
+        match next {
+            some(here) => {
+                found.push(here.clone())
+                next = parent(here)
+            }
+            none => return found
+        }
+    }
+}
+
+// Whether there is such a file, and not a folder.
+pub fn is_file(path: str) -> bool {
+    return fs.exists(path) and not fs.is_folder(path)
+}

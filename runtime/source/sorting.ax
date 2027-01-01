@@ -1,0 +1,440 @@
+// Sorting, the same for every type: what is compared becomes 64-bit numbers with the same order. For a text these are 8
+// bytes at a time, and the next 8 only matter where all before them are equal.
+//
+// Long lists are sorted digit by digit (radix sort), which needs no comparisons at all. Short ones are merged. Equal items
+// always keep their order.
+//
+// What is sorted here lies in memory as entries of 8 or 16 bytes. An entry starts with the number to sort by. In the
+// larger ones, called keys, the number of the item follows.
+
+use memory
+use raw
+
+const NUMBER = u64(8)
+const KEY = u64(16)
+
+// From here on, going digit by digit is faster.
+const LONG = 400
+// So many entries are put in order by inserting them one after the other.
+const RUN = 16
+const DIGITS = 8
+const VALUES = u64(256)
+
+fn move_entry(to: u64, from: u64, size: u64) {
+    raw.set(to, raw.word(from))
+    if size == KEY {
+        raw.set(to + 8, raw.word(from + 8))
+    }
+}
+
+fn sort(start: u64, count: int, size: u64) {
+    let end = start + u64(count) * size
+    var rising = true
+    var falling = true
+    var at = start + size
+    while at < end and (rising or falling) {
+        let before = raw.word(at - size)
+        let here = raw.word(at)
+        rising = rising and before <= here
+        falling = falling and before > here
+        at += size
+    }
+    if rising {
+        return
+    }
+    if falling {
+        reverse(start, count, size)
+    } else if count < LONG {
+        merge_sort(start, count, size)
+    } else {
+        digit_sort(start, count, size)
+    }
+}
+
+fn reverse(start: u64, count: int, size: u64) {
+    var low = start
+    var high = start + u64(count - 1) * size
+    while low < high {
+        for part in 0..int(size) / 8 {
+            let a = raw.word(low + u64(8 * part))
+            raw.set(low + u64(8 * part), raw.word(high + u64(8 * part)))
+            raw.set(high + u64(8 * part), a)
+        }
+        low += size
+        high -= size
+    }
+}
+
+fn digit_sort(start: u64, count: int, size: u64) {
+    let bytes = u64(count) * size
+    let room = memory.new(bytes)
+    // For each digit, how often it has each value.
+    let table = VALUES * 8
+    let counts = memory.new(u64(DIGITS) * table)
+    raw.fill_with(counts, 0, DIGITS * int(table))
+    var at = start
+    while at < start + bytes {
+        let value = raw.word(at)
+        for digit in 0..DIGITS {
+            let place = counts + u64(digit) * table + ((value >> u64(8 * digit)) & 255) * 8
+            raw.set(place, raw.word(place) + 1)
+        }
+        at += size
+    }
+    var from = start
+    var to = room
+    for digit in 0..DIGITS {
+        let shift = u64(8 * digit)
+        let places = counts + u64(digit) * table
+        if raw.word(places + ((raw.word(from) >> shift) & 255) * 8) == u64(count) {
+            // All the same here.
+            continue
+        }
+        // Where the next entry with each value belongs.
+        var next = to
+        for value in 0..int(VALUES) {
+            let place = places + u64(8 * value)
+            let many = raw.word(place)
+            raw.set(place, next)
+            next += many * size
+        }
+        at = from
+        while at < from + bytes {
+            let place = places + ((raw.word(at) >> shift) & 255) * 8
+            let target = raw.word(place)
+            move_entry(target, at, size)
+            raw.set(place, target + size)
+            at += size
+        }
+        let other = from
+        from = to
+        to = other
+    }
+    if from != start {
+        raw.copy(start, from, int(bytes))
+    }
+    memory.free(counts, u64(DIGITS) * table)
+    memory.free(room, bytes)
+}
+
+// Inserts one entry after the other into those before it.
+fn insert_sort(start: u64, count: int, size: u64) {
+    let end = start + u64(count) * size
+    var next = start + size
+    while next < end {
+        let value = raw.word(next)
+        let item = raw.word(next + size - 8)
+        var at = next
+        while at > start and value < raw.word(at - size) {
+            move_entry(at, at - size, size)
+            at -= size
+        }
+        raw.set(at + size - 8, item)
+        raw.set(at, value)
+        next += size
+    }
+}
+
+fn merge_sort(start: u64, count: int, size: u64) {
+    var done = 0
+    while done < count {
+        insert_sort(start + u64(done) * size, RUN.min(count - done), size)
+        done += RUN
+    }
+    if count <= RUN {
+        return
+    }
+    let bytes = u64(count) * size
+    let room = memory.new(bytes)
+    var from = start
+    var to = room
+    var width = u64(RUN) * size
+    while width < bytes {
+        var first = u64(0)
+        while first < bytes {
+            var middle = first + width
+            if middle > bytes {
+                middle = bytes
+            }
+            var end = middle + width
+            if end > bytes {
+                end = bytes
+            }
+            merge(from + first, from + middle, from + end, to + first, size)
+            first = end
+        }
+        let other = from
+        from = to
+        to = other
+        width *= 2
+    }
+    if from != start {
+        raw.copy(start, from, int(bytes))
+    }
+    memory.free(room, bytes)
+}
+
+// Merges the entries from `first` to `middle` with those from `middle` to `end`.
+fn merge(first: u64, middle: u64, end: u64, target: u64, size: u64) {
+    var left = first
+    var right = middle
+    var to = target
+    while left < middle and right < end {
+        if raw.word(right) < raw.word(left) {
+            move_entry(to, right, size)
+            right += size
+        } else {
+            move_entry(to, left, size)
+            left += size
+        }
+        to += size
+    }
+    raw.copy(to, left, int(middle - left))
+    raw.copy(to + (middle - left), right, int(end - right))
+}
+
+// ---- numbers
+
+// The compiler describes a type of numbers with the logarithm of its size in bytes, 4 more for one with a sign, and 8 more
+// for one with a point.
+const WITH_SIGN = 4
+const WITH_POINT = 8
+
+const SIGN = u64(9223372036854775808)
+const NOT_A_NUMBER = u64(18446744073709551615)
+const INFINITY = u64(9218868437227405312)
+const NAN = u64(9221120237041090560)
+
+// The number at `index` as one with the same order.
+fn read(items: u64, index: int, kind: int) -> u64 {
+    let size = kind & 3
+    let at = items + (u64(index) << u64(size))
+    if kind >= WITH_POINT {
+        return ordered(at, size)
+    }
+    if (kind & WITH_SIGN) == 0 {
+        return match size {
+            0 => u64(raw.byte(at))
+            1 => u64(raw.unit(at))
+            2 => u64(raw.half(at))
+            _ => raw.word(at)
+        }
+    }
+    return SIGN ^ match size {
+        0 => u64(raw.signed8(at))
+        1 => u64(raw.signed16(at))
+        2 => u64(raw.signed32(at))
+        _ => raw.word(at)
+    }
+}
+
+// Among numbers with a point and a sign, the larger bits are the smaller number. What is no number comes last.
+fn ordered(at: u64, size: int) -> u64 {
+    var bits = raw.word(at)
+    if size == 2 {
+        let number = raw.single(at)
+        bits = raw.bits_of(float(number))
+    }
+    if (bits & (SIGN - 1)) > INFINITY {
+        return NOT_A_NUMBER
+    }
+    if (bits & SIGN) != 0 {
+        return bits ^ NOT_A_NUMBER
+    }
+    return bits | SIGN
+}
+
+// The opposite of `read`.
+fn write(items: u64, index: int, kind: int, number: u64) {
+    let size = kind & 3
+    let at = items + (u64(index) << u64(size))
+    if kind >= WITH_POINT {
+        var bits = number ^ NOT_A_NUMBER
+        if number == NOT_A_NUMBER {
+            bits = NAN
+        } else if (number & SIGN) != 0 {
+            bits = number ^ SIGN
+        }
+        if size == 2 {
+            raw.set(at, f32(raw.float_of(bits)))
+        } else {
+            raw.set(at, bits)
+        }
+        return
+    }
+    var bits = number
+    if (kind & WITH_SIGN) != 0 {
+        bits = number ^ SIGN
+    }
+    match size {
+        0 => raw.set(at, u8(bits))
+        1 => raw.set(at, u16(bits))
+        2 => raw.set(at, u32(bits))
+        _ => raw.set(at, bits)
+    }
+}
+
+// Sorts a list of numbers.
+pub fn ax_sort_numbers(mut list: raw.Row, kind: int) {
+    let count = list.len
+    if count < 2 {
+        return
+    }
+    let bytes = u64(count) * NUMBER
+    let room = memory.new(bytes)
+    for i in 0..count {
+        raw.set(room + u64(i) * NUMBER, read(list.items, i, kind))
+    }
+    sort(room, count, NUMBER)
+    for i in 0..count {
+        write(list.items, i, kind, raw.word(room + u64(i) * NUMBER))
+    }
+    memory.free(room, bytes)
+}
+
+// Sorts a list by numbers, one for each item.
+pub fn ax_sort_by_numbers(mut list: raw.Row, numbers: raw.Row, kind: int, item_size: int) {
+    let count = numbers.len
+    if count < 2 {
+        return
+    }
+    let bytes = u64(count) * KEY
+    let keys = memory.new(bytes)
+    for i in 0..count {
+        var value = read(numbers.items, i, kind)
+        // `-0.0` and `0.0` are equal, so their items keep their order.
+        if kind >= WITH_POINT and value == SIGN - 1 {
+            value = SIGN
+        }
+        raw.set(keys + u64(i) * KEY, value)
+        raw.set(keys + u64(i) * KEY + 8, i)
+    }
+    sort(keys, count, KEY)
+    arrange(mut list, keys, item_size)
+    memory.free(keys, bytes)
+}
+
+// Moves the items of a list into the order of their keys.
+fn arrange(mut list: raw.Row, keys: u64, item_size: int) {
+    let bytes = u64(list.cap * item_size)
+    let items = memory.new(bytes)
+    for i in 0..list.len {
+        let from = list.items + raw.word(keys + u64(i) * KEY + 8) * u64(item_size)
+        raw.copy(items + u64(i * item_size), from, item_size)
+    }
+    memory.free(list.items, bytes)
+    list.items = items
+}
+
+// ---- texts
+
+// Few texts are compared as a whole.
+const FEW = 24
+const ROW = u64(24)
+
+// Keys from `start` to `end` whose texts are equal up to `done`.
+struct Group {
+    start: int
+    end: int
+    done: int
+}
+
+fn text_of(key: u64, texts: u64) -> raw.Row {
+    let at = texts + raw.word(key + 8) * ROW
+    return raw.Row(items: raw.word(at), len: int(raw.word(at + 8)), cap: 0)
+}
+
+// The 8 bytes of a text from `start` on as a number, with zeros where it has ended.
+fn part(text: raw.Row, start: int) -> u64 {
+    if start + 8 <= text.len {
+        return turned(raw.word(text.items + u64(start)))
+    }
+    var all = u64(0)
+    for i in start..text.len.max(start) {
+        all = all | (u64(raw.byte(text.items + u64(i))) << u64(56 - 8 * (i - start)))
+    }
+    return all
+}
+
+// The bytes of a number in the opposite order.
+fn turned(number: u64) -> u64 {
+    let pairs = ((number & 71777214294589695) << 8) | ((number >> 8) & 71777214294589695)
+    let fours = ((pairs & 281470681808895) << 16) | ((pairs >> 16) & 281470681808895)
+    return (fours << 32) | (fours >> 32)
+}
+
+// Sorts a list by texts, one for each item. The list may be the one with the texts.
+pub fn ax_sort_by_texts(mut list: raw.Row, texts: raw.Row, item_size: int) {
+    let count = texts.len
+    if count < 2 {
+        return
+    }
+    let bytes = u64(count) * KEY
+    let keys = memory.new(bytes)
+    for i in 0..count {
+        raw.set(keys + u64(i) * KEY, 0)
+        raw.set(keys + u64(i) * KEY + 8, i)
+    }
+    var left = [Group(start: 0, end: count, done: 0)]
+    while left.len() > 0 {
+        let group = left.pop().expect("there is one left")
+        sort_group(mut left, keys, group, texts.items)
+    }
+    arrange(mut list, keys, item_size)
+    memory.free(keys, bytes)
+}
+
+fn sort_group(mut left: List[Group], keys: u64, group: Group, texts: u64) {
+    let count = group.end - group.start
+    let start = keys + u64(group.start) * KEY
+    if count <= FEW {
+        insert_texts(start, count, texts, group.done)
+        return
+    }
+    for i in 0..count {
+        let key = start + u64(i) * KEY
+        raw.set(key, part(text_of(key, texts), group.done))
+    }
+    sort(start, count, KEY)
+    let end = group.done + 8
+    var first = 0
+    for next in 1..count + 1 {
+        if next < count and raw.word(start + u64(next) * KEY) == raw.word(start + u64(first) * KEY) {
+            continue
+        }
+        if next - first > 1 {
+            // Those that end here come first, the shortest before the others.
+            let same = start + u64(first) * KEY
+            for i in 0..next - first {
+                let key = same + u64(i) * KEY
+                raw.set(key, text_of(key, texts).len.min(end + 1))
+            }
+            sort(same, next - first, KEY)
+            var longer = first
+            while longer < next and raw.word(start + u64(longer) * KEY) <= u64(end) {
+                longer += 1
+            }
+            left.push(Group(start: group.start + longer, end: group.start + next, done: end))
+        }
+        first = next
+    }
+}
+
+// Inserts one key after the other into those before it, comparing what their texts have from `done` on.
+fn insert_texts(start: u64, count: int, texts: u64, done: int) {
+    for i in 1..count {
+        let item = raw.word(start + u64(i) * KEY + 8)
+        let text = text_of(start + u64(i) * KEY, texts)
+        var at = start + u64(i) * KEY
+        while at > start and is_before(text, text_of(at - KEY, texts), done) {
+            raw.set(at + 8, raw.word(at - KEY + 8))
+            at -= KEY
+        }
+        raw.set(at + 8, item)
+    }
+}
+
+fn is_before(a: raw.Row, b: raw.Row, done: int) -> bool {
+    let order = raw.compare(a.items + u64(done), b.items + u64(done), a.len.min(b.len) - done)
+    return order < 0 or order == 0 and a.len < b.len
+}

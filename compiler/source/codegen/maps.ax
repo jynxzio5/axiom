@@ -1,0 +1,147 @@
+// `Map[K, V]` is written in Axiom, in `std/prelude.ax`. Here is what a library can't do itself: the hash of a key, the
+// place behind `map[key]`, and loops over the entries.
+
+use check.types
+use codegen.calls
+use codegen.generator
+use codegen.helpers
+use codegen.layout
+use codegen.writer
+use diagnostics.source
+use syntax.ast
+
+// The variant of `MapPlace` that holds an entry.
+const TAKEN = 1
+
+// Spreads the bits of a number over the whole product.
+const SPREAD = "11400714819323198485"
+
+// The list of places in a map: its address and the type of its items.
+pub struct Places {
+    pub at: str
+    pub ty: int
+}
+
+pub struct Entry {
+    // Whether the place holds an entry.
+    pub taken: str
+    // Its address. Key and value lie there like the fields of `MapEntry`.
+    pub at: str
+}
+
+pub fn places(mut g: generator.Generator, mut f: writer.Writer, map: str, ty: int) -> Places {
+    let list = g.parts_of(ty, 0)[0]
+    return Places(at: f.offset(map, list.offset), ty: g.types.item(list.ty))
+}
+
+pub fn entry(mut g: generator.Generator, mut f: writer.Writer, at: str, place: int) -> Entry {
+    let tag = f.value("load i32, ptr {at}")
+    let taken = f.value("icmp eq i32 {tag}, {TAKEN}")
+    return Entry(taken: taken, at: f.offset(at, g.parts_of(place, TAKEN)[0].offset))
+}
+
+// The address of the value behind `map[key]`; stops the program if the key is missing.
+pub fn item(mut g: generator.Generator, mut f: writer.Writer, map: str, ty: int, key: str, span: source.Span) -> str {
+    let key_ty = g.types.key(ty)
+    let position = g.method(ty, "position").expect("the prelude has it")
+    let place = f.place_of(mut g, span)
+    let params = [generator.Param(mode: ast.Mode.Read, ty: ty), generator.Param(mode: ast.Mode.Read, ty: key_ty)]
+    let number = calls.symbol(mut g, mut f, position.symbol, params, [map.clone(), key.clone()], types.INT, "", place)
+    let missing = f.value("icmp slt i64 {number}, 0")
+    let good = f.stop_if(missing)
+    let text = f.slot(mut g, types.STR)
+    f.store_empty(mut g, types.STR, text)
+    if can_show(g, key_ty) {
+        helpers.show(mut g, mut f, text, key_ty, key)
+    }
+    g.declare_with("ax_panic_key", "void", "ptr, i1 zeroext, ptr", "#1")
+    f.line("call void @ax_panic_key(ptr {text}, i1 zeroext {key_ty == types.STR}, ptr {place})")
+    f.go_on(good)
+    let list = places(mut g, mut f, map, ty)
+    let items = f.load_pointer(list.at)
+    let at = f.item(items, number, g.size(list.ty))
+    return f.offset(at, g.parts_of(list.ty, TAKEN)[1].offset)
+}
+
+pub fn can_show(g: generator.Generator, ty: int) -> bool {
+    let id = g.types.def(ty)
+    if id >= 0 {
+        return g.types.defs[id].method("show") >= 0
+    }
+    return types.is_int(ty) or ty == types.BOOL or ty == types.STR
+}
+
+// ---- hashes
+
+// The hash of a value, starting with a number that is different in every run of the program.
+pub fn hash_of(mut g: generator.Generator, mut f: writer.Writer, ty: int, value: str) -> str {
+    g.seed()
+    let seed = f.value("load i64, ptr @ax_seed")
+    let result = hash(mut g, mut f, seed, ty, value)
+    return f.value("trunc i64 {result} to i32")
+}
+
+// Mixes a value into a hash.
+fn hash(mut g: generator.Generator, mut f: writer.Writer, before: str, ty: int, value: str) -> str {
+    let scalar = g.scalar(ty)
+    if ty == types.UNIT or ty == types.NEVER {
+        return before.clone()
+    }
+    if scalar == "i64" {
+        return mix(mut f, before, value)
+    }
+    if scalar != "" {
+        let wide = f.value("zext {scalar} {value} to i64")
+        return mix(mut f, before, wide)
+    }
+    if ty == types.STR {
+        g.declare("ax_hash_text", "i64", "i64, ptr")
+        return f.value("call i64 @ax_hash_text(i64 {before}, ptr {value})")
+    }
+    let helper = g.helper(generator.Helper.Hash, ty)
+    return f.value("call i64 {helper}(i64 {before}, ptr {value})")
+}
+
+fn mix(mut f: writer.Writer, before: str, number: str) -> str {
+    let mixed = f.value("xor i64 {before}, {number}")
+    let wide = f.value("zext i64 {mixed} to i128")
+    let product = f.value("mul nuw i128 {wide}, {SPREAD}")
+    let low = f.value("trunc i128 {product} to i64")
+    let upper = f.value("lshr i128 {product}, 64")
+    let high = f.value("trunc i128 {upper} to i64")
+    return f.value("xor i64 {low}, {high}")
+}
+
+// Writes the helper `(hash, value) -> hash` for everything larger than a number.
+pub fn write_hash(mut g: generator.Generator, mut f: writer.Writer, ty: int) {
+    let place = f.stack(8, 8)
+    f.line("store i64 %p0, ptr {place}")
+    let item_ty = g.types.item(ty)
+    if item_ty != types.ANY {
+        let items = f.load_pointer("%p1")
+        let len = f.load_i64("%p1", layout.LEN)
+        let size = g.size(item_ty)
+        hash_into(mut g, mut f, place, types.INT, len)
+        let counting = f.count("0", len)
+        let at = f.item(items, counting.i, size)
+        let value = f.load(g, item_ty, at)
+        hash_into(mut g, mut f, place, item_ty, value)
+        f.count_on(counting)
+    } else if g.is_struct(ty) {
+        helpers.for_parts(mut g, mut f, generator.Helper.Hash, g.parts_of(ty, 0), place)
+    } else {
+        let tag = f.value("load i32, ptr %p1")
+        let wide = f.value("zext i32 {tag} to i64")
+        hash_into(mut g, mut f, place, types.INT, wide)
+        helpers.for_variants(mut g, mut f, generator.Helper.Hash, ty, "%p1", place)
+    }
+    let result = f.load_i64(place, 0)
+    f.end("ret i64 {result}")
+}
+
+// Mixes a value into the hash at `place`.
+pub fn hash_into(mut g: generator.Generator, mut f: writer.Writer, place: str, ty: int, value: str) {
+    let before = f.load_i64(place, 0)
+    let after = hash(mut g, mut f, before, ty, value)
+    f.store_i64(after, place, 0)
+}

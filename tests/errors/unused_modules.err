@@ -1,0 +1,37 @@
+error[unknown-name] unused_modules.ax:4:16-4:19
+fn read(value: json.Value) -> str {
+               ^^^^
+wrong: there is no module `json` here
+fix: insert the line `use std.json` at 1:1
+
+error[type-mismatch] unused_modules.ax:9:54
+    let answer = http.get("http://localhost/").send()?
+                                                     ^
+wrong: this fails with `net.Error`, but the function returns errors as `str`
+fix: insert `.map_err(fn(own e: net.Error) -> str { return "{e}" })` at 9:54, and insert the line `use std.net` at 1:1
+
+error[type-mismatch] unused_modules.ax:14:54
+    let answer = http.get("http://localhost/").send()?
+                                                     ^
+wrong: `?` passes an error up, but this function returns `str`
+fix: handle both cases here with `match`, or let the function return `Result[str, net.Error]`
+
+error[type-mismatch] unused_modules.ax:22:29-22:33
+        err(error) => later(error)
+                            ^^^^^
+wrong: expected a `str`, found a `net.Error`
+fix: replace 22:29-22:33 with `"{error}"`
+
+error[unknown-name] unused_modules.ax:28:16-28:18
+    let text = jsn.parse("1")
+               ^^^
+wrong: there is no `jsn` here
+fix: declare it first, such as with `let jsn = ...`, or correct the name
+
+error[main] unused_modules.ax:33:1
+
+^
+wrong: the program has no `main` function to start with
+fix: insert the line `fn main() {
+}` at 33:1
+

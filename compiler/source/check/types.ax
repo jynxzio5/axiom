@@ -86,7 +86,7 @@ pub struct Method {
 }
 
 pub struct Supported {
-    pub interface: int
+    pub bound: int
     pub span: source.Span
 }
 
@@ -440,6 +440,11 @@ pub struct Types {
                 false => Answer.No
             }
         }
+        return self.copied[ty] == Answer.Yes
+    }
+
+    // The same for a type that `is_copy` was asked about before.
+    pub fn is_known_copy(self, ty: int) -> bool {
         return self.copied[ty] == Answer.Yes
     }
 

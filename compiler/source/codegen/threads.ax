@@ -1,0 +1,121 @@
+// What `std/thread.ax` is built on: cells, and functions that run on other threads.
+//
+// A `Cell[T]` is the address of memory on the heap: 32 bytes for the runtime's `threads.rs`, which counts how many values
+// refer to the cell and keeps its lock, then the content.
+
+use codegen.calls
+use codegen.closures
+use codegen.generator
+use codegen.helpers
+use codegen.layout
+use codegen.pools
+use codegen.writer
+use syntax.ast
+
+// Where the content of a cell starts.
+const CONTENT = 32
+// Cells that different threads use must not lie in the same 64 bytes, which is what processors keep together.
+const SMALLEST = 128
+
+// The functions of `std/thread.ax` that are written in place, or `none` for other functions.
+pub fn function(mut g: generator.Generator, mut f: writer.Writer, name: str, args: List[int], values: List[str], out: str, place: str) -> Option[str] {
+    match name {
+        "here" => return some(place.clone())
+        "new_cell" => {
+            g.declare("ax_cell_new", "ptr", "i64")
+            let size = cell_size(mut g, args[0])
+            let cell = f.value("call ptr @ax_cell_new(i64 {size})")
+            let content = f.offset(cell, CONTENT)
+            f.store(mut g, args[0], values[0], content)
+            f.line("store ptr {cell}, ptr {out}")
+        }
+        "cell_at" => {
+            g.declare("ax_cell_share", "void", "ptr")
+            let cell = f.value("inttoptr i64 {values[0]} to ptr")
+            f.line("call void @ax_cell_share(ptr {cell})")
+            f.line("store ptr {cell}, ptr {out}")
+        }
+        // C's functions are addresses, and `function_at` says what kind of function one is.
+        "function_at" => return some(values[0].clone())
+        "make_room" => {
+            let size = g.size(args[0])
+            g.declare("ax_list_room", "void", "ptr, i64, i64")
+            f.line("call void @ax_list_room(ptr {values[0]}, i64 {size}, i64 {values[1]})")
+        }
+        "fill" => {
+            let items = f.load_pointer(values[0])
+            let at = f.item(items, values[1], g.size(args[0]))
+            f.store(mut g, args[0], values[2], at)
+        }
+        "exchange" => {
+            let a = f.slot(mut g, args[0])
+            let b = f.slot(mut g, args[0])
+            move_value(mut g, mut f, args[0], values[0], a)
+            move_value(mut g, mut f, args[0], values[1], b)
+            move_value(mut g, mut f, args[0], b, values[0])
+            move_value(mut g, mut f, args[0], a, values[1])
+        }
+        "set_length" => f.store_i64(values[1], values[0], layout.LEN)
+        _ => return none
+    }
+    return some("0")
+}
+
+pub fn move_value(mut g: generator.Generator, mut f: writer.Writer, ty: int, from: str, to: str) {
+    let value = f.load(g, ty, from)
+    f.store(mut g, ty, value, to)
+}
+
+pub fn method(mut g: generator.Generator, mut f: writer.Writer, name: str, args: List[int], values: List[str], result: int, out: str, place: str) -> str {
+    let content_ty = args[0]
+    let cell = f.load_pointer(values[0])
+    let content = f.offset(cell, CONTENT)
+    match name {
+        "lock" => {
+            g.declare("ax_cell_lock", "void", "ptr, ptr")
+            f.line("call void @ax_cell_lock(ptr {cell}, ptr {place})")
+        }
+        "unlock" => {
+            g.declare("ax_cell_unlock", "void", "ptr, i64")
+            f.line("call void @ax_cell_unlock(ptr {cell}, i64 {values[1]})")
+        }
+        "sleep" => {
+            g.declare("ax_cell_sleep", "void", "ptr, i64, ptr")
+            f.line("call void @ax_cell_sleep(ptr {cell}, i64 {values[1]}, ptr {values[2]})")
+        }
+        "look" => {
+            let action = closures.load(mut f, values[1])
+            let params = [generator.Param(mode: ast.Mode.Mut, ty: content_ty)]
+            return calls.symbol(mut g, mut f, action.code, params, [content], result, out, action.env)
+        }
+        "address" => return f.value("ptrtoint ptr {cell} to i64")
+        "take" => return pools.hand_over(mut g, mut f, content_ty, content, out)
+        "put" => f.store(mut g, content_ty, values[1], content)
+        _ => panic("the compiler doesn't know Cell.{name}")
+    }
+    return "0"
+}
+
+// Frees the cell at `%p0` if nothing else refers to it.
+pub fn free_cell(mut g: generator.Generator, mut f: writer.Writer, content_ty: int) {
+    g.declare("ax_cell_release", "zeroext i1", "ptr")
+    let cell = f.load_pointer("%p0")
+    let last = f.value("call zeroext i1 @ax_cell_release(ptr {cell})")
+    let after = f.when(last)
+    let content = f.offset(cell, CONTENT)
+    helpers.free(mut g, mut f, content, content_ty)
+    f.free_memory(mut g, cell, "{cell_size(mut g, content_ty)}")
+    f.start(after)
+}
+
+fn cell_size(mut g: generator.Generator, content_ty: int) -> int {
+    return (CONTENT + g.size(content_ty)).max(SMALLEST)
+}
+
+// Makes `%p0` refer to the same cell as `%p1`.
+pub fn share_cell(mut g: generator.Generator, mut f: writer.Writer) {
+    g.declare("ax_cell_share", "void", "ptr")
+    let cell = f.load_pointer("%p1")
+    f.line("call void @ax_cell_share(ptr {cell})")
+    f.line("store ptr {cell}, ptr %p0")
+}

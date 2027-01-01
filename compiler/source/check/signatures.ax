@@ -46,10 +46,10 @@ pub fn generics(mut c: checker.Checker, module: int, trees: List[ast.Generic]) -
     var found = List[types.Generic]()
     for tree in trees {
         var bounds = List[int]()
-        for bound in tree.bounds {
-            let interface = written.interface(mut c, module, bound)
-            if interface >= 0 {
-                bounds.push(interface)
+        for tree_bound in tree.bounds {
+            let bound = written.interface_named(mut c, module, tree_bound)
+            if bound >= 0 {
+                bounds.push(bound)
             }
         }
         found.push(types.Generic(name: tree.name.text.clone(), span: tree.name.span, bounds: bounds))

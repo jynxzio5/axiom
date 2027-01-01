@@ -69,7 +69,7 @@ fn check_body(mut c: checker.Checker, id: int, tree: ast.Block) -> program.Body 
     let needed = interfaces.needed_of_items(c.program.functions[id].name)
     if module == checker.PRELUDE and needed != "" {
         for i in 0..generics.len() {
-            generics[i].bounds.push(c.interface(needed))
+            generics[i].bounds.push(c.prelude_interface(needed))
         }
     }
     let errors = c.errors.len()
@@ -107,7 +107,7 @@ fn ends_in_nothing(statements: List[program.Statement]) -> bool {
 fn missing_return(mut c: checker.Checker, f: scope.Scope, tree: ast.Block, no_value: bool) {
     let last = source.Span(file: tree.span.file, start: tree.span.end - 1, end: tree.span.end)
     let wrong = "this function can reach its end without returning {c.a(f.module, f.result)}"
-    var message = report.words("missing-return", last, wrong, "add a `return` with a value before this `}}`")
+    var message = report.words("missing-return", last, wrong.clone(), "add a `return` with a value before this `}}`")
     if tree.statements.len() > 0 {
         let statement = tree.statements[tree.statements.len() - 1]
         match statement.kind {
@@ -208,9 +208,10 @@ fn check(mut c: checker.Checker, mut f: scope.Scope, statement: ast.Stmt, mut ou
             return false
         }
         ast.StmtKind.Match(tree) => {
-            let matched = matches.check(mut c, mut f, tree, types.ANY, statement.span, false)
-            out.push(program.Statement.Value(matched.value.clone()))
-            return matched.ends
+            var ends = false
+            let value = matches.check(mut c, mut f, tree, types.ANY, statement.span, false, mut ends)
+            out.push(program.Statement.Value(value))
+            return ends
         }
         ast.StmtKind.Break => {
             outside_loop(mut c, f, "break", statement.span)
@@ -382,7 +383,9 @@ fn assign(mut c: checker.Checker, mut f: scope.Scope, tree: ast.Assign, mut out:
     let all = span.to(value.span)
     if tree.op == none and is_map_entry(c, place) {
         let key = place.parts[1]
-        let fixed = "{c.text(place.parts[0].span)}.set({c.text(key.span)}{copy_word(mut c, f, key, false)}, {c.text(value.span)}{copy_word(mut c, f, value, true)})"
+        let key_copy = copy_word(mut c, f, key, false)
+        let value_copy = copy_word(mut c, f, value, true)
+        let fixed = "{c.text(place.parts[0].span)}.set({c.text(key.span)}{key_copy}, {c.text(value.span)}{value_copy})"
         c.change("one-form", all, "a value is put into a map with `set`", all, fixed)
         return
     }

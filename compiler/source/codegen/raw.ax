@@ -1,0 +1,153 @@
+// The building blocks of the runtime, below the language itself: addresses, memory that always exists, and steps that no
+// other thread can divide. Only the files of the runtime can declare these functions; see `runtime/source/raw.ax`.
+
+use codegen.generator
+use codegen.layout
+use codegen.pools
+use codegen.writer
+
+// The number that every hash starts with. Programs read it directly, see `generator.seed`.
+pub const SEED = "ax_seed"
+
+// Writes a building block in place, or returns `none` for other functions.
+pub fn function(mut g: generator.Generator, mut f: writer.Writer, name: str, args: List[int], values: List[str], result: int, out: str) -> Option[str] {
+    match name {
+        "at" => return some(pointer(mut f, values[0]))
+        "address_of" => return some(f.value("ptrtoint ptr {values[0]} to i64"))
+        "kept" => {
+            let symbol = g.kept(g.types.show(args[0]), g.size(args[0]))
+            f.line("store ptr {symbol}, ptr {out}")
+            f.store_i64("1", out, layout.LEN)
+            f.store_i64("0", out, layout.CAP)
+        }
+        "seed" => {
+            g.kept_as("@{SEED}", 8)
+            return some(f.value("ptrtoint ptr @{SEED} to i64"))
+        }
+        "view" => {
+            f.line("store i64 {values[0]}, ptr {out}")
+            f.store_i64(values[1], out, layout.LEN)
+            f.store_i64("0", out, layout.CAP)
+        }
+        "row" => f.copy_bytes(mut g, out, values[0], "24")
+        "text_from" => f.copy_bytes(mut g, out, values[0], "24")
+        "get" => {
+            let at = pointer(mut f, values[0])
+            return some(f.value("load {g.scalar(result)}, ptr {at}, align 1"))
+        }
+        "set" => {
+            let at = pointer(mut f, values[0])
+            f.line("store {g.scalar(args[0])} {values[1]}, ptr {at}, align 1")
+        }
+        "take_at" => {
+            let at = pointer(mut f, values[0])
+            return some(pools.hand_over(mut g, mut f, result, at, out))
+        }
+        "put_at" => {
+            let at = pointer(mut f, values[0])
+            f.store(mut g, args[0], values[1], at)
+        }
+        "copy" => {
+            let to = pointer(mut f, values[0])
+            let from = pointer(mut f, values[1])
+            f.copy_bytes(mut g, to, from, values[2])
+        }
+        "fill_with" => {
+            let at = pointer(mut f, values[0])
+            g.declare("llvm.memset.p0.i64", "void", "ptr, i8, i64, i1")
+            f.line("call void @llvm.memset.p0.i64(ptr {at}, i8 {values[1]}, i64 {values[2]}, i1 false)")
+        }
+        "compare" => {
+            let a = pointer(mut f, values[0])
+            let b = pointer(mut f, values[1])
+            g.declare("memcmp", "i32", "ptr, ptr, i64")
+            return some(f.value("call i32 @memcmp(ptr {a}, ptr {b}, i64 {values[2]})"))
+        }
+        "both_fit" => return some(both_fit(mut f, values))
+        "multiply_high" => {
+            let a = f.value("zext i64 {values[0]} to i128")
+            let b = f.value("zext i64 {values[1]} to i128")
+            let product = f.value("mul nuw i128 {a}, {b}")
+            let high = f.value("lshr i128 {product}, 64")
+            return some(f.value("trunc i128 {high} to i64"))
+        }
+        "zeros_before" => return some(zeros(mut g, mut f, "ctlz", values[0]))
+        "zeros_behind" => return some(zeros(mut g, mut f, "cttz", values[0]))
+        "bits_of" => return some(f.value("bitcast double {values[0]} to i64"))
+        "float_of" => return some(f.value("bitcast i64 {values[0]} to double"))
+        "code_of" => {
+            let code = f.load_pointer(values[0])
+            return some(f.value("ptrtoint ptr {code} to i64"))
+        }
+        "call_code" => {
+            let code = pointer(mut f, values[0])
+            f.line("call void {code}(ptr null)")
+        }
+        "own_slot" => {
+            let at = f.value("inttoptr i64 {values[0]} to ptr addrspace(256)")
+            return some(f.value("load i64, ptr addrspace(256) {at}"))
+        }
+        "set_own_slot" => {
+            let at = f.value("inttoptr i64 {values[0]} to ptr addrspace(256)")
+            f.line("store i64 {values[1]}, ptr addrspace(256) {at}")
+        }
+        "rarely" => {
+            g.declare("llvm.expect.i1", "i1", "i1, i1")
+            return some(f.value("call i1 @llvm.expect.i1(i1 {values[0]}, i1 false)"))
+        }
+        "relax" => {
+            g.declare("llvm.x86.sse2.pause", "void", "")
+            f.line("call void @llvm.x86.sse2.pause()")
+        }
+        _ => return shared(mut g, mut f, name, args, values, result)
+    }
+    return some("0")
+}
+
+// Steps on a number that several threads use. Nothing that stands before or behind them in the program changes sides.
+fn shared(mut g: generator.Generator, mut f: writer.Writer, name: str, args: List[int], values: List[str], result: int) -> Option[str] {
+    if name == "load_shared" {
+        let at = pointer(mut f, values[0])
+        return some(f.value("load atomic {g.scalar(result)}, ptr {at} acquire, align {g.size(result)}"))
+    }
+    if not ["store_shared", "add_shared", "swap_shared", "change_shared"].contains(name) {
+        return none
+    }
+    let at = pointer(mut f, values[0])
+    let scalar = g.scalar(args[0])
+    match name {
+        "store_shared" => f.line("store atomic {scalar} {values[1]}, ptr {at} release, align {g.size(args[0])}")
+        "add_shared" => return some(f.value("atomicrmw add ptr {at}, {scalar} {values[1]} acq_rel"))
+        "swap_shared" => return some(f.value("atomicrmw xchg ptr {at}, {scalar} {values[1]} acq_rel"))
+        _ => {
+            let both = f.value("cmpxchg ptr {at}, {scalar} {values[1]}, {scalar} {values[2]} acq_rel acquire")
+            return some(f.value("extractvalue {{ {scalar}, i1 }} {both}, 1"))
+        }
+    }
+    return some("0")
+}
+
+fn pointer(mut f: writer.Writer, address: str) -> str {
+    return f.value("inttoptr i64 {address} to ptr")
+}
+
+fn zeros(mut g: generator.Generator, mut f: writer.Writer, name: str, value: str) -> str {
+    g.declare("llvm.{name}.i64", "i64", "i64, i1")
+    return f.value("call i64 @llvm.{name}.i64(i64 {value}, i1 false)")
+}
+
+// Compares 16 bytes at one place with a byte, and 16 bytes at another place with another one. Bit `i` of the result says
+// whether both have theirs at `i`.
+fn both_fit(mut f: writer.Writer, values: List[str]) -> str {
+    var fits = List[str]()
+    for i in 0..2 {
+        let at = pointer(mut f, values[2 * i])
+        let bytes = f.value("load <16 x i8>, ptr {at}, align 1")
+        let one = f.value("insertelement <16 x i8> poison, i8 {values[2 * i + 1]}, i64 0")
+        let all = f.value("shufflevector <16 x i8> {one}, <16 x i8> poison, <16 x i32> zeroinitializer")
+        fits.push(f.value("icmp eq <16 x i8> {bytes}, {all}"))
+    }
+    let both = f.value("and <16 x i1> {fits[0]}, {fits[1]}")
+    let bits = f.value("bitcast <16 x i1> {both} to i16")
+    return f.value("zext i16 {bits} to i64")
+}

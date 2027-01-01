@@ -1,0 +1,231 @@
+// Other programs.
+
+use std.system
+use std.thread
+use std.unicode
+
+pub enum Error: Show {
+    NotFound(str)
+    // The program didn't end within its time limit and was stopped.
+    TimedOut(str)
+    Other(str)
+
+    pub fn show(self) -> str {
+        return match self {
+            Error.NotFound(program) => "there is no program {program}"
+            Error.TimedOut(program) => "{program} took too long and was stopped"
+            Error.Other(message) => message.clone()
+        }
+    }
+}
+
+pub struct Output {
+    // The exit code, 0 for success.
+    pub code: int
+    pub text: str
+    pub errors: str
+}
+
+struct Variable {
+    name: str
+    value: str
+}
+
+// What to start. `run`, `output` and `start` do it.
+pub struct Command {
+    program: str
+    args: List[str]
+    folder: str
+    input: str
+    variables: List[Variable]
+    // In milliseconds.
+    limit: int
+
+    // Runs the program in this folder instead of the current one.
+    pub fn with_folder(own self, path: str) -> Command {
+        var changed = self
+        changed.folder = path.clone()
+        return changed
+    }
+
+    // What the program reads as its input. Only for `output`.
+    pub fn with_input(own self, text: str) -> Command {
+        var changed = self
+        changed.input = text.clone()
+        return changed
+    }
+
+    // Sets an environment variable for the program, next to those of this one.
+    pub fn with_variable(own self, name: str, value: str) -> Command {
+        var changed = self
+        changed.variables.push(Variable(name: name.clone(), value: value.clone()))
+        return changed
+    }
+
+    // Stops the program when it runs longer than this. Only for `run` and `output`.
+    pub fn with_time_limit(own self, milliseconds: int) -> Command {
+        var changed = self
+        changed.limit = milliseconds
+        return changed
+    }
+
+    // Runs the program as if it was part of this one: it reads and prints in the same place. Waits for its end and
+    // returns its exit code.
+    pub fn run(self) -> Result[int, Error] {
+        let process = self.begin([system.own_end(0), system.own_end(1), system.own_end(2)])?
+        self.keep_limit(process)?
+        return ok(process.wait())
+    }
+
+    // Runs the program, waits for its end, and returns what it printed.
+    pub fn output(self) -> Result[Output, Error] {
+        var input = system.pipe().map_err(other)?
+        var output = system.pipe().map_err(other)?
+        var errors = system.pipe().map_err(other)?
+        // The ends of the other program are closed here as soon as it has them, or nobody would notice its end.
+        let process = self.begin([input.remove(0), output.remove(1), errors.remove(1)])?
+        let text = self.input.bytes()
+        let into = input.remove(0)
+        let writing = thread.start(own fn() { into.write(text) })
+        let problems = errors.remove(0)
+        let reading = thread.start(own fn() -> List[u8] { return problems.read() })
+        let results = output.remove(0)
+        let listening = thread.start(own fn() -> List[u8] { return results.read() })
+        let in_time = self.keep_limit(process)
+        let printed = listening.wait()
+        let told = reading.wait()
+        writing.wait()
+        in_time?
+        return ok(Output(code: process.wait(), text: unicode.repair(printed), errors: unicode.repair(told)))
+    }
+
+    fn keep_limit(self, process: system.Process) -> Result[Unit, Error] {
+        if process.ends_within(self.limit) {
+            return ok()
+        }
+        process.stop()
+        return err(Error.TimedOut(self.program.clone()))
+    }
+
+    // Starts the program and doesn't wait for it. It has no input, and its errors appear where this program's do.
+    pub fn start(self) -> Result[Running, Error] {
+        var output = system.pipe().map_err(other)?
+        let process = self.begin([system.nowhere().map_err(other)?, output.remove(1), system.own_end(2)])?
+        return ok(Running(process: process, output: output.remove(0), bytes: List[u8]()))
+    }
+
+    fn begin(self, own ends: List[system.Handle]) -> Result[system.Process, Error] {
+        let path = system.find_program(self.program).ok_or(Error.NotFound(self.program.clone()))?
+        let small = path.to_lower()
+        if small.ends_with(".bat") or small.ends_with(".cmd") {
+            return err(Error.Other("{self.program} is a script for `cmd`; start `cmd` with the arguments `/c` and its path"))
+        }
+        var words = ""
+        for arg in self.args {
+            words = "{words} {quoted(arg)}"
+        }
+        var variables = system.variables()
+        for variable in self.variables {
+            set(mut variables, variable)
+        }
+        return system.start(path, words, variables, self.folder, ends).map_err(fn(problem: int) -> Error {
+            return Error.Other("{self.program} can't be started: {system.explain(problem)}")
+        })
+    }
+}
+
+fn other(own problem: int) -> Error {
+    return Error.Other(system.explain(problem))
+}
+
+// Replaces or adds a variable. Windows doesn't tell capitals from small letters in their names.
+fn set(mut variables: List[str], variable: Variable) {
+    let start = "{variable.name}=".to_upper()
+    var kept = List[str]()
+    for old in variables {
+        if not old.to_upper().starts_with(start) {
+            kept.push(old.clone())
+        }
+    }
+    kept.push("{variable.name}={variable.value}")
+    variables = kept
+}
+
+// An argument as every Windows program reads it: in `"` if it has spaces, and `\"` for a `"`.
+fn quoted(arg: str) -> str {
+    if arg != "" and not arg.contains(" ") and not arg.contains("\t") and not arg.contains("\"") {
+        return arg.clone()
+    }
+    var text = "\""
+    var slashes = 0
+    for character in arg.chars() {
+        if character == "\\" {
+            slashes += 1
+            continue
+        }
+        // In front of a `"`, every `\` counts twice.
+        if character == "\"" {
+            slashes = slashes * 2 + 1
+        }
+        text = "{text}{"\\".repeat(slashes)}{character}"
+        slashes = 0
+    }
+    return "{text}{"\\".repeat(slashes * 2)}\""
+}
+
+// A program that was started with `start`. It goes on when this value is gone.
+pub struct Running {
+    process: system.Process
+    output: system.Handle
+    bytes: List[u8]
+
+    // Waits for the next line that the program prints and returns it without its line break; `none` at the end.
+    pub fn read_line(mut self) -> Option[str] {
+        var line = List[u8]()
+        while true {
+            for i in 0..self.bytes.len() {
+                if self.bytes[i] == 10 {
+                    line = self.bytes[0..i].clone()
+                    self.bytes = self.bytes[i + 1..self.bytes.len()].clone()
+                    return some(unicode.repair(without_return(line)))
+                }
+            }
+            let more = self.output.read_some()
+            if more.len() == 0 {
+                break
+            }
+            for byte in more {
+                self.bytes.push(byte)
+            }
+        }
+        if self.bytes.len() == 0 {
+            return none
+        }
+        line = self.bytes.clone()
+        self.bytes = List[u8]()
+        return some(unicode.repair(without_return(line)))
+    }
+
+    // Waits for the end and returns the exit code.
+    pub fn wait(self) -> int {
+        return self.process.wait()
+    }
+
+    // Ends the program at once.
+    pub fn stop(self) {
+        self.process.stop()
+        self.process.wait()
+    }
+}
+
+fn without_return(line: List[u8]) -> List[u8] {
+    if line.len() > 0 and line[line.len() - 1] == 13 {
+        return line[0..line.len() - 1].clone()
+    }
+    return line.clone()
+}
+
+// A program with its arguments. Its name is looked for in the folders of `PATH`; a path works, too.
+pub fn command(program: str, own args: List[str]) -> Command {
+    return Command(program: program.clone(), args: args, folder: "", input: "", variables: List[Variable](), limit: system.NO_LIMIT)
+}

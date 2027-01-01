@@ -1,0 +1,141 @@
+// Builds Axiom with itself: the compiler, its runtime, and the folder with everything a user needs.
+//
+//     axiom run tools/release/release.ax                    uses the last finished folder, or `axiom` from `PATH`
+//     axiom run tools/release/release.ax --with <axiom.exe>
+//
+// The `axiom` command that is there builds the sources, and the result builds them again, until nothing changes any
+// more: then the compiler has been made by itself. The result is `tools/release/build/axiom/`.
+
+use std.env
+use std.fs
+use std.process
+
+// The first round changes what the old compiler did differently, the second has to give the same again.
+const MOST_ROUNDS = 4
+
+struct Built {
+    compiler: List[u8]
+    runtime: List[u8]
+}
+
+fn stop(problem: str) -> Never {
+    eprint("error: {problem}")
+    env.exit(1)
+}
+
+fn needed(result: Result[Unit, fs.Error]) {
+    match result {
+        ok(_) => {}
+        err(error) => stop("{error}")
+    }
+}
+
+fn read(path: str) -> List[u8] {
+    match fs.read_bytes(path) {
+        ok(bytes) => return bytes
+        err(error) => stop("{error}")
+    }
+}
+
+fn names(folder: str) -> List[str] {
+    match fs.list(folder) {
+        ok(found) => return found
+        err(error) => stop("{error}")
+    }
+}
+
+// The folder of the project, in which this program was built.
+fn project() -> str {
+    let parts = env.program().replace("\\", "/").split("/")
+    return parts[0..parts.len() - 4].join("/")
+}
+
+fn clear(path: str) {
+    if fs.is_folder(path) {
+        for name in names(path) {
+            clear("{path}/{name}")
+        }
+    }
+    if fs.exists(path) {
+        needed(fs.remove(path))
+    }
+}
+
+fn copy_folder(from: str, to: str) {
+    needed(fs.create_folder(to))
+    for name in names(from) {
+        if fs.is_folder("{from}/{name}") {
+            copy_folder("{from}/{name}", "{to}/{name}")
+        } else {
+            needed(fs.copy("{from}/{name}", "{to}/{name}"))
+        }
+    }
+}
+
+// The places in messages about bugs are those of the command line, so the sources always have to be named the same way.
+fn run(command: str, root: str, task: str, file: str) {
+    match process.command(command, [task.clone(), file.clone()]).with_folder(root).output() {
+        ok(output) => {
+            if output.code != 0 {
+                stop("{command} can't build {file}\n{output.errors}")
+            }
+        }
+        err(error) => stop("{error}")
+    }
+}
+
+fn build(command: str, root: str) -> Built {
+    run(command, root, "runtime", "runtime/source/axiom_runtime.ax")
+    run(command, root, "build", "compiler/source/axiom.ax")
+    return Built(compiler: read("{root}/compiler/source/build/axiom.exe"), runtime: read("{root}/runtime/source/build/axiom_runtime.obj"))
+}
+
+// Puts a finished compiler into a folder, with its runtime and the library.
+fn fill(folder: str, root: str, built: Built) {
+    clear(folder)
+    needed(fs.create_folder(folder))
+    needed(fs.write_bytes("{folder}/axiom.exe", built.compiler))
+    needed(fs.write_bytes("{folder}/axiom_runtime.obj", built.runtime))
+    for part in ["std", "packages"] {
+        copy_folder("{root}/{part}", "{folder}/{part}")
+    }
+}
+
+fn main() {
+    let root = project()
+    let args = env.args()
+    let finished = "{root}/tools/release/build/axiom"
+    var command = "{finished}/axiom.exe"
+    if args.len() == 2 and args[0] == "--with" {
+        command = fs.full_path(args[1])
+    } else if args.len() > 0 {
+        stop("write `axiom run tools/release/release.ax`, or `... --with <axiom.exe>`")
+    } else if not fs.exists(command) {
+        command = "axiom"
+        match process.command(command, ["--version"]).output() {
+            ok(_) => {}
+            err(_) => stop("no finished compiler was found; add its folder to `PATH`, put it at {finished}, or write `--with <axiom.exe>`")
+        }
+    }
+    let old = "{root}/tools/release/build/old.exe"
+    let next = "{root}/tools/release/build/next"
+    var last = build(command, root)
+    for round in 1..MOST_ROUNDS + 1 {
+        fill(next, root, last)
+        let new = build("{next}/axiom.exe", root)
+        let same = new.compiler == last.compiler and new.runtime == last.runtime
+        last = new
+        if same {
+            // The old compiler may be the one that has started this program. It can't be deleted then, but moved.
+            clear(old)
+            if fs.exists("{finished}/axiom.exe") {
+                needed(fs.move("{finished}/axiom.exe", old))
+            }
+            fill(finished, root, last)
+            clear(next)
+            print("{finished} is ready: a compiler with {last.compiler.len() / 1024} KB that gives itself again (round {round})")
+            return
+        }
+    }
+    stop("the compiler still changes after building itself {MOST_ROUNDS} times")
+}

@@ -1,0 +1,136 @@
+// `match`: tests the cases from top to bottom and runs the first that fits.
+
+use check.program
+use codegen.cleanup
+use codegen.expressions
+use codegen.generator
+use codegen.helpers
+use codegen.layout
+use codegen.statements
+use codegen.writer
+use check.types
+
+// Runs a `match`. Its value, if it has one, is written to `out`; otherwise that is empty. With `taken`, the cases take
+// the parts of the subject.
+pub fn run(mut g: generator.Generator, mut f: writer.Writer, value: program.Value, taken: bool, out: str) {
+    let ty = f.ty(mut g, value.parts[0].ty)
+    let own_parts = taken and g.owns_memory(ty)
+    var subject = ""
+    if own_parts {
+        subject = expressions.take(mut g, mut f, value.parts[0])
+    } else {
+        subject = expressions.read(mut g, mut f, value.parts[0])
+    }
+    // Parts are found by their address, so numbers get one too.
+    if g.is_scalar(ty) {
+        let slot = f.slot(mut g, ty)
+        f.store(mut g, ty, subject, slot)
+        subject = slot
+    }
+    let after = f.label()
+    for arm in value.arms {
+        let next = f.label()
+        test(mut g, mut f, arm.pattern, ty, subject, next)
+        cleanup.open(mut f)
+        bind_parts(mut g, mut f, arm.pattern, ty, subject, own_parts)
+        statements.all(mut g, mut f, arm.body)
+        for result in arm.value {
+            cleanup.open(mut f)
+            if out == "" {
+                expressions.read(mut g, mut f, result)
+            } else {
+                expressions.write(mut g, mut f, result, out)
+            }
+            cleanup.close(mut g, mut f)
+        }
+        cleanup.close(mut g, mut f)
+        f.jump(after)
+        f.start(next)
+    }
+    // The checker made sure that one case fits.
+    f.end("unreachable")
+    f.start(after)
+}
+
+// Goes to `next` if the value doesn't fit the pattern.
+fn test(mut g: generator.Generator, mut f: writer.Writer, pattern: program.Pattern, ty: int, at: str, next: str) {
+    var fits = ""
+    match pattern {
+        program.Pattern.Any => return
+        program.Pattern.Bind(_) => return
+        program.Pattern.Int(number) => {
+            let value = f.load(g, ty, at)
+            fits = f.value("icmp eq {g.scalar(ty)} {value}, {number}")
+        }
+        program.Pattern.Bool(yes) => {
+            let value = f.load(g, ty, at)
+            fits = f.value("icmp eq i1 {value}, {yes}")
+        }
+        program.Pattern.Text(text) => {
+            let fixed = f.slot(mut g, types.STR)
+            f.store_text(mut g, text, fixed)
+            fits = helpers.equal(mut g, mut f, ty, at, fixed)
+        }
+        program.Pattern.Variant(variant, _) => {
+            if g.is_nullable(ty) {
+                let value = f.load(g, ty, at)
+                var word = "eq"
+                if variant == 0 {
+                    word = "ne"
+                }
+                fits = f.value("icmp {word} ptr {value}, null")
+            } else {
+                let tag = f.value("load i32, ptr {at}")
+                fits = f.value("icmp eq i32 {tag}, {variant}")
+            }
+        }
+    }
+    let good = f.label()
+    f.branch(fits, good, next)
+    f.start(good)
+    match pattern {
+        program.Pattern.Variant(variant, parts) => {
+            let places = parts_at(mut g, mut f, ty, variant, at)
+            for i in 0..parts.len() {
+                test(mut g, mut f, parts[i], places[i].ty, places[i].at, next)
+            }
+        }
+        _ => {}
+    }
+}
+
+struct PartAt {
+    ty: int
+    at: str
+}
+
+fn parts_at(mut g: generator.Generator, mut f: writer.Writer, ty: int, variant: int, at: str) -> List[PartAt] {
+    let nullable = g.is_nullable(ty)
+    var found = List[PartAt]()
+    for part in g.parts_of(ty, variant) {
+        var place = at.clone()
+        if not nullable {
+            place = f.offset(at, part.offset)
+        }
+        found.push(PartAt(ty: part.ty, at: place))
+    }
+    return found
+}
+
+// Gives the pattern's variables their values. With `own_parts`, parts without a name are freed.
+fn bind_parts(mut g: generator.Generator, mut f: writer.Writer, pattern: program.Pattern, ty: int, at: str, own_parts: bool) {
+    match pattern {
+        program.Pattern.Bind(id) => statements.bind(mut g, mut f, id, ty, at)
+        program.Pattern.Variant(variant, parts) => {
+            let places = parts_at(mut g, mut f, ty, variant, at)
+            for i in 0..parts.len() {
+                bind_parts(mut g, mut f, parts[i], places[i].ty, places[i].at, own_parts)
+            }
+        }
+        _ => {
+            if own_parts {
+                helpers.free(mut g, mut f, at, ty)
+            }
+        }
+    }
+}

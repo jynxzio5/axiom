@@ -117,7 +117,19 @@ pub extern "C" fn ax_print(text: &Text) {
 pub extern "C" fn ax_eprint(text: &Text) {
     flush();
     // One piece, so that the lines of several threads don't get mixed.
-    system::write_error(text![text.text(), "\n"].text().as_bytes());
+    let piece = text![text.text(), "\n"];
+    system::write_error(piece.text().as_bytes());
+    unsafe { crate::memory::ax_free(piece.items, piece.cap) };
+}
+
+/// Like `ax_print`, but without the line break.
+#[unsafe(no_mangle)]
+pub extern "C" fn ax_write(text: &Text) {
+    let mut output = OUTPUT.lock();
+    output.text.extend_from_slice(text.text().as_bytes());
+    if output.text.len() > FULL || *output.watched.get_or_insert_with(system::is_watched) {
+        output.send();
+    }
 }
 
 struct Input {
@@ -159,6 +171,23 @@ pub extern "C" fn ax_read_input(line: &mut Text) -> bool {
     let text = alloc::string::String::from_utf8_lossy(&bytes);
     *line = List::of(text.trim_end_matches(['\n', '\r']).as_bytes());
     true
+}
+
+/// Reads what is left of the input.
+#[unsafe(no_mangle)]
+pub extern "C" fn ax_read_rest(bytes: &mut List) {
+    flush();
+    let mut input = INPUT.lock();
+    let mut all = input.bytes[input.start..input.end].to_vec();
+    input.start = input.end;
+    loop {
+        let count = system::read_input(&mut input.bytes);
+        if count == 0 {
+            break;
+        }
+        all.extend_from_slice(&input.bytes[..count]);
+    }
+    *bytes = List::of(&all);
 }
 
 /// The words after the program's name, split as every Windows program splits them: a word with spaces stands in

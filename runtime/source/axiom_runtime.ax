@@ -1,0 +1,20 @@
+// The native library that is linked into every Axiom program.
+//
+// The compiler calls its functions by name: a `builtin fn` of the standard library such as `str.contains` is
+// `ax_str_contains` here, and every function whose name starts with `ax_` is visible to programs. Numbers and `bool` are
+// passed by value, everything else as an address. A function that returns a text or a list writes it to an address in a
+// hidden first parameter. All of this are the rules of every Axiom function.
+//
+// `axiom runtime runtime/source/axiom_runtime.ax` builds it. A program only gets the functions it uses.
+
+use hashes
+use memory
+use panics
+use pools
+use program
+use rows
+use show
+use sorting
+use text
+use threads
+use windowed

@@ -1,0 +1,306 @@
+// Statements. Every statement is a scope of its own for the values nobody gave a name.
+
+use check.program
+use check.types
+use codegen.cleanup
+use codegen.expressions
+use codegen.generator
+use codegen.helpers
+use codegen.layout
+use codegen.maps
+use codegen.matches
+use codegen.numbers
+use codegen.writer
+use syntax.ast
+
+pub fn all(mut g: generator.Generator, mut f: writer.Writer, block: List[program.Statement]) {
+    for statement in block {
+        cleanup.open(mut f)
+        one(mut g, mut f, statement)
+        cleanup.close(mut g, mut f)
+        // A variable outlives its statement: it is freed at the end of the block around it.
+        match statement {
+            program.Statement.Let(id, _) => cleanup.own_local(mut g, mut f, id)
+            _ => {}
+        }
+    }
+}
+
+// Statements with a scope of their own.
+fn block_of(mut g: generator.Generator, mut f: writer.Writer, block: List[program.Statement]) {
+    cleanup.open(mut f)
+    all(mut g, mut f, block)
+    cleanup.close(mut g, mut f)
+}
+
+fn one(mut g: generator.Generator, mut f: writer.Writer, statement: program.Statement) {
+    match statement {
+        program.Statement.Let(id, value) => declare(mut g, mut f, id, value)
+        program.Statement.Assign(tree) => assign(mut g, mut f, tree)
+        program.Statement.Return(value, _) => {
+            match value {
+                some(result) => give_back(mut g, mut f, result)
+                none => {
+                    cleanup.leave(mut g, mut f, 0)
+                    f.end("ret void")
+                }
+            }
+        }
+        program.Statement.If(tree) => choose(mut g, mut f, tree)
+        program.Statement.While(condition, body) => {
+            let head = f.label()
+            let inside = f.label()
+            let after = f.label()
+            f.start(head)
+            let holds = check(mut g, mut f, condition)
+            f.branch(holds, inside, after)
+            f.start(inside)
+            loop_body(mut g, mut f, body, head, after)
+            f.jump(head)
+            f.start(after)
+        }
+        program.Statement.ForRange(tree) => count_loop(mut g, mut f, tree)
+        program.Statement.ForList(tree) => list_loop(mut g, mut f, tree)
+        program.Statement.Break(_) => {
+            let last = f.loops[f.loops.len() - 1].clone()
+            cleanup.leave(mut g, mut f, last.depth)
+            f.jump(last.end)
+        }
+        program.Statement.Continue(_) => {
+            let last = f.loops[f.loops.len() - 1].clone()
+            cleanup.leave(mut g, mut f, last.depth)
+            f.jump(last.next)
+        }
+        program.Statement.Value(value) => {
+            match value.kind {
+                program.ValueKind.Match(taken) => matches.run(mut g, mut f, value, taken, "")
+                _ => {
+                    expressions.read(mut g, mut f, value)
+                }
+            }
+        }
+    }
+}
+
+fn choose(mut g: generator.Generator, mut f: writer.Writer, tree: program.If) {
+    let holds = check(mut g, mut f, tree.condition)
+    let yes = f.label()
+    let no = f.label()
+    let after = f.label()
+    if tree.otherwise.len() == 0 {
+        f.branch(holds, yes, after)
+    } else {
+        f.branch(holds, yes, no)
+    }
+    f.start(yes)
+    block_of(mut g, mut f, tree.then)
+    f.jump(after)
+    if tree.otherwise.len() > 0 {
+        f.start(no)
+        block_of(mut g, mut f, tree.otherwise)
+    }
+    f.start(after)
+}
+
+// The value of a condition.
+fn check(mut g: generator.Generator, mut f: writer.Writer, value: program.Value) -> str {
+    cleanup.open(mut f)
+    let result = expressions.read(mut g, mut f, value)
+    cleanup.close(mut g, mut f)
+    return result
+}
+
+fn declare(mut g: generator.Generator, mut f: writer.Writer, id: int, value: program.Value) {
+    let ty = f.ty(mut g, value.ty)
+    f.places[id].flag = ""
+    if f.places[id].kind == program.LocalKind.Borrowed and not g.is_scalar(ty) {
+        // Another name for something that exists.
+        f.places[id].at = expressions.read(mut g, mut f, value)
+        return
+    }
+    let slot = f.slot(mut g, ty)
+    expressions.write(mut g, mut f, value, slot)
+    f.places[id].at = slot
+}
+
+fn assign(mut g: generator.Generator, mut f: writer.Writer, tree: program.Assign) {
+    let ty = f.ty(mut g, tree.target.ty)
+    match tree.op {
+        some(op) => {
+            let change = expressions.read(mut g, mut f, tree.value)
+            let place = expressions.address(mut g, mut f, tree.target)
+            let old = f.load(g, ty, place)
+            let result = numbers.calculate(mut g, mut f, op, ty, old, change, tree.target.span.to(tree.value.span))
+            f.store(mut g, ty, result, place)
+            return
+        }
+        none => {}
+    }
+    let new = expressions.take(mut g, mut f, tree.value)
+    let held = expressions.hold(mut g, mut f, tree.value, new)
+    let at = expressions.address(mut g, mut f, tree.target)
+    cleanup.release(mut f, held)
+    let flag = match tree.target.kind {
+        program.ValueKind.Local(id) => f.places[id].flag.clone()
+        _ => ""
+    }
+    // `x = y` for plain data: both may be the same memory, which is fine for a flat copy.
+    if flag == "" {
+        helpers.free(mut g, mut f, at, ty)
+        f.store(mut g, ty, new, at)
+        return
+    }
+    let there = f.value("load i1, ptr {flag}")
+    let after = f.when(there)
+    helpers.free(mut g, mut f, at, ty)
+    f.start(after)
+    f.store(mut g, ty, new, at)
+    f.line("store i1 true, ptr {flag}")
+}
+
+fn give_back(mut g: generator.Generator, mut f: writer.Writer, value: program.Value) {
+    let result = expressions.take(mut g, mut f, value)
+    if value.ty == types.NEVER {
+        f.end("unreachable")
+        return
+    }
+    let scalar = g.scalar(f.result)
+    if f.result == types.UNIT {
+        cleanup.leave(mut g, mut f, 0)
+        f.end("ret void")
+    } else if scalar != "" {
+        cleanup.leave(mut g, mut f, 0)
+        f.end("ret {scalar} {result}")
+    } else {
+        f.store(mut g, f.result, result, "%out")
+        cleanup.leave(mut g, mut f, 0)
+        f.end("ret void")
+    }
+}
+
+fn loop_body(mut g: generator.Generator, mut f: writer.Writer, body: List[program.Statement], next: str, end: str) {
+    f.loops.push(writer.Loop(next: next.clone(), end: end.clone(), depth: f.scopes.len()))
+    block_of(mut g, mut f, body)
+    f.loops.pop()
+}
+
+fn count_loop(mut g: generator.Generator, mut f: writer.Writer, tree: program.ForRange) {
+    let ty = f.ty(mut g, tree.ends[0].ty)
+    let scalar = g.scalar(ty)
+    let first = expressions.read(mut g, mut f, tree.ends[0])
+    let last = expressions.read(mut g, mut f, tree.ends[1])
+    let slot = f.slot(mut g, ty)
+    f.places[tree.local].at = slot.clone()
+    f.places[tree.local].flag = ""
+    f.line("store {scalar} {first}, ptr {slot}")
+    let head = f.label()
+    let inside = f.label()
+    let next = f.label()
+    let after = f.label()
+    f.start(head)
+    let i = f.value("load {scalar}, ptr {slot}")
+    let more = numbers.compare(mut g, mut f, ast.BinaryOp.Less, ty, i, last)
+    f.branch(more, inside, after)
+    f.start(inside)
+    loop_body(mut g, mut f, tree.body, next, after)
+    f.start(next)
+    // Can't overflow: the number was smaller than the end.
+    let old = f.value("load {scalar}, ptr {slot}")
+    let new = f.value("add {scalar} {old}, 1")
+    f.line("store {scalar} {new}, ptr {slot}")
+    f.jump(head)
+    f.start(after)
+}
+
+// The body of a loop over values in memory. The variable gets the one at `at`.
+fn item_body(mut g: generator.Generator, mut f: writer.Writer, tree: program.ForList, ty: int, at: str, next: str, end: str) {
+    f.loops.push(writer.Loop(next: next.clone(), end: end.clone(), depth: f.scopes.len()))
+    cleanup.open(mut f)
+    bind(mut g, mut f, tree.local, ty, at)
+    all(mut g, mut f, tree.body)
+    cleanup.close(mut g, mut f)
+    f.loops.pop()
+}
+
+fn list_loop(mut g: generator.Generator, mut f: writer.Writer, tree: program.ForList) {
+    let list_ty = f.ty(mut g, tree.items.ty)
+    let item = g.types.item(list_ty)
+    if item == types.ANY {
+        map_loop(mut g, mut f, tree, list_ty)
+        return
+    }
+    var list = ""
+    if tree.taken {
+        list = expressions.take(mut g, mut f, tree.items)
+    } else {
+        list = expressions.read(mut g, mut f, tree.items)
+    }
+    let data = f.load_pointer(list)
+    let len = f.load_i64(list, layout.LEN)
+    let counter = f.stack(8, 8)
+    let size = g.size(item)
+    f.store_i64("0", counter, 0)
+    if tree.taken {
+        // The scope of the statement frees what is left of the list.
+        let rest = writer.Rest(list: list, next: counter.clone(), ty: list_ty)
+        cleanup.own_it(mut f, writer.Owned.Rest(rest))
+    }
+    let head = f.label()
+    let inside = f.label()
+    let after = f.label()
+    f.start(head)
+    let i = f.load_i64(counter, 0)
+    let more = f.value("icmp slt i64 {i}, {len}")
+    f.branch(more, inside, after)
+    f.start(inside)
+    // Counted before the body runs: this item belongs to the variable now, the rest to the list.
+    let next = f.value("add i64 {i}, 1")
+    f.store_i64(next, counter, 0)
+    let at = f.item(data, i, size)
+    item_body(mut g, mut f, tree, item, at, head, after)
+    f.jump(head)
+    f.start(after)
+}
+
+// Goes over the entries of a map and leaves out its gaps.
+fn map_loop(mut g: generator.Generator, mut f: writer.Writer, tree: program.ForList, ty: int) {
+    let map = expressions.read(mut g, mut f, tree.items)
+    let list = maps.places(mut g, mut f, map, ty)
+    let data = f.load_pointer(list.at)
+    let len = f.load_i64(list.at, layout.LEN)
+    let size = g.size(list.ty)
+    let counter = f.stack(8, 8)
+    f.store_i64("0", counter, 0)
+    let head = f.label()
+    let inside = f.label()
+    let found = f.label()
+    let after = f.label()
+    f.start(head)
+    let i = f.load_i64(counter, 0)
+    let more = f.value("icmp slt i64 {i}, {len}")
+    f.branch(more, inside, after)
+    f.start(inside)
+    let next = f.value("add i64 {i}, 1")
+    f.store_i64(next, counter, 0)
+    let at = f.item(data, i, size)
+    let entry = maps.entry(mut g, mut f, at, list.ty)
+    f.branch(entry.taken, found, head)
+    f.start(found)
+    item_body(mut g, mut f, tree, f.places[tree.local].ty, entry.at, head, after)
+    f.jump(head)
+    f.start(after)
+}
+
+// Gives a variable the value at `at`: taken over, copied or borrowed, as the checker decided.
+pub fn bind(mut g: generator.Generator, mut f: writer.Writer, id: int, ty: int, at: str) {
+    f.places[id].flag = ""
+    if f.places[id].kind == program.LocalKind.Borrowed and not g.is_scalar(ty) {
+        f.places[id].at = at.clone()
+        return
+    }
+    let slot = f.slot(mut g, ty)
+    let value = f.load(g, ty, at)
+    f.store(mut g, ty, value, slot)
+    f.places[id].at = slot
+    cleanup.own_local(mut g, mut f, id)
+}

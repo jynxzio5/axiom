@@ -1,0 +1,100 @@
+// Starts other programs: itself, with other arguments.
+
+use std.env
+use std.fs
+use std.io
+use std.process
+use std.thread
+
+// What the program does when it was started by itself.
+fn other(args: List[str]) {
+    match args[0] {
+        "echo" => {
+            print("{args}")
+            let input = io.read_bytes()
+            eprint("{input.len()} bytes, folder {fs.exists("other.txt")}, {env.variable("colour").unwrap_or("none")}")
+            env.exit(7)
+        }
+        "lines" => {
+            for i in 0..3 {
+                print("line {i}")
+                thread.sleep(20)
+            }
+            io.write("no break")
+        }
+        "much" => {
+            // More than fits into a pipe, on both of them.
+            for i in 0..20000 {
+                print("output {i}")
+                eprint("error {i}")
+            }
+        }
+        "long" => thread.sleep(60000)
+        "first" => {
+            print("{io.read_line().unwrap_or("nothing")}")
+            io.write("rest: {io.read_bytes().len()}\n")
+        }
+        _ => panic("unknown")
+    }
+}
+
+fn show(result: Result[process.Output, process.Error]) {
+    match result {
+        ok(output) => io.write("{output.code}\n{output.text}{output.errors}")
+        err(error) => print("{error}".replace(env.program(), "this program"))
+    }
+}
+
+fn main() {
+    let args = env.args()
+    if args.len() > 0 {
+        other(args)
+        return
+    }
+    let me = env.program()
+    show(process.command(me, ["echo", "", "a b", "say \"hi\"", "back\\slash\\", "end \\", "\\\"", "a\tb", "é😀", "%PATH%", "^&|<>"]).output())
+    show(process.command(me, ["echo"]).with_input("héllo").with_variable("Colour", "blue").output())
+    match fs.create_folder("there") {
+        _ => {}
+    }
+    match fs.write_text("there/other.txt", "") {
+        _ => {}
+    }
+    show(process.command(me, ["echo"]).with_folder("there").output())
+    show(process.command(me, ["first"]).with_input("one\r\ntwo\nthree").output())
+    show(process.command("no_such_program", ["x"]).output())
+    show(process.command(me, ["long"]).with_time_limit(50).output())
+    show(process.command(me, ["first"]).with_time_limit(60000).output())
+    match process.command(me, ["much"]).output() {
+        ok(output) => print("{output.text.len()} {output.errors.len()} {output.text.ends_with("output 19999\n")}")
+        err(error) => print("{error}")
+    }
+    match process.command(me, ["lines"]).run() {
+        ok(code) => print("\nended with {code}")
+        err(error) => print("{error}")
+    }
+    match process.command(me, ["lines"]).start() {
+        ok(running) => {
+            var program = running
+            while true {
+                match program.read_line() {
+                    some(line) => print("read {line}")
+                    none => break
+                }
+            }
+            print("ended with {program.wait()}")
+        }
+        err(error) => print("{error}")
+    }
+    match process.command(me, ["long"]).start() {
+        ok(running) => {
+            running.stop()
+            print("stopped")
+        }
+        err(error) => print("{error}")
+    }
+    let codes = thread.map([1, 2, 3, 4, 5, 6, 7, 8], fn(i: int) -> int {
+        return process.command(me, ["echo", "{i}"]).output().expect("it can be started").code
+    })
+    print("{codes}")
+}

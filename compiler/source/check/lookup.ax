@@ -1,0 +1,348 @@
+// Finds out what names stand for inside functions.
+
+use check.checker
+use check.closures
+use check.constants
+use check.creation
+use check.library
+use check.matches
+use check.names
+use check.program
+use check.scope
+use check.suggestions
+use check.types
+use check.written
+use diagnostics.source
+use syntax.ast
+
+// The variants that have a name of their own, in the order of their enums.
+const SHORT = "some none ok err"
+
+// The place of a short variant in `SHORT`, or -1.
+pub fn short_variant(name: str) -> int {
+    return match name {
+        "some" => 0
+        "none" => 1
+        "ok" => 2
+        "err" => 3
+        _ => -1
+    }
+}
+
+// The enum of a short variant.
+pub fn enum_of_short(c: checker.Checker, short: int) -> int {
+    if short < 2 {
+        return c.types.option
+    }
+    return c.types.outcome
+}
+
+// A name that stands alone.
+pub fn name(mut c: checker.Checker, mut f: scope.Scope, word: str, want: int, span: source.Span) -> program.Value {
+    let id = f.find(word)
+    if id >= 0 {
+        return closures.variable(mut c, mut f, id, span)
+    }
+    if c.at_cursor(word) {
+        names.fit_scope(mut c, f, want)
+        return c.failed(span)
+    }
+    match c.lookup(f.module, word) {
+        some(found) => {
+            c.note(span, names.of(found))
+            return definition(mut c, f, found, word, want, span)
+        }
+        none => {}
+    }
+    let short = short_variant(word)
+    if short >= 0 {
+        let owner = enum_of_short(c, short)
+        c.note(span, names.Meaning.Variant(owner, short % 2))
+        return creation.variant_name(mut c, mut f, no_type(owner), short % 2, want, span)
+    }
+    if not reports_short_variant(mut c, f, word, want, span) {
+        unknown(mut c, f, word, span)
+    }
+    return c.failed(span)
+}
+
+// Something that is declared outside of functions, used as a value.
+pub fn definition(mut c: checker.Checker, f: scope.Scope, found: checker.Definition, word: str, want: int, span: source.Span) -> program.Value {
+    match found {
+        checker.Definition.Constant(index) => return constants.value(mut c, index, span)
+        checker.Definition.Function(id) => return function(mut c, id, want, span)
+        _ => {
+            c.words("type-mismatch", span, "`{word}` is a type, not a value", "create a value of it, such as `{word}(...)`")
+            return c.failed(span)
+        }
+    }
+}
+
+// A function used as a value.
+fn function(mut c: checker.Checker, id: int, want: int, span: source.Span) -> program.Value {
+    if c.program.functions[id].source >= 0 {
+        let wrong = "`{c.program.functions[id].name}` returns a borrow, so it can only be called directly"
+        c.words("borrow", span, wrong, "write a small function that returns a `.clone()` and pass that one")
+        return c.failed(span)
+    }
+    let wanted = wanted_modes(c, want)
+    var modes = List[ast.Mode]()
+    var params = List[int]()
+    for i in 0..c.program.functions[id].params.len() {
+        let ty = c.program.functions[id].params[i].ty
+        var mode = c.program.functions[id].params[i].mode
+        if i < wanted.len() and closures.same_mode(mut c, wanted[i], mode, ty) {
+            mode = wanted[i]
+        }
+        modes.push(mode)
+        params.push(ty)
+    }
+    let result = c.program.functions[id].result
+    let external = c.program.functions[id].is_external()
+    let ty = c.types.add(types.Kind.Function(types.Function(external: external, modes: modes, params: params, result: result)))
+    var slots = types.open_slots(c.program.functions[id].generics.len())
+    if want != types.ANY {
+        c.types.unify(ty, mut slots, want)
+    }
+    if slots.contains(types.ANY) {
+        let wrong = "it isn't clear for which types `{c.program.functions[id].name}` is meant here"
+        c.words("type-mismatch", span, wrong, "write a function without type parameters that calls it, and pass that one")
+        return c.failed(span)
+    }
+    let filled = c.types.replace(ty, slots)
+    return program.leaf(program.ValueKind.Function(id, slots), filled, span)
+}
+
+// How the parameters of a wanted function are passed. Empty when no function is wanted.
+pub fn wanted_modes(c: checker.Checker, want: int) -> List[ast.Mode] {
+    return match c.types.kinds[want] {
+        types.Kind.Function(f) => f.modes.clone()
+        _ => List[ast.Mode]()
+    }
+}
+
+// Reports an unknown name that is a variant of the type that is wanted here. Returns whether it is one.
+pub fn reports_short_variant(mut c: checker.Checker, f: scope.Scope, word: str, want: int, span: source.Span) -> bool {
+    let i = matches.find_variant(c, want, word)
+    if i < 0 {
+        return false
+    }
+    let path = matches.variant_text(c, f.module, c.types.def(want), i)
+    c.change("unknown-name", span, "there is no `{word}` here; the variant is written `{path}`", span, path)
+    return true
+}
+
+// Reports a name that means nothing here.
+pub fn unknown(mut c: checker.Checker, f: scope.Scope, word: str, span: source.Span) {
+    if c.syntax_errors.len() > 0 {
+        return
+    }
+    if f.closure != none and f.declaring == word and not ["assert", "len", "HashSet", "Set", "set", "range", "input", "readline"].contains(word) {
+        let fix = "declare `fn {word}(...)` outside of this function, with what it needs as parameters"
+        c.words("unknown-name", span, "a closure can't use itself, it is only finished after its `}}`", fix)
+        return
+    }
+    let wrong = "there is no `{word}` here"
+    let fix = match word {
+        "assert" => "write `if not (condition) {{ panic(\"what is wrong\") }}`"
+        "len" => "the length is a method: write `xs.len()`"
+        "HashSet" => "use a `Map[T, bool]` and ask it with `contains(key)`"
+        "Set" => "use a `Map[T, bool]` and ask it with `contains(key)`"
+        "set" => "use a `Map[T, bool]` and ask it with `contains(key)`"
+        "range" => "a range is written `0..n`"
+        "input" => "write `use std.io` at the top of the file and call `io.read_line()`"
+        "readline" => "write `use std.io` at the top of the file and call `io.read_line()`"
+        "self" => "only functions inside a type with `self` as their first parameter have it"
+        _ => ""
+    }
+    if fix != "" {
+        c.words("unknown-name", span, wrong, fix)
+    } else if library.is_public(word) {
+        c.change("unknown-name", span, wrong, written.top_of(span), "use std.{word}\n")
+    } else {
+        let found = suggestions.closest(word, known_names(c, f))
+        c.unknown(span, wrong, found, "declare it first, such as with `let {word} = ...`, or correct the name")
+    }
+}
+
+fn known_names(c: checker.Checker, f: scope.Scope) -> List[str] {
+    var known = "{SHORT} true false {types.BUILTIN}".split(" ")
+    for visible in f.scopes {
+        for one in visible {
+            known.push(one.name.clone())
+        }
+    }
+    for entry in c.modules[f.module].names {
+        known.push(entry.key.clone())
+    }
+    for entry in c.modules[checker.PRELUDE].names {
+        if entry.value.public {
+            known.push(entry.key.clone())
+        }
+    }
+    known.sort()
+    return known
+}
+
+// Whether an expression names a type, as in `List[int]` or `shapes.Circle`.
+pub fn names_type(c: checker.Checker, f: scope.Scope, tree: ast.Expr) -> bool {
+    match tree.kind {
+        ast.ExprKind.Name(word) => {
+            if f.find(word) >= 0 {
+                return false
+            }
+            if types.is_builtin(word) or types.basic(word) != types.ANY or c.type_named(f.module, word) >= 0 {
+                return true
+            }
+            for generic in f.generics {
+                if generic.name == word {
+                    return true
+                }
+            }
+            return false
+        }
+        ast.ExprKind.Member(of, word) => {
+            match of[0].kind {
+                ast.ExprKind.Name(module) => {
+                    let target = module_named(c, f, module)
+                    if target < 0 {
+                        return false
+                    }
+                    return match c.modules[target].names.get(word.text) {
+                        some(found) => is_type(found.definition)
+                        none => false
+                    }
+                }
+                _ => return false
+            }
+        }
+        ast.ExprKind.Index(of, _) => return names_type(c, f, of[0])
+        ast.ExprKind.Type(_) => return true
+        _ => return false
+    }
+}
+
+fn is_type(definition: checker.Definition) -> bool {
+    return match definition {
+        checker.Definition.Type(_) => true
+        _ => false
+    }
+}
+
+pub fn all_types(c: checker.Checker, f: scope.Scope, trees: List[ast.Expr]) -> bool {
+    for tree in trees {
+        if not names_type(c, f, tree) {
+            return false
+        }
+    }
+    return true
+}
+
+// The module with this name here, or -1. A variable hides a module.
+pub fn module_named(c: checker.Checker, f: scope.Scope, word: str) -> int {
+    if f.find(word) >= 0 {
+        return -1
+    }
+    return c.module_used(f.module, word)
+}
+
+// Reads an expression as a type.
+fn as_type(tree: ast.Expr) -> Option[ast.Type] {
+    match tree.kind {
+        ast.ExprKind.Name(word) => {
+            let path = [ast.Name(text: word.clone(), span: tree.span)]
+            return some(ast.Type(kind: ast.TypeKind.Named(path, List[ast.Type]()), span: tree.span))
+        }
+        ast.ExprKind.Member(of, word) => {
+            var path = plain_path(as_type(of[0])?)?
+            path.push(word.clone())
+            return some(ast.Type(kind: ast.TypeKind.Named(path, List[ast.Type]()), span: tree.span))
+        }
+        ast.ExprKind.Index(of, items) => {
+            let path = plain_path(as_type(of[0])?)?
+            var args = List[ast.Type]()
+            for item in items {
+                args.push(as_type(item)?)
+            }
+            return some(ast.Type(kind: ast.TypeKind.Named(path, args), span: tree.span))
+        }
+        ast.ExprKind.Type(ty) => return some(ty.clone())
+        _ => return none
+    }
+}
+
+// The names of a type without arguments.
+fn plain_path(ty: ast.Type) -> Option[List[ast.Name]] {
+    match ty.kind {
+        ast.TypeKind.Named(path, args) => {
+            if args.len() == 0 {
+                return some(path.clone())
+            }
+        }
+        _ => {}
+    }
+    return none
+}
+
+// The type that an expression names, or `ANY` when it can't be read as a type.
+pub fn written_type(mut c: checker.Checker, f: scope.Scope, tree: ast.Expr) -> int {
+    return match as_type(tree) {
+        some(ty) => written.resolve(mut c, f.module, f.generics, ty)
+        none => types.ANY
+    }
+}
+
+// A struct or enum that an expression names.
+pub struct TypeName {
+    // Or -1.
+    pub id: int
+    // The type arguments, if they are written.
+    pub args: List[int]
+
+    // The type arguments as far as they are known.
+    pub fn slots(self, count: int) -> List[int] {
+        if self.args.len() == 0 {
+            return types.open_slots(count)
+        }
+        return self.args.clone()
+    }
+}
+
+// A struct or enum without written type arguments.
+pub fn no_type(id: int) -> TypeName {
+    return TypeName(id: id, args: List[int]())
+}
+
+pub fn type_name(mut c: checker.Checker, f: scope.Scope, tree: ast.Expr) -> TypeName {
+    var definition = Option[checker.Definition].none
+    match tree.kind {
+        ast.ExprKind.Index(_, _) => {
+            let ty = written_type(mut c, f, tree)
+            return TypeName(id: c.types.def(ty), args: c.types.arguments(ty))
+        }
+        ast.ExprKind.Name(word) => {
+            definition = c.lookup(f.module, word)
+            match definition {
+                some(found) => c.note(tree.span, names.of(found))
+                none => {}
+            }
+        }
+        ast.ExprKind.Member(of, word) => {
+            match of[0].kind {
+                ast.ExprKind.Name(module) => {
+                    let target = c.module_used(f.module, module)
+                    if target >= 0 {
+                        c.note(of[0].span, names.Meaning.Module(target))
+                        definition = c.lookup_in(f.module, target, word)
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    return match definition {
+        some(checker.Definition.Type(id)) => no_type(id)
+        _ => no_type(-1)
+    }
+}

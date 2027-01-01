@@ -5,8 +5,10 @@ use std.fs
 pub const PRELUDE_PATH = "std/prelude.ax"
 
 // The modules programs may use: single files in `std/`, and packages with a folder of their own in `packages/`.
-const SINGLE = "env fs io json thread unicode"
+const SINGLE = "env fs io json process thread unicode"
 const PACKAGES = "http net ui"
+// Only for other files of the library, like the parts of a package.
+const PRIVATE = "system"
 
 pub struct Text {
     pub path: str
@@ -38,13 +40,13 @@ pub struct Library {
         var path = "std/{name}.ax"
         if PACKAGES.split(" ").contains(parts[0]) {
             path = "packages/{parts[0]}/{parts[parts.len() - 1]}.ax"
-        } else if not SINGLE.split(" ").contains(name) {
+        } else if not SINGLE.split(" ").contains(name) and name != PRIVATE {
             return none
         }
         if parts.len() > 2 or parts.len() == 2 and parts[0] == parts[1] {
             return none
         }
-        return some(Text(path: path, text: self.read(path)?))
+        return some(Text(path: path.clone(), text: self.read(path)?))
     }
 }
 
@@ -52,8 +54,17 @@ pub fn public_modules() -> List[str] {
     return "{SINGLE} {PACKAGES}".split(" ")
 }
 
+// Whether this is a module that programs may use: `json` for `use std.json`.
 pub fn is_public(name: str) -> bool {
     return public_modules().contains(name)
+}
+
+// The public module through which a program reaches this one.
+pub fn way_to(module: str) -> str {
+    if module == PRIVATE {
+        return "fs"
+    }
+    return module.split(".")[0].clone()
 }
 
 // The module in a file of the library: `json` for `std/json.ax`. Empty for other files.

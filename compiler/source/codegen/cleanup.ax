@@ -1,0 +1,95 @@
+// What a function has to free, and where.
+
+use check.program
+use codegen.generator
+use codegen.helpers
+use codegen.writer
+
+pub fn open(mut f: writer.Writer) {
+    f.scopes.push(List[writer.Cleanup]())
+}
+
+// Ends the innermost scope and frees what belongs to it.
+pub fn close(mut g: generator.Generator, mut f: writer.Writer) {
+    if not f.ended {
+        leave(mut g, mut f, f.scopes.len() - 1)
+    }
+    f.scopes.pop()
+}
+
+pub fn own_it(mut f: writer.Writer, own what: writer.Owned) -> int {
+    f.cleanups += 1
+    let last = f.scopes.len() - 1
+    f.scopes[last].push(writer.Cleanup(id: f.cleanups, what: what))
+    return f.cleanups
+}
+
+// Makes the function free a value at the end of the scope, if it owns memory. Returns a number for `release`, or 0.
+pub fn own_value(mut g: generator.Generator, mut f: writer.Writer, at: str, ty: int) -> int {
+    if not g.owns_memory(ty) {
+        return 0
+    }
+    return own_it(mut f, writer.Owned.Value(writer.Kept(at: at.clone(), ty: ty, flag: "")))
+}
+
+// The value belongs to something else from here on.
+pub fn release(mut f: writer.Writer, id: int) {
+    if id == 0 {
+        return
+    }
+    for s in 0..f.scopes.len() {
+        for i in 0..f.scopes[s].len() {
+            if f.scopes[s][i].id == id {
+                f.scopes[s].remove(i)
+                return
+            }
+        }
+    }
+}
+
+// Makes the function free a variable, unless it was moved by then.
+pub fn own_local(mut g: generator.Generator, mut f: writer.Writer, id: int) {
+    let ty = f.places[id].ty
+    if f.places[id].kind != program.LocalKind.Owned or not g.owns_memory(ty) {
+        return
+    }
+    if f.places[id].moved {
+        let flag = f.stack(1, 1)
+        f.line("store i1 true, ptr {flag}")
+        f.places[id].flag = flag
+    }
+    let kept = writer.Kept(at: f.places[id].at.clone(), ty: ty, flag: f.places[id].flag.clone())
+    own_it(mut f, writer.Owned.Value(kept))
+}
+
+// Frees everything in the scopes from `depth` on, without closing them.
+pub fn leave(mut g: generator.Generator, mut f: writer.Writer, depth: int) {
+    if f.ended {
+        return
+    }
+    var all = List[writer.Owned]()
+    var s = f.scopes.len() - 1
+    while s >= depth {
+        var i = f.scopes[s].len() - 1
+        while i >= 0 {
+            all.push(f.scopes[s][i].what.clone())
+            i -= 1
+        }
+        s -= 1
+    }
+    for owned in all {
+        match owned {
+            writer.Owned.Value(kept) => {
+                if kept.flag == "" {
+                    helpers.free(mut g, mut f, kept.at, kept.ty)
+                } else {
+                    let there = f.value("load i1, ptr {kept.flag}")
+                    let after = f.when(there)
+                    helpers.free(mut g, mut f, kept.at, kept.ty)
+                    f.start(after)
+                }
+            }
+            writer.Owned.Rest(rest) => helpers.free_rest(mut g, mut f, rest)
+        }
+    }
+}

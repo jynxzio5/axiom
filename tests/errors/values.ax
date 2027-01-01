@@ -1,0 +1,45 @@
+// Values that don't fit where they stand.
+struct Name {
+    text: str
+}
+
+fn own_text(text: str) -> str from text {
+    let own_one = "{text}!"
+    return own_one
+}
+
+fn new_text(text: str) -> str from text {
+    return "{text}!"
+}
+
+fn missing(list: List[int]) -> Result[int, str] {
+    let first = list.get(0)?
+    return ok(first)
+}
+
+fn missing_too(list: List[int]) -> int {
+    return list.get(0)?
+}
+
+fn main() {
+    let _ = 5
+    var _ = 6
+    let _ = missing([1])
+    var list = [1, 2]
+    list += 3
+    var name = Name(text: "a")
+    name += 1
+    var text = "a"
+    text += "b"
+    text.push("c")
+    text.append("c")
+    for i in "a".."b" {
+        print("{i}")
+    }
+    for i in name..name {
+        print("{i}")
+    }
+    let names = [Name(text: "a")]
+    let first = unsafe names.ptr().read()
+    print("{list} {text} {missing_too(list)}")
+}

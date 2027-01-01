@@ -1,0 +1,286 @@
+// Functions without a body in the standard library. The small ones are written in place, the others are calls of the
+// runtime: `str.contains` is `ax_str_contains`.
+
+use check.types
+use codegen.expressions
+use codegen.generator
+use codegen.helpers
+use codegen.layout
+use codegen.maps
+use codegen.numbers
+use codegen.pools
+use codegen.raw
+use codegen.threads
+use codegen.writer
+use syntax.ast
+
+// Runtime functions that can stop the program and therefore get the place of the call.
+const WITH_PLACE = "str.repeat panic launch each"
+
+// Calls the function `name`. A result that doesn't fit into a register is written to `out`.
+pub fn call(mut g: generator.Generator, mut f: writer.Writer, name: str, args: List[int], params: List[generator.Param], values: List[str], result: int, out: str, place: str) -> str {
+    if g.runtime {
+        match raw.function(mut g, mut f, name, args, values, result, out) {
+            some(found) => return found.clone()
+            none => {}
+        }
+    }
+    let words = name.split(".")
+    let last = words[words.len() - 1].clone()
+    if words.len() == 2 {
+        match words[0] {
+            "float" => {
+                let known = float_method(mut g, mut f, last, values)
+                if known != "" {
+                    return known
+                }
+            }
+            "List" => return list_method(mut g, mut f, last, args, values, result, out, place)
+            "Pool" => return pools.method(mut g, mut f, last, args[0], values, out, place)
+            "Cell" => return threads.method(mut g, mut f, last, args, values, result, out, place)
+            "Ptr" => return ptr_method(mut g, mut f, last, args[0], values, out)
+            _ => {}
+        }
+    }
+    match name {
+        "reason" => {
+            f.store_empty(mut g, types.STR, out)
+            if maps.can_show(g, args[0]) {
+                helpers.show_bytes(mut g, mut f, out, ": ")
+                helpers.show(mut g, mut f, out, args[0], values[0])
+            }
+            return ""
+        }
+        "hash_of" => return maps.hash_of(mut g, mut f, args[0], values[0])
+        "str.len" => return f.load_i64(values[0], layout.LEN)
+        _ => {}
+    }
+    match threads.function(mut g, mut f, name, args, values, out, place) {
+        some(found) => return found.clone()
+        none => {}
+    }
+    if WITH_PLACE.split(" ").contains(name) {
+        return runtime(mut g, mut f, name, params, values, result, out, place)
+    }
+    return runtime(mut g, mut f, name, params, values, result, out, "")
+}
+
+// Calls the runtime function for a `builtin fn`.
+fn runtime(mut g: generator.Generator, mut f: writer.Writer, name: str, params: List[generator.Param], values: List[str], result: int, out: str, place: str) -> str {
+    let symbol = "ax_{name.replace(".", "_")}"
+    let scalar = g.scalar(result)
+    var kinds = List[str]()
+    var list = List[str]()
+    if scalar == "" {
+        kinds.push("ptr")
+        list.push("ptr {out}")
+    }
+    for i in 0..params.len() {
+        var kind = writer.param_type(g, params[i])
+        if kind == "i1" {
+            kind = "i1 zeroext"
+        }
+        list.push("{kind} {values[i]}")
+        kinds.push(kind)
+    }
+    if place != "" {
+        kinds.push("ptr")
+        list.push("ptr {place}")
+    }
+    if result == types.NEVER {
+        g.declare_with(symbol, "void", kinds.join(", "), "#1")
+        f.line("call void @{symbol}({list.join(", ")})")
+        return "0"
+    }
+    if scalar == "" or result == types.UNIT {
+        g.declare(symbol, "void", kinds.join(", "))
+        f.line("call void @{symbol}({list.join(", ")})")
+        return "0"
+    }
+    var given = scalar
+    if given == "i1" {
+        given = "zeroext i1"
+    }
+    g.declare(symbol, given, kinds.join(", "))
+    return f.value("call {given} @{symbol}({list.join(", ")})")
+}
+
+// Functions LLVM knows itself; empty for others.
+fn float_method(mut g: generator.Generator, mut f: writer.Writer, name: str, values: List[str]) -> str {
+    if name == "is_nan" {
+        return f.value("fcmp uno double {values[0]}, {values[0]}")
+    }
+    if name == "ln" {
+        return numbers.intrinsic(mut g, mut f, "log", "double", "double", values)
+    }
+    if ["sqrt", "floor", "ceil", "round", "pow", "exp", "sin", "cos", "tan", "atan2"].contains(name) {
+        return numbers.intrinsic(mut g, mut f, name, "double", "double", values)
+    }
+    return ""
+}
+
+// Makes room for one more item and returns the address of the items.
+fn reserve(mut g: generator.Generator, mut f: writer.Writer, list: str, size: int) -> str {
+    let len = f.load_i64(list, layout.LEN)
+    let cap = f.load_i64(list, layout.CAP)
+    let full = f.value("icmp eq i64 {len}, {cap}")
+    let after = f.when(full)
+    g.declare("ax_list_reserve", "void", "ptr, i64")
+    f.line("call void @ax_list_reserve(ptr {list}, i64 {size})")
+    f.start(after)
+    return f.load_pointer(list)
+}
+
+fn move_bytes(mut g: generator.Generator, mut f: writer.Writer, to: str, from: str, count: str, size: int) {
+    g.declare("llvm.memmove.p0.p0.i64", "void", "ptr, ptr, i64, i1")
+    let bytes = f.value("mul i64 {count}, {size}")
+    f.line("call void @llvm.memmove.p0.p0.i64(ptr {to}, ptr {from}, i64 {bytes}, i1 false)")
+}
+
+fn list_method(mut g: generator.Generator, mut f: writer.Writer, name: str, args: List[int], values: List[str], result: int, out: str, place: str) -> str {
+    let item = args[0]
+    let list = values[0].clone()
+    let size = g.size(item)
+    match name {
+        "len" => return f.load_i64(list, layout.LEN)
+        "push" => {
+            let items = reserve(mut g, mut f, list, size)
+            let len = f.load_i64(list, layout.LEN)
+            let at = f.item(items, len, size)
+            f.store(mut g, item, values[1], at)
+            let more = f.value("add i64 {len}, 1")
+            f.store_i64(more, list, layout.LEN)
+        }
+        "pop" => return pop(mut g, mut f, list, item, result, out)
+        "insert" => {
+            let len = f.load_i64(list, layout.LEN)
+            let after = f.value("add i64 {len}, 1")
+            expressions.check_index(mut g, mut f, values[1], after, place)
+            let items = reserve(mut g, mut f, list, size)
+            let at = f.item(items, values[1], size)
+            let next = f.item(at, "1", size)
+            let count = f.value("sub i64 {len}, {values[1]}")
+            move_bytes(mut g, mut f, next, at, count, size)
+            f.store(mut g, item, values[2], at)
+            f.store_i64(after, list, layout.LEN)
+        }
+        "remove" => {
+            let len = f.load_i64(list, layout.LEN)
+            expressions.check_index(mut g, mut f, values[1], len, place)
+            let items = f.load_pointer(list)
+            let at = f.item(items, values[1], size)
+            let removed = pools.hand_over(mut g, mut f, item, at, out)
+            let less = f.value("sub i64 {len}, 1")
+            let next = f.item(at, "1", size)
+            let count = f.value("sub i64 {less}, {values[1]}")
+            move_bytes(mut g, mut f, at, next, count, size)
+            f.store_i64(less, list, layout.LEN)
+            return removed
+        }
+        "clear" => helpers.clear(mut g, mut f, list, item)
+        "swap" => {
+            let len = f.load_i64(list, layout.LEN)
+            expressions.check_index(mut g, mut f, values[1], len, place)
+            expressions.check_index(mut g, mut f, values[2], len, place)
+            let items = f.load_pointer(list)
+            let a = f.item(items, values[1], size)
+            let b = f.item(items, values[2], size)
+            let x = f.slot(mut g, item)
+            let y = f.slot(mut g, item)
+            threads.move_value(mut g, mut f, item, a, x)
+            threads.move_value(mut g, mut f, item, b, y)
+            threads.move_value(mut g, mut f, item, y, a)
+            threads.move_value(mut g, mut f, item, x, b)
+        }
+        "ptr" => {
+            let items = f.load_pointer(list)
+            let nothing = g.nothing()
+            let empty = f.value("icmp eq ptr {items}, null")
+            return f.value("select i1 {empty}, ptr {nothing}, ptr {items}")
+        }
+        "sort" => {
+            if item == types.STR {
+                sort_by_texts(mut g, mut f, list, list, size)
+            } else {
+                g.declare("ax_sort_numbers", "void", "ptr, i64")
+                f.line("call void @ax_sort_numbers(ptr {list}, i64 {number_kind(mut g, item)})")
+            }
+        }
+        "sort_with" => {
+            if args[1] == types.STR {
+                sort_by_texts(mut g, mut f, list, values[1], size)
+            } else {
+                g.declare("ax_sort_by_numbers", "void", "ptr, ptr, i64, i64")
+                f.line("call void @ax_sort_by_numbers(ptr {list}, ptr {values[1]}, i64 {number_kind(mut g, args[1])}, i64 {size})")
+            }
+        }
+        _ => panic("the compiler doesn't know List.{name}")
+    }
+    return "0"
+}
+
+fn sort_by_texts(mut g: generator.Generator, mut f: writer.Writer, list: str, texts: str, size: int) {
+    g.declare("ax_sort_by_texts", "void", "ptr, ptr, i64")
+    f.line("call void @ax_sort_by_texts(ptr {list}, ptr {texts}, i64 {size})")
+}
+
+// What the runtime's `sorting.rs` has to know about a type of numbers.
+fn number_kind(mut g: generator.Generator, ty: int) -> int {
+    let size = match g.size(ty) {
+        1 => 0
+        2 => 1
+        4 => 2
+        _ => 3
+    }
+    if types.is_signed(ty) {
+        return size + 4
+    }
+    if types.is_int(ty) {
+        return size
+    }
+    return size + 8
+}
+
+fn pop(mut g: generator.Generator, mut f: writer.Writer, list: str, item: int, result: int, wanted: str) -> str {
+    let size = g.size(item)
+    let nullable = g.is_nullable(result)
+    var out = wanted.clone()
+    if out == "" {
+        out = f.slot(mut g, result)
+    }
+    var offset = 0
+    if nullable {
+        f.line("store ptr null, ptr {out}")
+    } else {
+        f.line("store i32 1, ptr {out}")
+        offset = g.parts_of(result, 0)[0].offset
+    }
+    let len = f.load_i64(list, layout.LEN)
+    let some_items = f.value("icmp ne i64 {len}, 0")
+    let after = f.when(some_items)
+    let less = f.value("sub i64 {len}, 1")
+    f.store_i64(less, list, layout.LEN)
+    let items = f.load_pointer(list)
+    let at = f.item(items, less, size)
+    let value = f.load(g, item, at)
+    let to = f.offset(out, offset)
+    f.store(mut g, item, value, to)
+    if not nullable {
+        f.line("store i32 0, ptr {out}")
+    }
+    f.start(after)
+    return f.load(g, result, out)
+}
+
+fn ptr_method(mut g: generator.Generator, mut f: writer.Writer, name: str, item: int, values: List[str], out: str) -> str {
+    match name {
+        "read" => return pools.hand_over(mut g, mut f, item, values[0], out)
+        "write" => {
+            f.store(mut g, item, values[1], values[0])
+            return "0"
+        }
+        "offset" => return f.value("getelementptr [{g.size(item)} x i8], ptr {values[0]}, i64 {values[1]}")
+        "address" => return f.value("ptrtoint ptr {values[0]} to i64")
+        _ => panic("the compiler doesn't know Ptr.{name}")
+    }
+}

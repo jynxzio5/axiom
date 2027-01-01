@@ -1,0 +1,146 @@
+// Habits from other languages: the text changes of the message must give the right program.
+
+use setup
+use std.json
+use std.thread
+
+struct Habit {
+    foreign: str
+    own_form: str
+}
+
+fn in_main(line: str) -> str {
+    return "fn main() {{\n    {line}\n}}\n"
+}
+
+fn habit(foreign: str, own_form: str) -> Habit {
+    return Habit(foreign: in_main(foreign), own_form: in_main(own_form))
+}
+
+fn habits() -> List[Habit] {
+    return [
+        habit("i++", "i += 1"),
+        habit("i--", "i -= 1"),
+        habit("let x: int = 5", "let x = 5"),
+        habit("var xs: List[int] = []", "var xs = List[int]()"),
+        habit("let mut x = 5", "var x = 5"),
+        habit("const X = 5", "let X = 5"),
+        habit("let u = new User(name: a)", "let u = User(name: a)"),
+        habit("let u = User {{ name: a, age: 3 }}", "let u = User(name: a, age: 3)"),
+        habit("let t = f\"{{x}}\"", "let t = \"{{x}}\""),
+        habit("let t = `a ${{x}}`", "let t = \"a {{x}}\""),
+        habit("print('a')", "print(\"a\")"),
+        habit("let f = x as float", "let f = float(x)"),
+        habit("panic!(\"no\")", "panic(\"no\")"),
+        habit("let a = b;", "let a = b"),
+        habit("if a && b {{\n    }}", "if a and b {{\n    }}"),
+        habit("x = x * 2", "x *= 2"),
+        habit("match a {{\n        1 -> f()\n    }}", "match a {{\n        1 => f()\n    }}"),
+        habit("# note", "// note"),
+        habit("let f = fn(x: int) -> int => x + 1", "let f = fn(x: int) -> int {{ return x + 1 }}"),
+        habit("let f = fn(x: int) -> int => {{ return x }}", "let f = fn(x: int) -> int {{ return x }}"),
+        habit("let f = fn(x: int): int {{ return x }}", "let f = fn(x: int) -> int {{ return x }}"),
+        habit("let f = fn(xs: T) -> U from xs {{ return xs }}", "let f = fn(xs: T) -> U {{ return xs }}"),
+        habit("fn inner(x: int) -> int {{\n        return x\n    }}", "let inner = fn(x: int) -> int {{\n        return x\n    }}"),
+        habit("let a = \"b\" in c and d", "let a = c.contains(\"b\") and d"),
+        habit("let a = d not in e.f", "let a = not e.f.contains(d)"),
+        habit("let maze = \"#..\n.#.\n..#\"", "let maze = \"#..\\n.#.\\n..#\""),
+        Habit(foreign: "fn f() -> void {{\n}}\n", own_form: "fn f() {{\n}}\n"),
+        Habit(foreign: "struct A {{\n    x: int = 5\n}}\n", own_form: "struct A {{\n    x: int\n}}\n"),
+    ]
+}
+
+// Forms without a short fix are explained, but only once.
+fn without_edits() -> List[str] {
+    return [
+        "try {{\n        f()\n    }}",
+        "let x = a ? 1 : 2",
+        "for (i, x) in xs {{\n    }}",
+        "for i, x in xs {{\n    }}",
+        "while let some(x) = f() {{\n    }}",
+        "if let some(x) = f() {{\n    }}",
+        "let y = xs.map(|x| x)",
+        "let y = xs.map(x => x)",
+        "let y = xs.map((a, b) => a)",
+        "let y = lambda a: a",
+        "let y = {{\"a\": 1}}",
+        "let y = [\"a\": 1]",
+        "for k, v in m {{\n    }}",
+        "let page = \"<html>\n<a href=\"x\">\n</html>\"\nlet b = ;",
+        "let page = \"\"\"\n<a href=\"x\">\n\"\"\"\nlet b = ;",
+        "let a = \"abc\nlet b = \"def\"",
+    ]
+}
+
+fn messages(s: setup.Setup, folder: str, name: str, text: str) -> List[json.Value] {
+    setup.write("{folder}/{name}.ax", text)
+    return setup.parsed(s.axiom(folder, ["check", "--json", "{name}.ax"]).text).list().expect("messages are a list")
+}
+
+// Where a place is in the text, in bytes.
+fn offset(text: str, line: int, column: int) -> int {
+    let lines = text.split("\n")
+    var at = 0
+    for i in 0..line - 1 {
+        at += lines[i].len() + 1
+    }
+    let characters = text[at..text.len()].chars()
+    for i in 0..column - 1 {
+        at += characters[i].len()
+    }
+    return at
+}
+
+pub struct Change {
+    start: int
+    end: int
+    text: str
+}
+
+fn changed(text: str, edits: List[json.Value]) -> str {
+    var changes = List[Change]()
+    for edit in edits {
+        let start = offset(text, setup.number_of(edit, "line"), setup.number_of(edit, "column"))
+        var end = start
+        if not setup.member(edit, "empty").bool().expect("`empty` is true or false") {
+            // The last character belongs to the part that is replaced.
+            end = offset(text, setup.number_of(edit, "end_line"), setup.number_of(edit, "end_column") + 1)
+        }
+        changes.push(Change(start: start, end: end, text: setup.text_of(edit, "text")))
+    }
+    changes.sort_by(fn(change: Change) -> int { return -change.start })
+    var result = text.clone()
+    for change in changes {
+        result = "{result[0..change.start]}{change.text}{result[change.end..result.len()]}"
+    }
+    return result
+}
+
+pub fn all(s: setup.Setup) -> List[str] {
+    let folder = s.folder("fixes")
+    var numbers = List[int]()
+    let known = habits()
+    let others = without_edits()
+    for i in 0..known.len() + others.len() {
+        numbers.push(i)
+    }
+    return setup.all_of(thread.map(numbers, fn(i: int) -> List[str] {
+        var text = ""
+        if i < known.len() {
+            text = known[i].foreign.clone()
+        } else {
+            text = in_main(others[i - known.len()])
+        }
+        let found = messages(s, folder, "habit{i}", text)
+        if found.len() != 1 {
+            return ["{found.len()} messages for\n{text}{found}"]
+        }
+        if i < known.len() {
+            let repaired = changed(text, setup.list_of(found[0], "edits"))
+            if repaired != known[i].own_form {
+                return ["the fix for\n{text}gives\n{repaired}"]
+            }
+        }
+        return List[str]()
+    }))
+}

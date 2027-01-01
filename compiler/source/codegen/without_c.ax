@@ -1,0 +1,48 @@
+// What takes the place of parts of the C library in a program that doesn't start it.
+//
+// Microsoft's math functions report results such as infinity to the C library, which needs large parts of it and crashes
+// when it isn't started. Without C code nobody wants to hear of it, so these only pass the result on.
+
+pub fn text() -> str {
+    let huge = "0x7FF0000000000000"
+    let lowest = "0xFFF0000000000000"
+    // No special versions for computers with FMA, whose results can differ in the last digit.
+    var ir = ["\n$__use_fma3_lib = comdat any\n@__use_fma3_lib = global i32 0, comdat\n"]
+    // `pow` uses these. The first three give a result with the sign, the others have it already.
+    ir.push(with_sign("__math_oflow", huge, lowest))
+    ir.push(with_sign("__math_divzero", huge, lowest))
+    ir.push(with_sign("__math_uflow", "0.0", "-0.0"))
+    ir.push(function("double", "__math_invalid", "double", "  ret double 0x7FF8000000000000\n"))
+    for name in ["__math_check_oflow", "__math_check_uflow"] {
+        ir.push(function("double", name, "double %result", "  ret double %result\n"))
+    }
+    // `tan` and `atan2` also set flags of the processor that nobody reads.
+    ir.push(function("void", "_set_statfp", "i64", "  ret void\n"))
+    // And the others these. There is a second version of each for FMA. `%bits` is the result.
+    for fma in ["", "_fma"] {
+        ir.push(reports("", fma, "double", "i64", "  %part = or i64 %bits, 0\n", 2251799813685248))
+        ir.push(reports("f", fma, "float", "i32", "  %part = trunc i64 %bits to i32\n", 4194304))
+    }
+    // C functions such as `qsort` name this for exceptions of C++, which never happen here. The real one brings large
+    // parts of the C library with it, and those bring a second `_set_statfp`.
+    ir.push(function("void", "__CxxFrameHandler3", "", "  unreachable\n"))
+    return ir.join("")
+}
+
+// As a `comdat`, the linker leaves out what isn't used.
+fn function(result: str, name: str, params: str, body: str) -> str {
+    return "\n${name} = comdat any\ndefine {result} @{name}({params}) #0 comdat {{\n{body}}}\n"
+}
+
+fn with_sign(name: str, plus: str, minus: str) -> str {
+    let body = "  %plus = icmp eq i32 %sign, 0\n  %result = select i1 %plus, double {plus}, double {minus}\n  ret double %result\n"
+    return function("double", name, "i32 %sign", body)
+}
+
+fn reports(float_word: str, fma: str, number: str, whole: str, short: str, quiet: int) -> str {
+    let back = "  %result = bitcast {whole} %all to {number}\n  ret {number} %result\n"
+    let params = "ptr, i32, i64 %bits, i32, i32, i32, {number}, {number}, i32"
+    let first = function(number, "_handle_error{float_word}{fma}", params, "{short}  %all = or {whole} %part, 0\n{back}")
+    let second = function(number, "_handle_nan{float_word}{fma}", "i64 %bits", "{short}  %all = or {whole} %part, {quiet}\n{back}")
+    return "{first}{second}"
+}

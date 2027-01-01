@@ -1,0 +1,561 @@
+// Collects everything a program needs, once each: functions with their type arguments, fixed texts, helpers for each
+// type, and declarations of runtime and C functions.
+
+use check.program
+use check.types
+use codegen.layout
+use codegen.units
+use diagnostics.source
+use syntax.ast
+
+// What the compiler writes for each type.
+pub enum Helper {
+    // `(value)`
+    Free
+    // `(items, from, to)`: frees some items of a list.
+    FreeItems
+    // `(out, value)`
+    Copy
+    // `(a, b) -> i1`
+    Equal
+    // `(text, value)`: adds the value to a text.
+    Show
+    // `(hash, value) -> hash`
+    Hash
+
+    pub fn name(self) -> str {
+        return match self {
+            Helper.Free => "free"
+            Helper.FreeItems => "free items"
+            Helper.Copy => "copy"
+            Helper.Equal => "equal"
+            Helper.Show => "show"
+            Helper.Hash => "hash"
+        }
+    }
+}
+
+// The functions behind a closure.
+pub enum Piece {
+    Code
+    // `(env)`
+    Free
+    // `(env) -> env`
+    Copy
+
+    pub fn name(self) -> str {
+        return match self {
+            Piece.Code => "Code"
+            Piece.Free => "Free"
+            Piece.Copy => "Copy"
+        }
+    }
+}
+
+// A function other functions need, written later. Lists are type arguments.
+pub enum Work {
+    Instance(int, List[int])
+    Helper(Helper, int)
+    // A function that builds an enum value.
+    Constructor(int, int)
+    // A function with a name as a value: it gets an environment and ignores it.
+    Plain(int, List[int])
+    // With the type arguments of the function around the closure.
+    Closure(Piece, int, List[int])
+    // What C calls when it gets an `extern fn`.
+    Callback(int, List[int])
+}
+
+pub struct Todo {
+    pub work: Work
+    pub symbol: str
+}
+
+pub struct Param {
+    pub mode: ast.Mode
+    pub ty: int
+}
+
+// A function without its body.
+pub struct Signature {
+    pub name: str
+    pub module: int
+    pub kind: program.FunctionKind
+    pub params: List[Param]
+    pub names: List[str]
+    pub result: int
+    // The parameter that the result borrows from, or -1.
+    pub source: int
+    pub span: source.Span
+}
+
+// A closure without its body.
+pub struct Closure {
+    pub params: List[Param]
+    pub result: int
+    // The locals that hold what it uses from outside, and their types.
+    pub captures: List[int]
+    pub types: List[int]
+    pub span: source.Span
+}
+
+// The method of a type.
+pub struct Method {
+    pub symbol: str
+    // Whether it is part of the standard library and gets the place of the call.
+    pub library: bool
+}
+
+pub struct Generator {
+    pub types: types.Types
+    pub files: source.Files
+    pub modules: List[program.Module]
+    pub functions: List[Signature]
+    pub closures: List[Closure]
+    pub parts: units.Parts
+    // The function that is being written has type arguments, or is a helper for a type.
+    pub generic: bool
+    // This is the runtime itself: its numbers wrap around, and programs call its functions that start with `ax_`.
+    pub runtime: bool
+    pub todo: List[Todo]
+    pub libraries: List[str]
+    layouts: Map[int, layout.Layout]
+    declared: Map[str, bool]
+    fixed_texts: Map[str, str]
+    names: Map[str, str]
+    taken: Map[str, bool]
+
+    // ---- types
+
+    pub fn scalar(self, ty: int) -> str {
+        return layout.scalar(self.types, ty)
+    }
+
+    // The LLVM type with which a value is handed around: a number, or its address.
+    pub fn handed(self, ty: int) -> str {
+        let scalar = layout.scalar(self.types, ty)
+        if scalar == "" {
+            return "ptr"
+        }
+        return scalar
+    }
+
+    pub fn is_scalar(self, ty: int) -> bool {
+        return layout.scalar(self.types, ty) != ""
+    }
+
+    pub fn is_nullable(self, ty: int) -> bool {
+        return layout.is_nullable(self.types, ty)
+    }
+
+    pub fn layout(mut self, ty: int) -> layout.Layout {
+        return layout.of(mut self.types, mut self.layouts, ty)
+    }
+
+    pub fn size(mut self, ty: int) -> int {
+        return layout.of(mut self.types, mut self.layouts, ty).size
+    }
+
+    // The fields of a struct, or the values of an enum's variant.
+    pub fn parts_of(mut self, ty: int, variant: int) -> List[layout.Part] {
+        return layout.parts(mut self.types, mut self.layouts, ty, variant)
+    }
+
+    pub fn slot(mut self, item: int) -> layout.Slot {
+        return layout.slot(mut self.types, mut self.layouts, item)
+    }
+
+    pub fn environment(mut self, all: List[int]) -> layout.Placed {
+        return layout.environment(mut self.types, mut self.layouts, all)
+    }
+
+    // Whether a value owns memory.
+    pub fn owns_memory(mut self, ty: int) -> bool {
+        return not self.types.is_copy(ty)
+    }
+
+    pub fn is_struct(self, ty: int) -> bool {
+        let id = self.types.def(ty)
+        return id >= 0 and not self.types.defs[id].is_enum
+    }
+
+    pub fn is_enum(self, ty: int) -> bool {
+        let id = self.types.def(ty)
+        return id >= 0 and self.types.defs[id].is_enum
+    }
+
+    pub fn show_all(self, all: List[int]) -> str {
+        var shown = List[str]()
+        for ty in all {
+            shown.push(self.types.show(ty))
+        }
+        return shown.join(", ")
+    }
+
+    // The parameters with the type arguments filled in.
+    pub fn fill(mut self, params: List[Param], args: List[int]) -> List[Param] {
+        var filled = List[Param]()
+        for param in params {
+            filled.push(Param(mode: param.mode, ty: self.types.replace(param.ty, args)))
+        }
+        return filled
+    }
+
+    // ---- what the program consists of
+
+    pub fn define(mut self, own symbol: str, own result: str, own params: str, own body: str) {
+        self.parts.functions.push(units.Definition(symbol: symbol, result: result, params: params, body: body, generic: self.generic))
+    }
+
+    fn global(mut self, symbol: str, value: str) {
+        self.parts.globals.push(units.Named(symbol: symbol.clone(), text: "{symbol} = {value}"))
+    }
+
+    fn global_once(mut self, symbol: str, value: str) {
+        if not self.names.contains(symbol) {
+            self.names.set(symbol.clone(), symbol.clone())
+            self.global(symbol, value)
+        }
+    }
+
+    pub fn has_name(self, key: str) -> bool {
+        return self.names.contains(key)
+    }
+
+    // In the runtime, a name that no program has.
+    fn own_name(self, name: str) -> str {
+        if self.runtime {
+            return "runtime {name}"
+        }
+        return name.clone()
+    }
+
+    // The symbol of something that programs don't see and that has a simple name.
+    fn hidden(self, name: str) -> str {
+        if self.runtime {
+            return "@\"runtime {name}\""
+        }
+        return "@{name}"
+    }
+
+    // Memory of the runtime that exists as long as the program, at first zeros. Returns its symbol.
+    pub fn kept(mut self, name: str, size: int) -> str {
+        let symbol = self.hidden("kept {name}")
+        self.kept_as(symbol, size)
+        return symbol
+    }
+
+    pub fn kept_as(mut self, symbol: str, size: int) {
+        self.global_once(symbol, "private global [{size} x i8] zeroinitializer, align 16")
+    }
+
+    // The symbol for something that is written later. `key` is different for everything there is.
+    fn symbol(mut self, own key: str, wanted: str, own work: Work) -> str {
+        match self.names.get(key) {
+            some(name) => return name.clone()
+            none => {}
+        }
+        var name = self.own_name(wanted)
+        var number = 2
+        while self.taken.contains(name) {
+            name = "{wanted} {number}"
+            number += 1
+        }
+        let symbol = "@\"{name}\""
+        self.taken.set(name, true)
+        self.names.set(key, symbol.clone())
+        self.todo.push(Todo(work: work, symbol: symbol.clone()))
+        return symbol
+    }
+
+    fn instance_name(self, id: int, args: List[int]) -> str {
+        var module = self.modules[self.functions[id].module].name.clone()
+        if module == "" {
+            module = "main"
+        }
+        if args.len() == 0 {
+            return "{module}.{self.functions[id].name}"
+        }
+        return "{module}.{self.functions[id].name}[{self.show_all(args)}]"
+    }
+
+    // Whether programs call this function of the runtime.
+    pub fn is_exported(self, id: int) -> bool {
+        return self.functions[id].name.starts_with(EXPORTED)
+    }
+
+    // The symbol of a function written in Axiom.
+    pub fn instance(mut self, id: int, args: List[int]) -> str {
+        let key = "fn {id} {args}"
+        match self.names.get(key) {
+            some(name) => return name.clone()
+            none => {}
+        }
+        if self.runtime and self.is_exported(id) {
+            let symbol = "@{self.functions[id].name}"
+            self.names.set(key, symbol.clone())
+            self.todo.push(Todo(work: Work.Instance(id, args.clone()), symbol: symbol.clone()))
+            return symbol
+        }
+        return self.symbol(key, self.instance_name(id, args), Work.Instance(id, args.clone()))
+    }
+
+    pub fn helper(mut self, helper: Helper, ty: int) -> str {
+        let key = "{helper.name()} {ty}"
+        match self.names.get(key) {
+            some(name) => return name.clone()
+            none => {}
+        }
+        return self.symbol(key, "{helper.name()} {self.types.show(ty)}", Work.Helper(helper, ty))
+    }
+
+    pub fn constructor(mut self, ty: int, variant: int) -> str {
+        return self.symbol("new {variant} {ty}", "new {self.types.show(ty)} {variant}", Work.Constructor(ty, variant))
+    }
+
+    // The symbol of a function that is used as a value.
+    pub fn function_value(mut self, id: int, args: List[int]) -> str {
+        let name = self.instance_name(id, args)
+        match self.functions[id].kind.clone() {
+            program.FunctionKind.C(library) => {
+                let params = self.functions[id].params.clone()
+                return self.c_function(self.functions[id].name.clone(), library, params, self.functions[id].result)
+            }
+            program.FunctionKind.Callback => return self.symbol("callback {id}", "callback {name}", Work.Callback(id, args.clone()))
+            _ => return self.symbol("plain {id} {args}", "plain {name}", Work.Plain(id, args.clone()))
+        }
+    }
+
+    // The symbol of a part of a closure.
+    pub fn closure(mut self, piece: Piece, number: int, args: List[int]) -> str {
+        let name = "closure {self.files.start_of(self.closures[number].span)} {piece.name()} [{self.show_all(args)}]"
+        return self.symbol("closure {number} {piece.name()} {args}", name, Work.Closure(piece, number, args.clone()))
+    }
+
+    // The table at the start of a closure's environment: how to free it and how to copy it.
+    pub fn closure_table(mut self, number: int, args: List[int]) -> str {
+        let free = self.closure(Piece.Free, number, args)
+        let copy = self.closure(Piece.Copy, number, args)
+        let key = "table {free}"
+        match self.names.get(key) {
+            some(name) => return name.clone()
+            none => {}
+        }
+        let name = self.hidden("table.{self.names.len()}")
+        self.global(name, "private unnamed_addr constant [2 x ptr] [ptr {free}, ptr {copy}]")
+        self.names.set(key, name.clone())
+        return name
+    }
+
+    // The method a type has under this name.
+    pub fn method(mut self, ty: int, name: str) -> Option[Method] {
+        let id = self.types.def(ty)
+        if id < 0 {
+            return none
+        }
+        let function = self.types.defs[id].method(name)
+        if function < 0 {
+            return none
+        }
+        let args = self.types.arguments(ty)
+        return some(Method(symbol: self.instance(function, args), library: self.in_library(function)))
+    }
+
+    // Declares the runtime's random number that every hash starts with.
+    pub fn seed(mut self) {
+        self.global_once("@ax_seed", "external global i64")
+    }
+
+    // Library functions get the place of their call as a hidden last parameter, so that a bug is reported in the
+    // program and not in the library.
+    pub fn in_library(self, id: int) -> bool {
+        return self.modules[self.functions[id].module].library
+    }
+
+    pub fn declare(mut self, name: str, result: str, params: str) {
+        self.declare_with(name, result, params, "nounwind")
+    }
+
+    pub fn declare_with(mut self, name: str, result: str, params: str, attributes: str) {
+        if not self.declared.contains(name) {
+            self.declared.set(name.clone(), true)
+            self.parts.declarations.push(units.Named(symbol: "@{name}", text: "declare {result} @{name}({params}) {attributes}"))
+        }
+    }
+
+    // Declares a C function and returns its symbol.
+    pub fn c_function(mut self, name: str, library: str, params: List[Param], result: int) -> str {
+        if not self.libraries.contains(library) {
+            self.libraries.push(library.clone())
+        }
+        let signature = self.c_signature(params, result)
+        self.declare(name, signature.result, signature.params.join(", "))
+        return "@{name}"
+    }
+
+    // How a value travels to C and back: as a number, or an empty text for its address. A struct of 1, 2, 4 or 8 bytes
+    // is a number, too.
+    pub fn travels(mut self, ty: int) -> str {
+        let scalar = self.scalar(ty)
+        if scalar == "i1" {
+            return "i1 zeroext"
+        }
+        if scalar != "" {
+            return scalar
+        }
+        return match self.size(ty) {
+            1 => "i8"
+            2 => "i16"
+            4 => "i32"
+            8 => "i64"
+            _ => ""
+        }
+    }
+
+    pub fn c_signature(mut self, params: List[Param], result: int) -> CSignature {
+        var word = self.travels(result)
+        if result == types.UNIT or result == types.NEVER {
+            word = "void"
+        } else if word == "i1 zeroext" {
+            word = "zeroext i1"
+        }
+        var list = List[str]()
+        let hidden = word == ""
+        if hidden {
+            word = "void"
+            list.push("ptr")
+        }
+        for param in params {
+            var travels = self.travels(param.ty)
+            if param.mode == ast.Mode.Mut or travels == "" {
+                travels = "ptr"
+            }
+            list.push(travels)
+        }
+        return CSignature(result: word, params: list, hidden: hidden)
+    }
+
+    // ---- fixed texts
+
+    // The address of the bytes of a text.
+    pub fn fixed(mut self, text: str) -> str {
+        match self.fixed_texts.get(text) {
+            some(name) => return name.clone()
+            none => {}
+        }
+        let name = self.hidden("text.{self.fixed_texts.len()}")
+        self.global(name, "private unnamed_addr constant [{text.len()} x i8] c\"{escaped(text)}\", align 1")
+        self.fixed_texts.set(text.clone(), name.clone())
+        return name
+    }
+
+    // A fixed text that ends with a zero, for messages.
+    pub fn message(mut self, text: str) -> str {
+        return self.fixed("{text}\0")
+    }
+
+    // `main.ax:12:9`
+    pub fn place(mut self, span: source.Span) -> str {
+        return self.message("{self.files.files[span.file].path}:{self.files.start_of(span)}")
+    }
+
+    // Zeros that empty lists point to when C asks for their address.
+    pub fn nothing(mut self) -> str {
+        let symbol = self.hidden("nothing")
+        self.global_once(symbol, "private constant [16 x i8] zeroinitializer, align 16")
+        return symbol
+    }
+}
+
+// How a C function is called with the rules of 64-bit Windows: a struct of 1, 2, 4 or 8 bytes travels as a number, a
+// larger one by address, and a large result is written to an address in the first parameter.
+pub struct CSignature {
+    pub result: str
+    pub params: List[str]
+    // The result is written to the address in the first parameter.
+    pub hidden: bool
+}
+
+// How the names of the runtime's functions start that programs call.
+pub const EXPORTED = "ax_"
+
+const DIGITS = "0123456789ABCDEF"
+
+// A number with this many hexadecimal digits.
+pub fn hexadecimal(number: u64, count: int) -> str {
+    var digits = List[str]()
+    for i in 0..count {
+        let digit = int((number >> u64(4 * (count - 1 - i))) & 15)
+        digits.push(DIGITS[digit..digit + 1].clone())
+    }
+    return digits.join("")
+}
+
+// A text as LLVM reads it.
+fn escaped(text: str) -> str {
+    let bytes = text.bytes()
+    var pieces = List[str]()
+    var start = 0
+    for i in 0..bytes.len() {
+        let byte = int(bytes[i])
+        // `@` starts a name in LLVM IR, and `units.ax` looks for names.
+        if byte < 32 or byte == 34 or byte == 64 or byte == 92 or byte >= 127 {
+            if i > start {
+                pieces.push(text[start..i].clone())
+            }
+            pieces.push("\\{hexadecimal(u64(byte), 2)}")
+            start = i + 1
+        }
+    }
+    if start == 0 {
+        return text.clone()
+    }
+    if bytes.len() > start {
+        pieces.push(text[start..bytes.len()].clone())
+    }
+    return pieces.join("")
+}
+
+pub fn new_generator(p: program.Program, known: types.Types, files: source.Files) -> Generator {
+    var functions = List[Signature]()
+    for f in p.functions {
+        var names = List[str]()
+        for param in f.params {
+            names.push(param.name.clone())
+        }
+        functions.push(Signature(name: f.name.clone(), module: f.module, kind: f.kind.clone(), params: params_of(f.params), names: names, result: f.result, source: f.source, span: f.span))
+    }
+    var closures = List[Closure]()
+    for closure in p.closures {
+        var captured = List[int]()
+        for id in closure.captures {
+            captured.push(closure.body.locals[id].ty)
+        }
+        closures.push(Closure(params: params_of(closure.params), result: closure.result, captures: closure.captures.clone(), types: captured, span: closure.span))
+    }
+    return Generator(
+        types: known.clone(),
+        files: files.clone(),
+        modules: p.modules.clone(),
+        functions: functions,
+        closures: closures,
+        parts: units.no_parts(),
+        generic: false,
+        runtime: false,
+        todo: List[Todo](),
+        libraries: List[str](),
+        layouts: Map[int, layout.Layout](),
+        declared: Map[str, bool](),
+        fixed_texts: Map[str, str](),
+        names: Map[str, str](),
+        taken: Map[str, bool](),
+    )
+}
+
+fn params_of(params: List[program.Param]) -> List[Param] {
+    var found = List[Param]()
+    for param in params {
+        found.push(Param(mode: param.mode, ty: param.ty))
+    }
+    return found
+}

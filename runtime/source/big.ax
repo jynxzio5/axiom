@@ -1,0 +1,139 @@
+// Whole numbers of any size, for the few numbers with a point that need them: 32 bits in each item, the lowest first.
+
+const BITS = 32
+const LOW = u64(4294967295)
+const NINE_DIGITS = 1000000000
+
+pub fn of(number: u64) -> List[u64] {
+    var big = List[u64]()
+    add_item(mut big, number)
+    return big
+}
+
+fn add_item(mut big: List[u64], own rest: u64) {
+    var left = rest
+    while left != 0 {
+        big.push(left & LOW)
+        left = left >> 32
+    }
+}
+
+// Multiplies with a number of up to 32 bits and adds another one.
+pub fn times(mut big: List[u64], factor: u64, plus: u64) {
+    var carry = plus
+    for i in 0..big.len() {
+        let product = big[i] * factor + carry
+        big[i] = product & LOW
+        carry = product >> 32
+    }
+    add_item(mut big, carry)
+}
+
+// Multiplies with 10 to the power of `count`.
+pub fn times_ten(mut big: List[u64], count: int) {
+    var left = count
+    while left >= 9 {
+        times(mut big, u64(NINE_DIGITS), 0)
+        left -= 9
+    }
+    for _ in 0..left {
+        times(mut big, 10, 0)
+    }
+}
+
+// Multiplies with 2 to the power of `count`.
+pub fn double(mut big: List[u64], count: int) {
+    times(mut big, u64(1) << u64(count % BITS), 0)
+    if big.len() == 0 {
+        return
+    }
+    var moved = List[u64]()
+    for _ in 0..count / BITS {
+        moved.push(0)
+    }
+    for item in big {
+        moved.push(item)
+    }
+    big = moved
+}
+
+// Divides by 2 to the power of `count`, to the nearest whole number; a half goes to the even one.
+pub fn halve(mut big: List[u64], count: int) {
+    let whole = count / BITS
+    let part = u64(count % BITS)
+    // The bits that go away: the highest of them, and whether there are others.
+    var half = false
+    var more = false
+    for i in 0..big.len().min(whole + 1) {
+        var gone = big[i]
+        var top = u64(1) << 31
+        if i == whole {
+            gone = gone & ((u64(1) << part) - 1)
+            top = (u64(1) << part) >> 1
+        }
+        if i == whole - 1 and part == 0 or i == whole and part > 0 {
+            half = (gone & top) != 0
+            gone = gone & (top - 1)
+        }
+        more = more or gone != 0
+    }
+    var left = List[u64]()
+    for i in whole..big.len().max(whole) {
+        var item = big[i] >> part
+        if i + 1 < big.len() {
+            item = item | ((big[i + 1] << (32 - part)) & LOW)
+        }
+        left.push(item)
+    }
+    big = without_zeros(left)
+    if half and (more or big.len() > 0 and big[0] % 2 == 1) {
+        if big.len() == 0 {
+            big.push(1)
+        } else {
+            times(mut big, 1, 1)
+        }
+    }
+}
+
+fn without_zeros(own big: List[u64]) -> List[u64] {
+    var short = big
+    while short.len() > 0 and short[short.len() - 1] == 0 {
+        short.pop()
+    }
+    return short
+}
+
+// Negative, 0 or positive.
+pub fn compare(a: List[u64], b: List[u64]) -> int {
+    if a.len() != b.len() {
+        return a.len() - b.len()
+    }
+    for i in 0..a.len() {
+        let at = a.len() - 1 - i
+        if a[at] < b[at] {
+            return -1
+        }
+        if a[at] > b[at] {
+            return 1
+        }
+    }
+    return 0
+}
+
+// The decimal digits, nine in each item, the lowest first.
+pub fn decimal(own big: List[u64]) -> List[int] {
+    var rest = big
+    var parts = List[int]()
+    while rest.len() > 0 {
+        var left = u64(0)
+        for i in 0..rest.len() {
+            let at = rest.len() - 1 - i
+            let all = (left << 32) | rest[at]
+            rest[at] = all / u64(NINE_DIGITS)
+            left = all % u64(NINE_DIGITS)
+        }
+        parts.push(int(left))
+        rest = without_zeros(rest)
+    }
+    return parts
+}

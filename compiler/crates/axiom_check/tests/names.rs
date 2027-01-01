@@ -36,7 +36,7 @@ fn inspect(path: &str, text: &str, folder: &Path) -> (SourceMap, FileId, Inspect
     };
     let (main, library) = match axiom_check::library_module_at(path) {
         Some("prelude") => (sources.add("", "fn main() {\n}\n"), vec![(path.to_string(), text.to_string())]),
-        Some(module) => (sources.add("", format!("use std.{}\nfn main() {{\n}}\n", module.split('.').next().unwrap())), vec![(path.to_string(), text.to_string())]),
+        Some(module) => (sources.add("", format!("use std.{}\nfn main() {{\n}}\n", axiom_check::way_to_library_module(module))), vec![(path.to_string(), text.to_string())]),
         None => (sources.add(path, text), Vec::new()),
     };
     let (inspection, messages) = axiom_check::inspect(&mut sources, main, path, library, &mut load);
@@ -92,7 +92,7 @@ fn editors_get_the_same_messages() {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let mut sources = SourceMap::new();
         let main = sources.add(&name, &text);
-        let (_, expected) = axiom_check::check(&mut sources, main, &mut |module| read(&folder.join(format!("{module}.ax"))).map(|text| (module.to_string(), text)));
+        let (_, expected) = axiom_check::check(&mut sources, main, &mut |module| read(&folder.join(format!("{}.ax", module.replace('.', "/")))).map(|text| (module.to_string(), text)));
         let (others, _, _, found) = inspect(&name, &text, &folder);
         // Only the paths of modules are written differently here.
         let all = |sources: &SourceMap, messages: &[Diagnostic]| messages.iter().map(|m| (sources.range(m.span), m.code, m.wrong.replace(&folder.display().to_string(), ""), m.edits.len())).collect::<Vec<_>>();

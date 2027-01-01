@@ -1,0 +1,69 @@
+// The powers of ten as numbers with 128 bits, for reading and showing numbers with a point.
+
+use raw
+
+// The power with the exponent `k` is 128 bits wide, rounded up, and stands for itself times 2 to the power of
+// `bits(k) - 127`. Every 27th one is kept, in hexadecimal digits, and the others are made from those.
+const KEPT = "C3C05EE50655E1FA521FAC92A873B2629E20735E8CB1638255B46E5F5D5535B1FF77B1FCBEBCDC4F25E8E89C13BB0F7BCE5D73FF402D98E3FB0A3D212DC81290A6B34AD8C9DFC06FF42FAA48C0EA481F86A8D39EF77164BCAE5DFF9C02033198D98DDAEE19068C763BADD624DD9B0958AFBD2350644EEACFE5D1929EF90898FB8DF5EFABC5979C8FCA8D3FFA1EF463C2E55990879DDCAABDCC420A6A101D0516B94470938FA89BCEF808E40E8D5B3E6A95A8637627989AADDDE7001379A44AA9F1C90080BAF72CB15324C68B12DD6339C35000000000000000000000000000009DC5ADA82B70B59DF020000000000000FEE50B7025C36A0802F236D04753D5B5CDE6FD5E09ABCF26ED4C0226B55E6F87A6539930BF6BFF4584DB8346B786151D865B86925B9BC5C20B8A2392BA45A9B3D910F7FF28069DA41B2BA1518094DA05AF58416654A6BABB387AC8D1970027B38DA471A9DE737E245CEAECFED289E5D3E4D5E82392A405150FABAF3FEAA5334BB8DA1662E7B00A173D6A751F3B93624495527A5202DF0CCB0F37801E0C43EBC9"
+// What a power made like that is too large by, one digit for each power.
+const TOO_LARGE = "010011111000010100011101111000000000000000000000001000001100001101100000100000001010000000010000110000000110000000000001000000010011000022121112212211211212211112010000111010110110111011111001110000011111101111001110001000000001000110001011100000000000111001000000100000000000010000000000001000000012112111011111111001111111000001100111010111101111111011111111111111111111111111011111111111111111111111000010000000001010011101011000000010000001000000000010000010101011000001011111011001011011111111111211111101111010000000100100100000010000010120111111111121112111112000111001001000011000000111000101010000001110010001110010010000000000000000000000011101000100011000000001000"
+pub const FIRST = -346
+pub const LAST = 328
+const STEP = 27
+
+pub struct Power {
+    pub high: u64
+    pub low: u64
+}
+
+// The binary logarithm of 10 to the power of `k`, rounded down.
+pub fn bits(k: int) -> int {
+    return (k * 1741647) >> 19
+}
+
+// The value of 8 hexadecimal digits.
+fn eight_digits(address: u64) -> u64 {
+    let text = raw.word(address)
+    // Each byte becomes the value of its digit, and then neighbours are joined, three times.
+    let digits = (text & 1085102592571150095) + ((text >> 6) & 72340172838076673) * 9
+    let pairs = ((digits << 4) | (digits >> 8)) & 71777214294589695
+    let fours = ((pairs << 8) | (pairs >> 16)) & 281470681808895
+    return ((fours << 16) | (fours >> 32)) & 4294967295
+}
+
+fn kept(number: int) -> Power {
+    let at = raw.row(KEPT).items + u64(32 * number)
+    return Power(high: (eight_digits(at) << 32) | eight_digits(at + 8), low: (eight_digits(at + 16) << 32) | eight_digits(at + 24))
+}
+
+pub fn of(k: int) -> Power {
+    let distance = (k - FIRST) % STEP
+    let near = kept((k - FIRST) / STEP)
+    if distance == 0 {
+        return near
+    }
+    var five = u64(1)
+    for _ in 0..distance {
+        five *= 5
+    }
+    // The product has 192 bits, of which those from `shift` on are wanted.
+    let shift = u64(bits(k) - bits(k - distance) - distance)
+    let lowest = near.low * five
+    let middle = near.high * five
+    let low = middle + raw.multiply_high(near.low, five)
+    var high = raw.multiply_high(near.high, five)
+    if low < middle {
+        high += 1
+    }
+    let first = (low >> shift) | (high << (64 - shift))
+    let second = (lowest >> shift) | (low << (64 - shift))
+    let change = 49 - u64(raw.byte(raw.row(TOO_LARGE).items + u64(k - FIRST)))
+    let changed = second + change
+    if change == 1 and changed == 0 {
+        return Power(high: first + 1, low: changed)
+    }
+    if change > 1 and second == 0 {
+        return Power(high: first - 1, low: changed)
+    }
+    return Power(high: first, low: changed)
+}

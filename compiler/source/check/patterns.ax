@@ -1,0 +1,256 @@
+// Checks the patterns of `match`.
+
+use check.checker
+use check.constants
+use check.matches
+use check.names
+use check.program
+use check.scope
+use check.suggestions
+use check.types
+use check.whole
+use check.written
+use diagnostics.source
+use syntax.ast
+
+// Checks a pattern for a value of type `ty`. With `taken`, its names own the parts of the value.
+pub fn check(mut c: checker.Checker, mut f: scope.Scope, tree: ast.Pattern, ty: int, taken: bool) -> program.Pattern {
+    match tree.kind {
+        ast.PatternKind.Any => return program.Pattern.Any
+        ast.PatternKind.Bind(name) => return bind(mut c, mut f, tree, name, ty, taken)
+        ast.PatternKind.Int(number) => return whole_number(mut c, f, whole.of(number), ty, tree.span)
+        ast.PatternKind.Negative(number) => return whole_number(mut c, f, whole.of(number).negated(), ty, tree.span)
+        ast.PatternKind.Bool(answer) => {
+            if ty != types.BOOL and ty != types.ERROR {
+                misfit(mut c, f, tree.span, "a bool", ty)
+            }
+            return program.Pattern.Bool(answer)
+        }
+        ast.PatternKind.Text(text) => {
+            if ty != types.STR and ty != types.ERROR {
+                misfit(mut c, f, tree.span, "a text", ty)
+            }
+            return program.Pattern.Text(text.clone())
+        }
+        ast.PatternKind.Variant(path, args) => return variant(mut c, mut f, tree, path, args, ty, taken)
+    }
+}
+
+fn misfit(mut c: checker.Checker, f: scope.Scope, span: source.Span, found: str, ty: int) {
+    c.words("type-mismatch", span, "this is {found}, but the value is {c.a(f.module, ty)}", "write a pattern that fits the value, or `_`")
+}
+
+fn whole_number(mut c: checker.Checker, f: scope.Scope, number: whole.Whole, ty: int, span: source.Span) -> program.Pattern {
+    if ty != types.ERROR and not (types.is_int(ty) and number.fits(ty)) {
+        misfit(mut c, f, span, "a whole number", ty)
+    }
+    return program.Pattern.Int(number)
+}
+
+// A new name.
+fn bind(mut c: checker.Checker, mut f: scope.Scope, tree: ast.Pattern, name: str, ty: int, taken: bool) -> program.Pattern {
+    if c.at_cursor(name) {
+        names.fit_patterns(mut c, f, ty)
+        return program.Pattern.Any
+    }
+    // A variant's name without its enum would silently match everything.
+    let i = matches.find_variant(c, ty, name)
+    if i >= 0 {
+        let path = matches.variant_text(c, f.module, c.types.def(ty), i)
+        let wrong = "`{name}` is a new name here and matches everything; the variant is written `{path}`"
+        c.change("pattern", tree.span, wrong, tree.span, path)
+        return program.Pattern.Any
+    }
+    let kind = match taken or c.types.is_copy(ty) {
+        true => program.LocalKind.Owned
+        false => program.LocalKind.Borrowed
+    }
+    return program.Pattern.Bind(scope.add_local(mut c, mut f, name, tree.span, ty, kind))
+}
+
+// Checks the parts of a pattern that can't be checked itself.
+fn skip(mut c: checker.Checker, mut f: scope.Scope, args: List[ast.Pattern], taken: bool) -> program.Pattern {
+    for arg in args {
+        check(mut c, mut f, arg, types.ERROR, taken)
+    }
+    return program.Pattern.Any
+}
+
+fn variant(mut c: checker.Checker, mut f: scope.Scope, tree: ast.Pattern, path: List[ast.Name], args: List[ast.Pattern], ty: int, taken: bool) -> program.Pattern {
+    let name = path[path.len() - 1]
+    let span = path[0].span.to(name.span)
+    let i = matches.find_variant(c, ty, name.text)
+    if args.len() == 0 and ty != types.ERROR and i < 0 {
+        let index = named_constant(c, f, path)
+        if index >= 0 {
+            c.note(name.span, names.Meaning.Constant(index))
+            names.note_module_of(mut c, f.module, path)
+            return constant(mut c, f, index, span, ty)
+        }
+    }
+    let id = c.types.def(ty)
+    if id < 0 or not c.types.defs[id].is_enum {
+        if not c.types.has_error(ty) {
+            if args.len() == 0 and name.text.to_upper() == name.text {
+                unknown_constant(mut c, f, name)
+            } else {
+                misfit(mut c, f, span, "the variant `{c.text(span)}`", ty)
+            }
+        }
+        return skip(mut c, mut f, args, taken)
+    }
+    if c.at_cursor(name.text) {
+        names.fit_variants(mut c, id)
+        return skip(mut c, mut f, args, taken)
+    }
+    if i < 0 {
+        var known = List[str]()
+        for one in c.types.defs[id].variants {
+            known.push(one.name.clone())
+        }
+        let wrong = "`{c.written(f.module, ty)}` has no variant `{name.text}`"
+        c.unknown(name.span, wrong, suggestions.closest(name.text, known), "use one of its variants: {known.join(", ")}")
+        return skip(mut c, mut f, args, taken)
+    }
+    c.note(name.span, names.Meaning.Variant(id, i))
+    if path.len() > 1 {
+        c.note(path[path.len() - 2].span, names.Meaning.Type(id))
+        names.note_module_of(mut c, f.module, path[0..path.len() - 1])
+    }
+    let full = matches.variant_text(c, f.module, id, i)
+    if c.text(span) != full {
+        c.change("pattern", span, "the variant is written `{full}`", span, full.clone())
+    }
+    let fields = c.types.fields(ty, i)
+    // `ok` of a result without a value.
+    if args.len() == 0 and fields.len() == 1 and fields[0] == types.UNIT {
+        return program.Pattern.Variant(i, [program.Pattern.Any])
+    }
+    if fields.len() != args.len() {
+        var text = full.clone()
+        if fields.len() > 0 {
+            text = "{full}({written.repeated("_", fields.len())})"
+        }
+        let wrong = "`{full}` holds {written.counted(fields.len(), "value")}, but the pattern has {args.len()}"
+        c.change("pattern", tree.span, wrong, tree.span, text)
+        return skip(mut c, mut f, args, taken)
+    }
+    var parts = List[program.Pattern]()
+    for at in 0..args.len() {
+        parts.push(check(mut c, mut f, args[at], fields[at], taken))
+    }
+    return program.Pattern.Variant(i, parts)
+}
+
+// The constant that a pattern names, as in `LIMIT` or `module.LIMIT`, or -1.
+fn named_constant(c: checker.Checker, f: scope.Scope, path: List[ast.Name]) -> int {
+    if path.len() == 1 {
+        return match c.lookup(f.module, path[0].text) {
+            some(checker.Definition.Constant(index)) => index
+            _ => -1
+        }
+    }
+    if path.len() == 2 {
+        let target = c.module_used(f.module, path[0].text)
+        if target >= 0 {
+            match c.modules[target].names.get(path[1].text) {
+                some(found) => {
+                    if found.public or c.modules[target].library and c.modules[f.module].library {
+                        return constant_of(found.definition)
+                    }
+                }
+                none => {}
+            }
+        }
+    }
+    return -1
+}
+
+fn constant_of(definition: checker.Definition) -> int {
+    return match definition {
+        checker.Definition.Constant(index) => index
+        _ => -1
+    }
+}
+
+fn unknown_constant(mut c: checker.Checker, f: scope.Scope, name: ast.Name) {
+    var known = List[str]()
+    for entry in c.modules[f.module].names {
+        if constant_of(entry.value.definition) >= 0 {
+            known.push(entry.key.clone())
+        }
+    }
+    let fix = "declare it at the top of the file: `const {name.text} = ...`"
+    c.unknown(name.span, "there is no constant `{name.text}` here", suggestions.closest(name.text, known), fix)
+}
+
+fn constant(mut c: checker.Checker, f: scope.Scope, index: int, span: source.Span, ty: int) -> program.Pattern {
+    let value = constants.value(mut c, index, span)
+    if c.types.has_error(value.ty) {
+        return program.Pattern.Any
+    }
+    if value.ty != ty {
+        misfit(mut c, f, span, "the constant `{c.text(span)}`, {c.a(f.module, value.ty)}", ty)
+        return program.Pattern.Any
+    }
+    match known(value) {
+        some(pattern) => return pattern.clone()
+        none => {
+            c.words("pattern", span, "the value of `{c.text(span)}` can't be a pattern", "compare with `==` and `if` instead")
+            return program.Pattern.Any
+        }
+    }
+}
+
+// What a constant is worth, as a pattern. None for a `float`, and when the calculation would stop the program.
+fn known(value: program.Value) -> Option[program.Pattern] {
+    match value.kind {
+        program.ValueKind.Int(number) => return fitting(number, value.ty)
+        program.ValueKind.Bool(answer) => return some(program.Pattern.Bool(answer))
+        program.ValueKind.Text(text) => return some(program.Pattern.Text(text.clone()))
+        program.ValueKind.Negate => return fitting(known_number(value.parts[0])?.negated(), value.ty)
+        program.ValueKind.Convert => return fitting(known_number(value.parts[0])?, value.ty)
+        program.ValueKind.Not => {
+            return match known(value.parts[0])? {
+                program.Pattern.Bool(answer) => some(program.Pattern.Bool(not answer))
+                _ => none
+            }
+        }
+        program.ValueKind.Binary(op) => {
+            let a = known_number(value.parts[0])?
+            let b = known_number(value.parts[1])?
+            return some(program.Pattern.Int(whole.calculate(op, a, b, value.ty)?))
+        }
+        _ => return none
+    }
+}
+
+fn known_number(value: program.Value) -> Option[whole.Whole] {
+    return match known(value)? {
+        program.Pattern.Int(number) => some(number)
+        _ => none
+    }
+}
+
+fn fitting(number: whole.Whole, ty: int) -> Option[program.Pattern] {
+    if types.is_int(ty) and not number.fits(ty) {
+        return none
+    }
+    return some(program.Pattern.Int(number))
+}
+
+// Whether a pattern gives this variable its value.
+pub fn binds(pattern: program.Pattern, id: int) -> bool {
+    match pattern {
+        program.Pattern.Bind(bound) => return bound == id
+        program.Pattern.Variant(_, parts) => {
+            for part in parts {
+                if binds(part, id) {
+                    return true
+                }
+            }
+            return false
+        }
+        _ => return false
+    }
+}

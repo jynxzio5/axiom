@@ -1,0 +1,267 @@
+// Builds and runs whole programs.
+//
+// - `tests/run/*.ax` must print exactly what the `.out` file says, and free all memory. A program of several files is a
+//   folder with a `main.ax`. An `.in` file is what the user types.
+// - C files in a program's `lib` folder become a library there, built with LLVM's own C compiler.
+// - `tests/stops/*.ax` get the numbers 1, 2, 3 ... as their argument until they end without a bug; every message must be
+//   in the `.err` file.
+// - Every folder in `examples/` must build and give the answers listed below.
+
+use setup
+use std.env
+use std.fs
+use std.process
+use std.thread
+
+// The exit code of a program that stopped because of a bug.
+pub const BUG = 101
+
+fn llvm_folder() -> str {
+    match env.variable("AXIOM_LLVM") {
+        some(path) => return path.clone()
+        none => {}
+    }
+    let all = "{env.variable("LOCALAPPDATA").unwrap_or("")}/Programs/LLVM"
+    var found = setup.names(all)
+    return "{all}/{found.pop().expect("LLVM is installed")}"
+}
+
+fn build_c_libraries(folder: str) {
+    if not fs.is_folder(folder) {
+        return
+    }
+    for name in setup.names(folder) {
+        if name.ends_with(".c") {
+            let library = "{name[0..name.len() - 2]}.dll"
+            let made = setup.finished(process.command("{llvm_folder()}/bin/clang.exe", ["-shared", name.clone(), "-o", library]).with_folder(folder))
+            if made.code != 0 {
+                panic(made.errors)
+            }
+        }
+    }
+}
+
+// Copies the program to the folder for the tests, so that the sources stay clean, and builds it. Returns the path of the
+// finished program, or the messages.
+fn build(s: setup.Setup, path: str, kind: str) -> Result[str, str] {
+    let parts = path.split("/")
+    let file = parts[parts.len() - 1].clone()
+    let name = setup.without_ending(file)
+    var place = name.clone()
+    if name == "main" {
+        place = parts[parts.len() - 2].clone()
+    }
+    let folder = s.folder("{kind}/{place}")
+    if name == "main" {
+        setup.copy_folder(parts[0..parts.len() - 1].join("/"), folder)
+        build_c_libraries("{folder}/lib")
+    } else {
+        setup.needed(fs.copy(path, "{folder}/{file}"))
+    }
+    let built = setup.finished(process.command(s.command, ["build", file]).with_folder(folder).with_variable("AXIOM_KEEP_IR", "1"))
+    if built.code != 0 {
+        return err(setup.same(built.errors))
+    }
+    return ok("{folder}/build/{name}.exe")
+}
+
+fn run(program: str, own args: List[str], input: str) -> process.Output {
+    let parts = program.split("/")
+    let folder = parts[0..parts.len() - 1].join("/")
+    return setup.finished(process.command(program, args).with_folder(folder).with_input(input).with_variable("AXIOM_CHECK_MEMORY", "1"))
+}
+
+// The main files of the programs in a folder of `tests/`.
+fn programs(s: setup.Setup, kind: str) -> List[str] {
+    var found = List[str]()
+    for name in setup.names("{s.root}/tests/{kind}") {
+        let path = "{s.root}/tests/{kind}/{name}"
+        if name.ends_with(".ax") {
+            found.push(path)
+        } else if fs.exists("{path}/main.ax") {
+            found.push("{path}/main.ax")
+        }
+    }
+    return found
+}
+
+fn line(text: str, index: int) -> str {
+    return match text.lines().get(index) {
+        some(found) => found.clone()
+        none => "(nothing)"
+    }
+}
+
+pub fn run_all(s: setup.Setup) -> List[str] {
+    return setup.all_of(thread.map(programs(s, "run"), fn(path: str) -> List[str] {
+        let start = setup.without_ending(path)
+        match build(s, path, "run") {
+            err(messages) => return ["{path} isn't built\n{messages}"]
+            ok(program) => {
+                let output = run(program, List[str](), setup.read_if_there("{start}.in"))
+                let expected = setup.read_if_there("{start}.out")
+                let found = setup.same(output.text)
+                if found == expected and output.code == 0 and output.errors == "" {
+                    return List[str]()
+                }
+                var at = 0
+                while line(expected, at) == line(found, at) and at < expected.lines().len() {
+                    at += 1
+                }
+                return ["{path} ended with {output.code}, line {at + 1}\nexpected: {line(expected, at)}\nfound:    {line(found, at)}\n{output.errors}"]
+            }
+        }
+    }))
+}
+
+pub fn stop_all(s: setup.Setup) -> List[str] {
+    return setup.all_of(thread.map(programs(s, "stops"), fn(path: str) -> List[str] {
+        match build(s, path, "stops") {
+            err(messages) => return ["{path} isn't built\n{messages}"]
+            ok(program) => {
+                var found = ""
+                var number = 1
+                while true {
+                    let output = run(program, ["{number}"], "")
+                    if output.code == 0 {
+                        break
+                    }
+                    if output.code != BUG {
+                        return ["{path}, case {number} ended with {output.code}\n{output.errors}"]
+                    }
+                    found = "{found}{number}: {setup.same(output.errors)}"
+                    number += 1
+                }
+                return compare(s, "{setup.without_ending(path)}.err", found)
+            }
+        }
+    }))
+}
+
+// Compares messages with those in a file, or writes them there.
+pub fn compare(s: setup.Setup, path: str, found: str) -> List[str] {
+    if s.accept {
+        setup.write(path, found)
+    } else if setup.read_if_there(path) != found {
+        return ["the messages differ from {path}:\n{found}"]
+    }
+    return List[str]()
+}
+
+// ---- examples
+
+struct Answer {
+    example: str
+    args: List[str]
+    // What it prints, and then its error message.
+    expected: str
+}
+
+fn answers() -> List[Answer] {
+    let maze = "So#ooooo\n.o#o###o\n#ooo#..o\n..###.#o\n......#E\n15 steps\n"
+    let page = "<!doctype html>\n<meta charset=\"utf-8\">\n<title>Notes</title>\n<h1>Notes</h1>\n<ul><li>&lt;b&gt;call&lt;/b&gt; Ada</li><li>from the page</li></ul>\n<form method=\"post\" action=\"/\">\n<input name=\"text\" autofocus>\n<button>Add</button>\n</form>\n"
+    let notes = [
+        "201 {{\"number\":1,\"text\":\"buy bread\"}}\n",
+        "201 {{\"number\":2,\"text\":\"<b>call</b> Ada\"}}\n",
+        "400 {{\"error\":\"there is no \\\"text\\\" in {{\\\"note\\\":1}}\"}}\n",
+        "400 {{\"error\":\"no valid JSON at 1:1: expected a value\"}}\n",
+        "204 404\n",
+        "[{{\"number\":2,\"text\":\"<b>call</b> Ada\"}},{{\"number\":3,\"text\":\"from the page\"}}]\n",
+        page,
+    ]
+    return [
+        Answer(example: "hello", args: List[str](), expected: "hello, world\n"),
+        Answer(example: "find", args: ["Ada", "names.txt"], expected: "1: Ada\n3: Ada B.\n2 matching lines\n"),
+        Answer(example: "find", args: ["Ada", "missing.txt"], expected: "cannot read missing.txt: missing.txt does not exist\n"),
+        Answer(example: "words", args: ["names.txt", "2"], expected: "2 ada\n1 bob\n"),
+        Answer(example: "primes", args: ["1000000"], expected: "78498 prime numbers below 1000000\n"),
+        Answer(example: "primes", args: ["2"], expected: "0 prime numbers below 2\n"),
+        Answer(example: "calculator", args: ["2 * (3 + 4) - 5 / 2"], expected: "11.5\n"),
+        Answer(example: "calculator", args: ["-(1.5 - 2)"], expected: "0.5\n"),
+        Answer(example: "calculator", args: ["2 * (3 + "], expected: "the formula ends too early\n"),
+        Answer(example: "calculator", args: ["1 / 0"], expected: "division by zero\n"),
+        Answer(example: "todo", args: ["list"], expected: ""),
+        Answer(example: "todo", args: ["add", "buy", "milk"], expected: ""),
+        Answer(example: "todo", args: ["add", "call Ada"], expected: ""),
+        Answer(example: "todo", args: ["done", "2"], expected: ""),
+        Answer(example: "todo", args: ["list"], expected: "1 - buy milk\n2 x call Ada\n"),
+        Answer(example: "todo", args: ["done", "7"], expected: "there is no task 7\n"),
+        Answer(example: "notes_server", args: ["test"], expected: notes.join("")),
+        Answer(example: "notes_server", args: List[str](), expected: "usage: notes_server <port>, or notes_server test\n"),
+        Answer(example: "paths", args: List[str](), expected: maze),
+    ]
+}
+
+pub fn examples(s: setup.Setup) -> List[str] {
+    var folders = List[str]()
+    for name in setup.names("{s.root}/examples") {
+        if fs.is_folder("{s.root}/examples/{name}") {
+            folders.push(name.clone())
+        }
+    }
+    let all = answers()
+    return setup.all_of(thread.map(folders, fn(name: str) -> List[str] {
+        match build(s, "{s.root}/examples/{name}/main.ax", "examples") {
+            err(messages) => return ["the example {name} isn't built\n{messages}"]
+            ok(program) => {
+                setup.write("{s.work}/examples/{name}/build/names.txt", "Ada\nBob\nAda B.\n")
+                var problems = List[str]()
+                for answer in all {
+                    if answer.example != name {
+                        continue
+                    }
+                    let output = run(program, answer.args.clone(), "")
+                    let found = setup.same("{output.text}{output.errors}")
+                    if found != answer.expected or output.code != 0 and output.code != 1 {
+                        problems.push("{name} {answer.args} ended with {output.code}\nexpected: {answer.expected}\nfound:    {found}")
+                    }
+                }
+                return problems
+            }
+        }
+    }))
+}
+
+// A server shows its message at once although nobody watches a pipe, and answers a client that isn't written in Axiom.
+pub fn server(s: setup.Setup) -> List[str] {
+    let program = match build(s, "{s.root}/examples/notes_server/main.ax", "server") {
+        ok(path) => path.clone()
+        err(messages) => return ["the server isn't built\n{messages}"]
+    }
+    var server = process.command(program, ["0"]).start().expect("the server can be started")
+    let message = server.read_line().unwrap_or("")
+    let parts = message.split("localhost:")
+    if parts.len() != 2 {
+        server.stop()
+        return ["the server doesn't say where it is: {message}"]
+    }
+    let address = "http://127.0.0.1:{parts[1].split(",")[0]}/notes"
+    let answer = setup.finished(process.command("curl", ["-s", "-i", "-m", "10", "-d", "{{\"text\": \"hi\"}}", address]))
+    server.stop()
+    let text = setup.same(answer.text)
+    if text.starts_with("HTTP/1.1 201 Created\n") and text.ends_with("\n\n{{\"number\":1,\"text\":\"hi\"}}") {
+        return List[str]()
+    }
+    return ["the server answers {text}{answer.errors}"]
+}
+
+// A program only contains what it uses, without the C library.
+pub fn sizes(s: setup.Setup) -> List[str] {
+    var problems = List[str]()
+    for path in ["examples/hello/main.ax", "tests/run/math.ax"] {
+        var most = 105
+        if path.contains("hello") {
+            most = 34
+        }
+        match build(s, "{s.root}/{path}", "sizes") {
+            err(messages) => problems.push(messages)
+            ok(program) => {
+                let size = fs.read_bytes(program).expect("the program is there").len()
+                if size > most * 1024 {
+                    problems.push("{path} has {size} bytes")
+                }
+            }
+        }
+    }
+    return problems
+}

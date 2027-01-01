@@ -1,0 +1,48 @@
+error[unused-value] open_value.ax:2:5-3:5
+    fn (a: int) {
+    ^^^^^^^^^^^^^
+wrong: this value is not used
+fix: delete it, or use it, such as in `let x = ...` or `return ...`
+
+error[text] open_value.ax:7:11-11:29
+    print("{1 + 2")
+          ^^^^^^^^^
+wrong: this text has no closing `"` on its line
+fix: close the text on this line (a line break inside a text is written `\n`): insert `"` at 11:30
+
+error[text] open_value.ax:7:12-11:29
+    print("{1 + 2")
+           ^^^^^^^^
+wrong: this `{` is never closed
+fix: add the missing `}` after the value; a plain `{` is written `{{`
+
+error[text] open_value.ax:7:18-11:16
+    print("{1 + 2")
+                 ^^
+wrong: a text stays on one line; a line break inside it is written `\n`
+fix: replace 7:18-11:16 with `")\n}\n\nfn main() {\n    let name = "`
+
+error[syntax] open_value.ax:7:18-11:16
+    print("{1 + 2")
+                 ^^
+wrong: a text can't stand here; `{ }` holds one value and no format
+fix: keep only the value, and format it with a method such as `x.fixed(2)`
+
+error[text] open_value.ax:8:1
+}
+^
+wrong: a plain `}` in a text is written `}}`
+fix: replace 8:1 with `}}`
+
+error[text] open_value.ax:10:11
+fn main() {
+          ^
+wrong: this `{` is never closed
+fix: add the missing `}` after the value; a plain `{` is written `{{`
+
+error[syntax] open_value.ax:12:1
+}
+^
+wrong: expected `,` or `)`, found `}`
+fix: insert `,` at 11:30
+

@@ -1,0 +1,94 @@
+// `Pool[T]`: values in numbered slots. An `Id` is the slot's number with its generation in the upper half; removing a
+// value changes the generation, so old ids stop matching.
+
+use memory
+use panics
+use raw
+
+// The compiler's `codegen/layout.ax` relies on exactly this.
+extern struct Slots {
+    first: u64
+    // Slots that were ever used.
+    len: int
+    cap: int
+    // Values in the pool.
+    count: int
+    // The first free slot plus 1, or 0.
+    free: u32
+}
+
+// At the start of every slot, 8 bytes long. The value follows at the offset the compiler chose.
+extern struct Head {
+    // Odd while the slot holds a value.
+    generation: u32
+    next_free: u32
+}
+
+const MOST = 4294967295
+
+fn head(pool: Slots, index: u32, size: int) -> List[Head] {
+    return raw.view(pool.first + u64(index) * u64(size), 1)
+}
+
+fn id_of(generation: u32, index: u32) -> u64 {
+    return (u64(generation) << 32) | u64(index)
+}
+
+// Takes a slot for a new value and returns its id. The compiler then stores the value.
+pub fn ax_pool_add(mut pool: Slots, slot_size: int) -> u64 {
+    pool.count += 1
+    if pool.free != 0 {
+        let index = pool.free - 1
+        var slot = head(pool, index, slot_size)
+        slot[0].generation += 1
+        pool.free = slot[0].next_free
+        return id_of(slot[0].generation, index)
+    }
+    if pool.len == pool.cap {
+        let cap = (pool.cap * 2).max(4)
+        if cap > MOST {
+            panics.stop("the pool is too large", 0)
+        }
+        if pool.cap == 0 {
+            pool.first = memory.new(u64(cap * slot_size))
+        } else {
+            pool.first = memory.grow(pool.first, u64(pool.cap * slot_size), u64(cap * slot_size))
+        }
+        pool.cap = cap
+    }
+    let index = u32(pool.len)
+    pool.len += 1
+    var slot = head(pool, index, slot_size)
+    slot[0].generation = 1
+    slot[0].next_free = 0
+    return id_of(1, index)
+}
+
+pub fn ax_pool_contains(pool: Slots, slot_size: int, id: u64) -> bool {
+    let index = u32(id)
+    return int(index) < pool.len and head(pool, index, slot_size)[0].generation == u32(id >> 32)
+}
+
+// Frees the slot of an id that was checked before. The compiler has taken the value out.
+pub fn ax_pool_remove(mut pool: Slots, slot_size: int, id: u64) {
+    let index = u32(id)
+    pool.count -= 1
+    var slot = head(pool, index, slot_size)
+    slot[0].generation += 1
+    // A slot that has used up all generations stays empty, so no old id ever matches again.
+    if slot[0].generation != 0 {
+        slot[0].next_free = pool.free
+        pool.free = index + 1
+    }
+}
+
+pub fn ax_pool_ids(pool: Slots, slot_size: int) -> List[u64] {
+    var ids = List[u64]()
+    for i in 0..pool.len {
+        let generation = head(pool, u32(i), slot_size)[0].generation
+        if generation % 2 == 1 {
+            ids.push(id_of(generation, u32(i)))
+        }
+    }
+    return ids
+}

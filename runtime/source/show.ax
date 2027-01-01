@@ -1,0 +1,119 @@
+// Values as text, each added to the end of a text that is being built.
+
+use floats
+use memory
+use raw
+use rows
+
+// Every number from 00 to 99.
+const PAIRS = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"
+// The digits of the largest 64-bit number, and a sign.
+const MOST_DIGITS = 21
+
+pub fn digits_of(number: u64) -> int {
+    var count = 1
+    var rest = number
+    while rest >= 10000 {
+        rest /= 10000
+        count += 4
+    }
+    if rest >= 1000 {
+        return count + 3
+    }
+    if rest >= 100 {
+        return count + 2
+    }
+    if rest >= 10 {
+        return count + 1
+    }
+    return count
+}
+
+// Writes a number with `count` digits.
+pub fn write_digits(address: u64, number: u64, count: int) {
+    let pairs = raw.row(PAIRS).items
+    var rest = number
+    var left = count
+    while left >= 2 {
+        left -= 2
+        let pair = raw.unit(pairs + rest % 100 * 2)
+        raw.set(address + u64(left), pair)
+        rest /= 100
+    }
+    if left == 1 {
+        raw.set(address, u8(48 + rest % 10))
+    }
+}
+
+pub fn add_number(mut out: raw.Row, number: u64, negative: bool) {
+    rows.reserve(mut out, MOST_DIGITS)
+    if negative {
+        raw.set(out.items + u64(out.len), u8(45))
+        out.len += 1
+    }
+    let count = digits_of(number)
+    write_digits(out.items + u64(out.len), number, count)
+    out.len += count
+}
+
+pub fn ax_show_text(mut out: raw.Row, text: raw.Row) {
+    memory.check_text(text.items, text.len)
+    rows.add(mut out, text.items, text.len)
+}
+
+pub fn ax_show_bytes(mut out: raw.Row, bytes: Ptr[u8], len: int) {
+    rows.add(mut out, bytes.address(), len)
+}
+
+pub fn ax_show_int(mut out: raw.Row, value: int) {
+    if value < 0 {
+        add_number(mut out, 0 - u64(value), true)
+    } else {
+        add_number(mut out, u64(value), false)
+    }
+}
+
+pub fn ax_show_u64(mut out: raw.Row, value: u64) {
+    add_number(mut out, value, false)
+}
+
+// A number with a point always shows that it is one: `22.0`, not `22`.
+pub fn ax_show_float(mut out: raw.Row, value: float) {
+    floats.add_shortest(mut out, value, floats.DOUBLE)
+}
+
+pub fn ax_show_f32(mut out: raw.Row, value: f32) {
+    floats.add_shortest(mut out, float(value), floats.SINGLE)
+}
+
+pub fn ax_show_bool(mut out: raw.Row, value: bool) {
+    if value {
+        rows.add_text(mut out, "true")
+    } else {
+        rows.add_text(mut out, "false")
+    }
+}
+
+pub fn ax_float_fixed(value: float, digits: int) -> raw.Row {
+    var out = rows.empty()
+    floats.add_fixed(mut out, value, digits.max(0).min(300))
+    return out
+}
+
+pub fn ax_join_texts(parts: List[str], separator: str) -> raw.Row {
+    var size = 0
+    for part in parts {
+        size += part.len() + separator.len()
+    }
+    var out = rows.empty()
+    if size > separator.len() {
+        rows.reserve(mut out, size - separator.len())
+    }
+    for i in 0..parts.len() {
+        if i > 0 {
+            rows.add_text(mut out, separator)
+        }
+        rows.add_text(mut out, parts[i])
+    }
+    return out
+}

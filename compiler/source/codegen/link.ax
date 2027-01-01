@@ -1,0 +1,103 @@
+// Joins the object files with the runtime and the C libraries into an `.exe`, with LLVM's linker.
+
+use codegen.emit
+use codegen.llvm
+use std.process
+
+pub struct Input {
+    pub objects: List[str]
+    pub output: str
+    // `axiom_runtime.obj`
+    pub runtime: str
+    // The names in `extern "..."`.
+    pub libraries: List[str]
+    // The program's own `lib` folder, searched before the system's.
+    pub own_libraries: str
+    // See `emit.Written`.
+    pub starts_c: bool
+    // Without a console.
+    pub windowed: bool
+}
+
+// What the runtime needs from Windows.
+const SYSTEM = "kernel32.lib user32.lib synchronization.lib"
+// Small helpers from Microsoft's compiler: copying memory, `sin`, and making room on the stack. They work without the C
+// library being started, see `without_c.ax`.
+const HELPERS = "/defaultlib:libcmt /defaultlib:libvcruntime /defaultlib:libucrt"
+// The last one is the stack for a program's calls: 8 MB.
+const OPTIONS = "/nologo /opt:ref /opt:icf /incremental:no /brepro /errorlimit:20 /stack:8388608"
+
+pub fn link(input: Input) -> Result[Unit, str] {
+    var args = List[str]()
+    if input.windowed {
+        args.push("/subsystem:windows")
+    } else {
+        args.push("/subsystem:console")
+    }
+    if input.starts_c {
+        args.push("/entry:mainCRTStartup")
+    } else {
+        args.push("/entry:ax_begin")
+    }
+    for arg in "{HELPERS} {OPTIONS}".split(" ") {
+        args.push(arg.clone())
+    }
+    args.push("/out:{input.output}")
+    args.push("/libpath:{input.own_libraries}")
+    for object in input.objects {
+        args.push(object.clone())
+    }
+    args.push(input.runtime.clone())
+    for arg in SYSTEM.split(" ") {
+        args.push(arg.clone())
+    }
+    for name in input.libraries {
+        if name != emit.C_LIBRARY {
+            args.push("{name}.lib")
+        }
+    }
+    match process.command("{llvm.folder()?}/bin/lld-link.exe", args).output() {
+        ok(result) => {
+            if result.code == 0 {
+                return ok()
+            }
+            return err(explain("{result.errors}{result.text}", input))
+        }
+        err(error) => return err("the linker can't be started: {error}")
+    }
+}
+
+// What stands behind `word` in a line.
+fn behind(line: str, word: str) -> Option[str] {
+    let at = line.find(word)?
+    return some(line[at + word.len()..line.len()].trim().replace("'", ""))
+}
+
+// Turns the linker's messages into what to do about them.
+fn explain(text: str, input: Input) -> str {
+    var messages = List[str]()
+    for line in text.lines() {
+        match behind(line, "could not open ") {
+            some(rest) => {
+                let name = rest.split(":")[0].clone()
+                messages.push("there is no library {name}; put it into {input.own_libraries}, or correct the name in `extern`")
+                continue
+            }
+            none => {}
+        }
+        match behind(line, "undefined symbol: ") {
+            some(name) => {
+                messages.push("no library has a C function `{name}`; correct its name, or the library's name in `extern`")
+                continue
+            }
+            none => {}
+        }
+        if line.contains("failed to write output") or line.contains("permission denied") {
+            messages.push("{input.output} can't be written; close the program if it is still running")
+        }
+    }
+    if messages.len() == 0 {
+        return "the linker failed: {text.trim()}"
+    }
+    return messages.join("\n")
+}

@@ -1,0 +1,162 @@
+// Calls.
+//
+// Numbers are passed in registers, everything else by address. A function that returns something larger than a register
+// writes it to the address in its hidden first parameter.
+
+use check.program
+use check.types
+use codegen.builtins
+use codegen.c_calls
+use codegen.cleanup
+use codegen.closures
+use codegen.expressions
+use codegen.generator
+use codegen.helpers
+use codegen.writer
+use syntax.ast
+
+// Whether calculating the value can't change anything.
+fn is_simple(value: program.Value) -> bool {
+    return match value.kind {
+        program.ValueKind.Int(_) => true
+        program.ValueKind.Float(_) => true
+        program.ValueKind.Bool(_) => true
+        program.ValueKind.Text(_) => true
+        program.ValueKind.Local(_) => true
+        program.ValueKind.Field(_) => is_simple(value.parts[0])
+        _ => false
+    }
+}
+
+// Calls a function. A result that doesn't fit into a register is written to `out`, otherwise that is empty.
+pub fn call(mut g: generator.Generator, mut f: writer.Writer, value: program.Value, callee: program.Call, ty: int, out: str) -> str {
+    var function = ""
+    var first = 0
+    if callee.function < 0 {
+        function = expressions.read(mut g, mut f, value.parts[0])
+        first = 1
+    }
+    var simple = true
+    for i in 0..callee.modes.len() {
+        simple = simple and callee.modes[i] != ast.Mode.Mut and is_simple(value.parts[first + i])
+    }
+    var values = List[str]()
+    var held = List[int]()
+    for i in 0..callee.modes.len() {
+        let mode = callee.modes[i]
+        if mode == ast.Mode.Mut {
+            values.push(expressions.address(mut g, mut f, value.parts[first + i]))
+        } else if mode == ast.Mode.Own and value.parts[first + i].owned {
+            let taken = expressions.take(mut g, mut f, value.parts[first + i])
+            held.push(expressions.hold(mut g, mut f, value.parts[first + i], taken))
+            values.push(taken)
+        } else if simple {
+            values.push(expressions.read(mut g, mut f, value.parts[first + i]))
+        } else {
+            values.push(expressions.read_fixed(mut g, mut f, value.parts[first + i]))
+        }
+    }
+    for id in held {
+        cleanup.release(mut f, id)
+    }
+    var result = ""
+    if first == 1 {
+        result = call_value(mut g, mut f, value, function, values, ty, out)
+    } else {
+        result = call_function(mut g, mut f, value, callee, values, ty, out)
+    }
+    if ty == types.NEVER {
+        f.end("unreachable")
+    }
+    return result
+}
+
+// Calls a function that lies in a variable.
+fn call_value(mut g: generator.Generator, mut f: writer.Writer, value: program.Value, function: str, values: List[str], ty: int, out: str) -> str {
+    let function_ty = f.ty(mut g, value.parts[0].ty)
+    var params = List[generator.Param]()
+    match g.types.kinds[function_ty] {
+        types.Kind.Function(found) => {
+            for i in 0..found.params.len() {
+                params.push(generator.Param(mode: found.modes[i], ty: found.params[i]))
+            }
+            if found.external {
+                let result = found.result
+                return c_calls.call(mut g, mut f, function, params, result, values, out, value.span)
+            }
+        }
+        _ => panic("only functions are called")
+    }
+    let loaded = closures.load(mut f, function)
+    return symbol(mut g, mut f, loaded.code, params, values, ty, out, loaded.env)
+}
+
+fn call_function(mut g: generator.Generator, mut f: writer.Writer, value: program.Value, callee: program.Call, values: List[str], ty: int, out: str) -> str {
+    let id = callee.function
+    var args = List[int]()
+    for one in callee.types {
+        args.push(f.ty(mut g, one))
+    }
+    let params = g.fill(g.functions[id].params.clone(), args)
+    match g.functions[id].kind.clone() {
+        program.FunctionKind.Builtin => {
+            let place = f.place_of(mut g, value.span)
+            let name = g.functions[id].name.clone()
+            return builtins.call(mut g, mut f, name, args, params, values, ty, out, place)
+        }
+        program.FunctionKind.C(library) => {
+            let result = g.functions[id].result
+            let name = g.functions[id].name.clone()
+            let function = g.c_function(name, library, params, result)
+            return c_calls.call(mut g, mut f, function, params, result, values, out, value.span)
+        }
+        program.FunctionKind.Interface(_) => {
+            let receiver = f.ty(mut g, value.parts[0].ty)
+            let words = g.functions[id].name.split(".")
+            match g.method(receiver, words[words.len() - 1]) {
+                some(method) => {
+                    var place = ""
+                    if method.library {
+                        place = f.place_of(mut g, value.span)
+                    }
+                    return symbol(mut g, mut f, method.symbol, params, values, ty, out, place)
+                }
+                none => {
+                    // Numbers, `bool`, texts and lists only support `Show`.
+                    f.store_empty(mut g, types.STR, out)
+                    helpers.show(mut g, mut f, out, receiver, values[0])
+                    return ""
+                }
+            }
+        }
+        _ => {
+            let function = g.instance(id, args)
+            var place = ""
+            if g.in_library(id) {
+                place = f.place_of(mut g, value.span)
+            }
+            return symbol(mut g, mut f, function, params, values, ty, out, place)
+        }
+    }
+}
+
+// Calls a function with Axiom's own calling rules. `hidden` is its last parameter, if it has one that the program
+// doesn't see, or empty.
+pub fn symbol(mut g: generator.Generator, mut f: writer.Writer, function: str, params: List[generator.Param], values: List[str], result: int, out: str, hidden: str) -> str {
+    let scalar = g.scalar(result)
+    var list = List[str]()
+    if scalar == "" {
+        list.push("ptr {out}")
+    }
+    for i in 0..params.len() {
+        list.push("{writer.param_type(g, params[i])} {values[i]}")
+    }
+    if hidden != "" {
+        list.push("ptr {hidden}")
+    }
+    if scalar != "" and result != types.UNIT and result != types.NEVER {
+        return f.value("call {scalar} {function}({list.join(", ")})")
+    }
+    f.line("call void {function}({list.join(", ")})")
+    return "0"
+}

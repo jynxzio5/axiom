@@ -1,0 +1,249 @@
+// Arithmetic. Results that don't fit stop the program; only in the runtime they wrap around, which it relies on.
+
+use check.types
+use check.whole
+use codegen.generator
+use codegen.helpers
+use codegen.writer
+use diagnostics.source
+use syntax.ast
+
+extern "kernel32" {
+    fn RtlMoveMemory(to: Ptr[u64], from: Ptr[float], count: u64)
+}
+
+// The 64 bits of a number.
+fn bits_of(number: float) -> u64 {
+    let numbers = [number]
+    let bits = [u64(0)]
+    unsafe RtlMoveMemory(bits.ptr(), numbers.ptr(), 8)
+    return bits[0]
+}
+
+// A number with a fraction as LLVM reads it.
+pub fn literal(number: float, ty: int) -> str {
+    if ty == types.F32 {
+        return "0x{generator.hexadecimal(bits_of(float(f32(number))), 16)}"
+    }
+    return "0x{generator.hexadecimal(bits_of(number), 16)}"
+}
+
+// Calls an LLVM function that exists for every number type.
+pub fn intrinsic(mut g: generator.Generator, mut f: writer.Writer, name: str, scalar: str, result: str, args: List[str]) -> str {
+    let suffix = match scalar {
+        "double" => "f64"
+        "float" => "f32"
+        _ => scalar.clone()
+    }
+    let symbol = "llvm.{name}.{suffix}"
+    var params = List[str]()
+    var list = List[str]()
+    for arg in args {
+        params.push(scalar.clone())
+        list.push("{scalar} {arg}")
+    }
+    g.declare(symbol, result, params.join(", "))
+    return f.value("call {result} @{symbol}({list.join(", ")})")
+}
+
+fn checked(mut g: generator.Generator, mut f: writer.Writer, name: str, ty: int, a: str, b: str, sign: str, span: source.Span) -> str {
+    let scalar = g.scalar(ty)
+    if g.runtime {
+        return f.value("{name} {scalar} {a}, {b}")
+    }
+    let both_ty = "{{ {scalar}, i1 }}"
+    let both = intrinsic(mut g, mut f, "{signs(ty)}{name}.with.overflow", scalar, both_ty, [a.clone(), b.clone()])
+    let result = f.value("extractvalue {both_ty} {both}, 0")
+    let overflow = f.value("extractvalue {both_ty} {both}, 1")
+    f.stop_if_with(mut g, overflow, "the result of `{sign}` doesn't fit into {g.types.show(ty)}", span)
+    return result
+}
+
+// "s" for types with negative numbers, "u" for others.
+fn signs(ty: int) -> str {
+    if types.is_signed(ty) {
+        return "s"
+    }
+    return "u"
+}
+
+pub fn calculate(mut g: generator.Generator, mut f: writer.Writer, op: ast.BinaryOp, ty: int, a: str, b: str, span: source.Span) -> str {
+    let scalar = g.scalar(ty)
+    if types.is_float(ty) {
+        let name = match op {
+            ast.BinaryOp.Add => "fadd"
+            ast.BinaryOp.Subtract => "fsub"
+            ast.BinaryOp.Multiply => "fmul"
+            ast.BinaryOp.Divide => "fdiv"
+            _ => "frem"
+        }
+        return f.value("{name} {scalar} {a}, {b}")
+    }
+    return match op {
+        ast.BinaryOp.Add => checked(mut g, mut f, "add", ty, a, b, "+", span)
+        ast.BinaryOp.Subtract => checked(mut g, mut f, "sub", ty, a, b, "-", span)
+        ast.BinaryOp.Multiply => checked(mut g, mut f, "mul", ty, a, b, "*", span)
+        ast.BinaryOp.Divide => divide(mut g, mut f, op, ty, a, b, span)
+        ast.BinaryOp.Remainder => divide(mut g, mut f, op, ty, a, b, span)
+        ast.BinaryOp.BitAnd => f.value("and {scalar} {a}, {b}")
+        ast.BinaryOp.BitOr => f.value("or {scalar} {a}, {b}")
+        ast.BinaryOp.BitXor => f.value("xor {scalar} {a}, {b}")
+        _ => shift(mut g, mut f, op, ty, a, b, span)
+    }
+}
+
+fn divide(mut g: generator.Generator, mut f: writer.Writer, op: ast.BinaryOp, ty: int, a: str, b: str, span: source.Span) -> str {
+    let scalar = g.scalar(ty)
+    let zero = f.value("icmp eq {scalar} {b}, 0")
+    f.stop_if_with(mut g, zero, "division by zero", span)
+    if not types.is_signed(ty) {
+        if op == ast.BinaryOp.Divide {
+            return f.value("udiv {scalar} {a}, {b}")
+        }
+        return f.value("urem {scalar} {a}, {b}")
+    }
+    let minus = f.value("icmp eq {scalar} {b}, -1")
+    if op == ast.BinaryOp.Divide {
+        let lowest = f.value("icmp eq {scalar} {a}, {whole.lowest(ty)}")
+        let overflow = f.value("and i1 {minus}, {lowest}")
+        f.stop_if_with(mut g, overflow, "the result of `/` doesn't fit into {g.types.show(ty)}", span)
+        return f.value("sdiv {scalar} {a}, {b}")
+    }
+    // The processor can't divide the lowest number by -1, but the remainder is always 0.
+    let divisor = f.value("select i1 {minus}, {scalar} 1, {scalar} {b}")
+    return f.value("srem {scalar} {a}, {divisor}")
+}
+
+fn shift(mut g: generator.Generator, mut f: writer.Writer, op: ast.BinaryOp, ty: int, a: str, b: str, span: source.Span) -> str {
+    let scalar = g.scalar(ty)
+    let bits = types.bits(ty)
+    if not g.runtime {
+        let bad = f.value("icmp uge {scalar} {b}, {bits}")
+        f.stop_if_with(mut g, bad, "an {g.types.show(ty)} can only be shifted by 0 to {bits - 1} bits", span)
+    }
+    var name = "shl"
+    if op != ast.BinaryOp.ShiftLeft {
+        name = "lshr"
+        if types.is_signed(ty) {
+            name = "ashr"
+        }
+    }
+    return f.value("{name} {scalar} {a}, {b}")
+}
+
+pub fn negate(mut g: generator.Generator, mut f: writer.Writer, ty: int, value: str, span: source.Span) -> str {
+    if types.is_int(ty) {
+        return checked(mut g, mut f, "sub", ty, "0", value, "-", span)
+    }
+    return f.value("fneg {g.scalar(ty)} {value}")
+}
+
+// `<`, `<=`, `>` and `>=`
+pub fn compare(mut g: generator.Generator, mut f: writer.Writer, op: ast.BinaryOp, ty: int, a: str, b: str) -> str {
+    let word = match op {
+        ast.BinaryOp.Less => "lt"
+        ast.BinaryOp.LessEqual => "le"
+        ast.BinaryOp.Greater => "gt"
+        _ => "ge"
+    }
+    if ty == types.STR {
+        g.declare("ax_str_compare", "i32", "ptr, ptr")
+        let order = f.value("call i32 @ax_str_compare(ptr {a}, ptr {b})")
+        return f.value("icmp s{word} i32 {order}, 0")
+    }
+    if types.is_int(ty) {
+        return f.value("icmp {signs(ty)}{word} {g.scalar(ty)} {a}, {b}")
+    }
+    return f.value("fcmp o{word} {g.scalar(ty)} {a}, {b}")
+}
+
+// A number as another number type.
+pub fn convert(mut g: generator.Generator, mut f: writer.Writer, from: int, to: int, value: str, span: source.Span) -> str {
+    if from == to {
+        return value.clone()
+    }
+    let a = g.scalar(from)
+    let b = g.scalar(to)
+    if types.is_int(from) and types.is_int(to) {
+        return resize(mut g, mut f, from, to, value, span)
+    }
+    if types.is_int(from) {
+        var name = "uitofp"
+        if types.is_signed(from) {
+            name = "sitofp"
+        }
+        return f.value("{name} {a} {value} to {b}")
+    }
+    if types.is_int(to) {
+        return round(mut g, mut f, from, to, value, span)
+    }
+    if from == types.FLOAT {
+        return f.value("fptrunc double {value} to float")
+    }
+    return f.value("fpext float {value} to double")
+}
+
+// A whole number as another type of whole numbers.
+fn resize(mut g: generator.Generator, mut f: writer.Writer, from: int, to: int, value: str, span: source.Span) -> str {
+    var wide = value.clone()
+    if types.bits(from) < 64 {
+        wide = f.value("{helpers.widening(from)} {g.scalar(from)} {value} to i64")
+    }
+    let low = whole.lowest(from).size > whole.lowest(to).size
+    let high = whole.highest(from).size > whole.highest(to).size
+    if (low or high) and not g.runtime {
+        var bad = ""
+        if low {
+            bad = f.value("icmp slt i64 {wide}, {whole.lowest(to)}")
+        }
+        if high {
+            let above = f.value("icmp {signs(from)}gt i64 {wide}, {whole.highest(to)}")
+            if low {
+                bad = f.value("or i1 {bad}, {above}")
+            } else {
+                bad = above
+            }
+        }
+        var report = "ax_panic_u64"
+        if types.is_signed(from) {
+            report = "ax_panic_int"
+        }
+        stop_conversion(mut g, mut f, bad, report, "i64", wide, to, span)
+    }
+    if types.bits(to) == 64 {
+        return wide
+    }
+    return f.value("trunc i64 {wide} to {g.scalar(to)}")
+}
+
+// A number with a fraction as a whole number, without the fraction.
+fn round(mut g: generator.Generator, mut f: writer.Writer, from: int, to: int, value: str, span: source.Span) -> str {
+    var wide = value.clone()
+    if from == types.F32 {
+        wide = f.value("fpext float {value} to double")
+    }
+    let rounded = intrinsic(mut g, mut f, "trunc", "double", "double", [wide.clone()])
+    // Both ends are powers of two, so they are exact; `uno` also catches what is no number.
+    var low = 0.0
+    var high = 2.0.pow(float(types.bits(to)))
+    var name = "fptoui"
+    if types.is_signed(to) {
+        high = 2.0.pow(float(types.bits(to) - 1))
+        low = -high
+        name = "fptosi"
+    }
+    let below = f.value("fcmp ult double {rounded}, {literal(low, types.FLOAT)}")
+    let above = f.value("fcmp uge double {rounded}, {literal(high, types.FLOAT)}")
+    let bad = f.value("or i1 {below}, {above}")
+    stop_conversion(mut g, mut f, bad, "ax_panic_float", "double", wide, to, span)
+    return f.value("{name} double {rounded} to {g.scalar(to)}")
+}
+
+fn stop_conversion(mut g: generator.Generator, mut f: writer.Writer, bad: str, report: str, scalar: str, value: str, to: int, span: source.Span) {
+    let name = g.message(g.types.show(to))
+    let place = f.place_of(mut g, span)
+    let good = f.stop_if(bad)
+    g.declare_with(report, "void", "{scalar}, ptr, ptr", "#1")
+    f.line("call void @{report}({scalar} {value}, ptr {name}, ptr {place})")
+    f.go_on(good)
+}

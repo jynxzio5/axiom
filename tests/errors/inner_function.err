@@ -1,0 +1,42 @@
+error[syntax] inner_function.ax:2:5-2:12
+    fn inner() -> int {
+    ^^^^^^^^
+wrong: a function inside another one is a closure in a variable
+fix: replace 2:5-2:12 with `let inner = fn`
+
+error[syntax] inner_function.ax:8:41
+fn first[](list: List[int]) -> int from {
+                                        ^
+wrong: expected the name of the parameter that the result borrows from, found `{`
+fix: write a name here for the parameter that the result borrows from
+
+error[syntax] inner_function.ax:13:9
+    for 5 in [1] {
+        ^
+wrong: expected the name of the loop variable, found `5`
+fix: write a name here for the loop variable
+
+error[text] inner_function.ax:19:11-20:11
+    print("this text has no end)
+          ^^^^^^^^^^^^^^^^^^^^^^
+wrong: a text stays on one line; a line break inside it is written `\n`
+fix: replace 19:11-20:11 with `"this text has no end)\n    print("`
+
+error[syntax] inner_function.ax:20:12
+    print("{outer() and more")
+           ^
+wrong: expected `,` or `)`, found `{`
+fix: insert `)` at 20:12
+
+error[text] inner_function.ax:20:29-20:30
+    print("{outer() and more")
+                            ^^
+wrong: this text has no closing `"` on its line
+fix: close the text on this line (a line break inside a text is written `\n`): insert `"` at 20:31
+
+error[syntax] inner_function.ax:22:1
+
+^
+wrong: the file ends before the `}` to end the function body
+fix: add the missing `}`
+

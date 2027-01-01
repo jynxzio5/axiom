@@ -1,0 +1,506 @@
+// `axiom inspect`: everything an editor wants to know about a file while it is being written.
+
+use check.checker
+use check.checking
+use check.inspection
+use check.library
+use check.names
+use command.build
+use command.paths
+use diagnostics.render
+use diagnostics.report
+use diagnostics.source
+use std.unicode
+use syntax.items
+use syntax.lexer
+use syntax.parser
+use syntax.token
+
+pub const NOTHING_FITS = "{{\"declarations\":[],\"fitting\":[]}}\n"
+
+const DECLARING_WORDS = "const enum extern fn interface pub struct use"
+
+// A line and a column, both counted from 1.
+pub struct Place {
+    pub line: int
+    pub column: int
+}
+
+// The place written as `line:column`.
+pub fn place(text: str) -> Option[Place] {
+    let parts = text.split(":")
+    if parts.len() != 2 {
+        return none
+    }
+    return some(Place(line: parts[0].parse_int().ok()?, column: parts[1].parse_int().ok()?))
+}
+
+// Reads what the editor sends: for every file a line with its path, a line with the number of its bytes, and the text.
+pub fn files(sent: List[u8]) -> Result[List[library.Text], str] {
+    var found = List[library.Text]()
+    var at = 0
+    while at < sent.len() {
+        let path_end = line_end(sent, at).ok_or(wrong("a file without text"))?
+        let size_end = line_end(sent, path_end + 1).ok_or(wrong("a file without text"))?
+        let size = unicode.repair(sent[path_end + 1..size_end]).trim().parse_int().unwrap_or(-1)
+        if size < 0 {
+            return err(wrong("a number of bytes that is no number"))
+        }
+        let start = size_end + 1
+        if start + size > sent.len() {
+            return err(wrong("less text than it says"))
+        }
+        let path = paths.shown(unicode.repair(sent[at..path_end]).trim())
+        found.push(library.Text(path: path, text: unified(unicode.repair(sent[start..start + size]))))
+        at = start + size
+    }
+    return ok(found)
+}
+
+fn wrong(what: str) -> str {
+    return "the standard input has {what}; for each file it needs a line with the path, a line with the number of bytes, and the text"
+}
+
+fn line_end(sent: List[u8], start: int) -> Option[int] {
+    for at in start..sent.len() {
+        if sent[at] == 10 {
+            return some(at)
+        }
+    }
+    return none
+}
+
+// Without what differs between editors: a mark at the start, and how lines end.
+fn unified(text: str) -> str {
+    var start = 0
+    let mark = "\u{FEFF}"
+    while text[start..text.len()].starts_with(mark) {
+        start += mark.len()
+    }
+    return text[start..text.len()].replace("\r\n", "\n")
+}
+
+// The same files as `files` reads them.
+pub fn sent_again(open: List[library.Text]) -> str {
+    var parts = List[str]()
+    for file in open {
+        parts.push("{file.path}\n{file.text.len()}\n{file.text}")
+    }
+    return parts.join("")
+}
+
+// The open file and where the rest of its program is.
+struct Open {
+    // The folder in which the paths of modules start.
+    root: str
+    // The path as it is shown, or the one inside the library.
+    path: str
+    // What a program has to write to use this file. Nothing when the file is the program itself, and an empty text for
+    // the prelude.
+    used_as: Option[str]
+    library: bool
+    files: List[library.Text]
+    // The library of this compiler.
+    folder: str
+}
+
+struct Found {
+    files: source.Files
+    inspection: inspection.Inspection
+    messages: List[report.Message]
+}
+
+fn text_of(file: str, sent: List[library.Text]) -> Result[str, str] {
+    for open in sent {
+        if same(open.path, paths.shown(file)) {
+            return ok(open.text.clone())
+        }
+    }
+    return build.read(file)
+}
+
+// Answers as JSON. With a place, the answer is what fits there, otherwise the messages, the names and the outline.
+pub fn inspect(file: str, sent: List[library.Text], at: Option[Place]) -> Result[str, str] {
+    let text = text_of(file, sent)?
+    let open = find(paths.shown(file), text, sent)?
+    match at {
+        some(place_wanted) => return what_fits(open, file, text, place_wanted)
+        none => return ok(answer(open, look(open, text)))
+    }
+}
+
+fn what_fits(open: Open, file: str, text: str, at: Place) -> Result[str, str] {
+    let word = word_at(text, at).ok_or("{file} has no line {at.line} with a column {at.column}")?
+    let marked = "{text[0..word.start]}{names.CURSOR}{text[word.end..text.len()]}"
+    if not has_cursor(marked) {
+        return ok(NOTHING_FITS)
+    }
+    var found = look(open, marked)
+    // The statement isn't finished, so the parser left it out. The value in front of the cursor can stand alone, or it
+    // is the start of a case.
+    for rest in ["", " => {{\n}}"] {
+        if found.inspection.fitting.len() == 0 {
+            found = look(open, alone(text, word.start, rest))
+        }
+    }
+    let before = text[line_start(text, word.start)..word.start]
+    if found.inspection.fitting.len() == 0 and (before == "" or before == "pub ") {
+        for declaring in DECLARING_WORDS.split(" ") {
+            found.inspection.fitting.push(inspection.Fitting(text: declaring.clone(), declaration: -1))
+        }
+    }
+    var fitting = List[str]()
+    for one in found.inspection.fitting {
+        var number = "null"
+        if one.declaration >= 0 {
+            number = "{one.declaration}"
+        }
+        fitting.push("[{render.quoted(one.text)},{number}]")
+    }
+    return ok("{{\"declarations\":[{declarations(open, found)}],\"fitting\":[{fitting.join(",")}]}}\n")
+}
+
+fn find(path: str, text: str, sent: List[library.Text]) -> Result[Open, str] {
+    let folder = paths.folder_of(path)
+    let own_library = build.library_folder()?
+    // A file of the library, seen alone or in a copy of Axiom's source code.
+    var roots = [""]
+    for above in paths.upwards(folder) {
+        roots.push(above.clone())
+    }
+    for root in roots {
+        let inside = paths.inside(path, root)
+        let module = library.module_at(inside)
+        if module != "" and (inside == path or paths.is_file(paths.join(root, library.PRELUDE_PATH))) {
+            var used_as = "std.{library.way_to(module)}"
+            if inside == library.PRELUDE_PATH {
+                used_as = ""
+            }
+            return ok(Open(root: root.clone(), path: inside, used_as: some(used_as), library: true, files: sent.clone(), folder: own_library))
+        }
+    }
+    if is_program(text) {
+        return ok(Open(root: folder, path: path.clone(), used_as: none, library: false, files: sent.clone(), folder: own_library))
+    }
+    // The paths of modules start in the folder of the main file, which is this one or one above it.
+    var used = List[str]()
+    for line in text.lines() {
+        if line.starts_with("use ") and not line.starts_with("use std.") {
+            used.push("{line[4..line.len()].split(" ")[0].replace(".", "/")}.ax")
+        }
+    }
+    var root = folder.clone()
+    for above in paths.upwards(folder) {
+        for module in used {
+            if paths.is_file(paths.join(above, module)) {
+                root = above.clone()
+            }
+        }
+    }
+    let module = paths.without_ending(paths.inside(path, root)).replace("/", ".")
+    var used_as = some(module.clone())
+    for part in module.split(".") {
+        // A file such as `my-first.ax` can't be a module.
+        if not is_name(part) {
+            used_as = none
+        }
+    }
+    return ok(Open(root: root, path: path.clone(), used_as: used_as, library: false, files: sent.clone(), folder: own_library))
+}
+
+// Checks the program with this text in the open file.
+fn look(open: Open, text: str) -> Found {
+    var texts = List[library.Text]()
+    if open.library {
+        texts.push(library.Text(path: open.path.clone(), text: text.clone()))
+        for file in open.files {
+            texts.push(library.Text(path: paths.inside(file.path, open.root), text: file.text.clone()))
+        }
+    }
+    var files_of = source.no_files()
+    let main = match open.used_as {
+        none => files_of.add(open.path, text.clone())
+        some(module) => match module {
+            "" => files_of.add("", "fn main() {{\n}}\n")
+            _ => files_of.add("", "use {module}\nfn main() {{\n}}\n")
+        }
+    }
+    var c = checker.new_checker(files_of, library.Library(folder: open.folder.clone(), open: texts))
+    let seen = checking.inspect(mut c, main, open.path, fn(module: str) -> Option[library.Text] { return module_text(open, text, module) })
+    var messages = List[report.Message]()
+    for message in c.errors {
+        // Somebody has only just started to write a program without `main`.
+        if open.used_as != none and message.span.file == main or open.used_as == none and message.code == "main" and not is_program(text) {
+            continue
+        }
+        messages.push(message.clone())
+    }
+    return Found(files: c.files.clone(), inspection: seen, messages: messages)
+}
+
+fn module_text(open: Open, text: str, module: str) -> Option[library.Text] {
+    // The open file counts as it is in the editor.
+    if open.used_as == some(module.clone()) and not open.library {
+        return some(library.Text(path: open.path.clone(), text: text.clone()))
+    }
+    let path = paths.join(open.root, "{module.replace(".", "/")}.ax")
+    for file in open.files {
+        if same(file.path, path) {
+            return some(library.Text(path: path, text: file.text.clone()))
+        }
+    }
+    return some(library.Text(path: path.clone(), text: build.read(path).ok()?))
+}
+
+// The answer when the compiler stops because of a fault of its own. The editor relies on one also while somebody writes
+// on the library and it is incomplete.
+pub fn only_syntax(file: str, sent: List[library.Text]) -> Result[str, str] {
+    let text = text_of(file, sent)?
+    let open = find(paths.shown(file), text, sent)?
+    var files_of = source.no_files()
+    let number = files_of.add(open.path, text)
+    var p = parser.start(lexer.read(files_of, number), open.library)
+    items.read(mut p)
+    var messages = parser.messages(p)
+    if messages.len() == 0 {
+        var fix = "undo the last change, and report the program that did this"
+        if open.library {
+            fix = "the compiler needs everything that was declared here before; undo the last change"
+        }
+        messages.push(report.words("internal", source.Span(file: number, start: 0, end: 0), "the compiler has stopped because of a fault of its own", fix))
+    }
+    return ok(answer(open, Found(files: files_of, inspection: inspection.nothing(), messages: messages)))
+}
+
+// ---- the answer
+
+// The path of a file for the editor: that of the real file, or the one inside the library.
+fn place_of(open: Open, path: str) -> str {
+    if open.library {
+        return paths.join(open.root, path)
+    }
+    return path.clone()
+}
+
+fn answer(open: Open, found: Found) -> str {
+    var files_of = List[str]()
+    var names_here = List[str]()
+    for i in 0..found.inspection.names.len() {
+        let name = found.inspection.names[i]
+        let range = found.files.range(name.span)
+        names_here.push("[{range.first.line},{range.first.column},{range.last.column},{name.declaration}]")
+        if i + 1 == found.inspection.names.len() or found.inspection.names[i + 1].span.file != name.span.file {
+            let path = found.files.files[name.span.file].path.clone()
+            if path != "" {
+                files_of.push("{{\"file\":{render.quoted(place_of(open, path))},\"names\":[{names_here.join(",")}]}}")
+            }
+            names_here.clear()
+        }
+    }
+    let problems = render.json(found.files, found.messages, fn(path: str) -> str { return place_of(open, path) }).trim().clone()
+    let outline = outline_text(found.files, found.inspection.outline)
+    return "{{\"problems\":{problems},\"declarations\":[{declarations(open, found)}],\"files\":[{files_of.join(",")}],\"outline\":[{outline}]}}\n"
+}
+
+fn declarations(open: Open, found: Found) -> str {
+    var all = List[str]()
+    for d in found.inspection.declarations {
+        let at = match d.place {
+            some(span) => ",\"file\":{render.quoted(place_of(open, found.files.files[span.file].path))},{render.place(found.files, span)}"
+            none => ""
+        }
+        let words = "\"name\":{render.quoted(d.name)},\"kind\":{render.quoted(d.kind)},\"text\":{render.quoted(d.text)},\"type\":{render.quoted(d.ty)}"
+        all.push("{{{words},\"owner\":{render.quoted(d.owner)},\"module\":{render.quoted(d.module)},\"library\":{d.library},\"comment\":{render.quoted(d.comment)}{at}}}")
+    }
+    return all.join(",")
+}
+
+fn outline_text(files_of: source.Files, parts: List[inspection.Part]) -> str {
+    var all = List[str]()
+    for part in parts {
+        all.push("{{\"declaration\":{part.declaration},{render.place(files_of, part.span)},\"parts\":[{outline_text(files_of, part.parts)}]}}")
+    }
+    return all.join(",")
+}
+
+// ---- words and places in a text
+
+// Windows doesn't tell capitals from small letters in paths.
+fn same(a: str, b: str) -> bool {
+    return a.to_lower() == b.to_lower()
+}
+
+fn is_program(text: str) -> bool {
+    return text.starts_with("fn main(") or text.contains("\nfn main(")
+}
+
+fn is_name(word: str) -> bool {
+    let signs = word.chars()
+    if signs.len() == 0 or token.keyword(word) != none or is_digit(signs[0]) {
+        return false
+    }
+    for sign in signs {
+        if not is_letter(sign) {
+            return false
+        }
+    }
+    return true
+}
+
+fn is_digit(sign: str) -> bool {
+    let code = unicode.codes(sign)[0]
+    return unicode.is_number(code)
+}
+
+fn is_letter(sign: str) -> bool {
+    let code = unicode.codes(sign)[0]
+    return sign == "_" or unicode.is_letter(code) or unicode.is_number(code)
+}
+
+struct Word {
+    start: int
+    end: int
+}
+
+// The start of the line with this byte.
+fn line_start(text: str, at: int) -> int {
+    let bytes = text.bytes()
+    var start = at
+    while start > 0 and bytes[start - 1] != 10 {
+        start -= 1
+    }
+    return start
+}
+
+// Where the letters in front of a byte start.
+fn letters_before(text: str, from: int, at: int) -> int {
+    var start = at
+    let signs = text[from..at].chars()
+    for back in 1..signs.len() + 1 {
+        let sign = signs[signs.len() - back]
+        if not is_letter(sign) {
+            break
+        }
+        start -= sign.len()
+    }
+    return start
+}
+
+// The bytes of the name that the cursor stands in or directly behind; empty where there is none.
+fn word_at(text: str, at: Place) -> Option[Word] {
+    let lines = text.split("\n")
+    if at.line < 1 or at.line > lines.len() or at.column < 1 {
+        return none
+    }
+    var start = 0
+    for line in lines[0..at.line - 1] {
+        start += line.len() + 1
+    }
+    let line = lines[at.line - 1]
+    let signs = line.chars()
+    if at.column > signs.len() + 1 {
+        return none
+    }
+    var here = start
+    for sign in signs[0..at.column - 1] {
+        here += sign.len()
+    }
+    var end = here
+    for sign in signs[at.column - 1..signs.len()] {
+        if not is_letter(sign) {
+            break
+        }
+        end += sign.len()
+    }
+    return some(Word(start: letters_before(text, start, here), end: end))
+}
+
+// Whether the cursor stands in code, not in a comment or text.
+fn has_cursor(text: str) -> bool {
+    var files_of = source.no_files()
+    let file = files_of.add("", text.clone())
+    for stream in lexer.read(files_of, file).streams {
+        for found in stream {
+            if found.kind == token.Kind.Name and files_of.text(found.span) == names.CURSOR {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+// The text with the line of the cursor reduced to the value in front of it, and `rest` behind it: `if user.name.`
+// becomes `user.name.`
+fn alone(text: str, word: int, rest: str) -> str {
+    let bytes = text.bytes()
+    let line = line_start(text, word)
+    var end = word
+    while end < bytes.len() and bytes[end] != 10 {
+        end += 1
+    }
+    var start = word
+    while start > line and bytes[start - 1] == 46 {
+        start -= 1
+        // A name, or what stands in brackets or quotes with the name in front of it.
+        while true {
+            let before = start
+            while start > line and bytes[start - 1] == 63 {
+                start -= 1
+            }
+            if start > line and [41, 93, 34].contains(int(bytes[start - 1])) {
+                start = opening(bytes, line, start)
+            }
+            start = letters_before(text, line, start)
+            if start == before or start > line and bytes[start - 1] == 46 {
+                break
+            }
+        }
+    }
+    var block = ""
+    if text[line..end].trim().ends_with("{{") {
+        block = "\nif true {{"
+    }
+    return "{text[0..line]}{text[start..word]}{names.CURSOR}{rest}{block}{text[end..text.len()]}"
+}
+
+// Where the bracket or quote opens that closes directly before `end`; `line` when it opens nowhere.
+fn opening(bytes: List[u8], line: int, end: int) -> int {
+    var depth = 0
+    var quoted = false
+    var at = end
+    while at > line {
+        at -= 1
+        let byte = int(bytes[at])
+        if byte == 34 {
+            quoted = not quoted
+            if not quoted and depth == 0 {
+                return at
+            }
+        } else if quoted {
+            continue
+        } else if byte == 41 or byte == 93 {
+            depth += 1
+        } else if byte == 40 or byte == 91 {
+            depth -= 1
+            if depth == 0 {
+                return at
+            }
+        }
+    }
+    return line
+}
+
+// The text of a module of the standard library: `std.json`.
+pub fn module_source(module: str) -> Result[str, str] {
+    let texts = library.Library(folder: build.library_folder()?, open: List[library.Text]())
+    if module == "std.prelude" {
+        return texts.read(library.PRELUDE_PATH).ok_or("{library.PRELUDE_PATH} can't be read")
+    }
+    if module.starts_with("std.") {
+        match texts.module(module[4..module.len()]) {
+            some(found) => return ok(found.text.clone())
+            none => {}
+        }
+    }
+    return err("the standard library has no module `{module}`; its name is written like `std.json`")
+}

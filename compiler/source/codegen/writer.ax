@@ -1,0 +1,358 @@
+// Writes one LLVM function: instructions, blocks, and memory on the stack.
+
+use check.program
+use check.types
+use codegen.generator
+use codegen.layout
+use diagnostics.source
+use syntax.ast
+
+// A value the function owns and has to free when the block ends.
+pub struct Kept {
+    pub at: str
+    pub ty: int
+    // Where it says whether the value is still there, or empty.
+    pub flag: str
+}
+
+// A list whose items are taken one after the other: those from `next` on are still there.
+pub struct Rest {
+    pub list: str
+    pub next: str
+    pub ty: int
+}
+
+pub enum Owned {
+    Value(Kept)
+    Rest(Rest)
+}
+
+pub struct Cleanup {
+    pub id: int
+    pub what: Owned
+}
+
+pub struct Loop {
+    pub next: str
+    pub end: str
+    // How many scopes are open outside the loop.
+    pub depth: int
+}
+
+// Where a variable is.
+pub struct Place {
+    pub at: str
+    // Where it says whether the variable still has its value, when it may have been moved. Otherwise empty.
+    pub flag: str
+    pub ty: int
+    pub kind: program.LocalKind
+    pub moved: bool
+}
+
+// A loop that counts, see `count`.
+pub struct Counting {
+    pub i: str
+    counter: str
+    head: str
+    after: str
+}
+
+pub struct Writer {
+    // The types that stand for the type parameters.
+    pub args: List[int]
+    pub places: List[Place]
+    pub loops: List[Loop]
+    pub result: int
+    // A hidden last parameter: `%place` in library functions, `%env` in code that is called through a value.
+    pub hidden: str
+    pub scopes: List[List[Cleanup]]
+    // How many things had to be freed so far.
+    pub cleanups: int
+    // Memory on the stack, all at the start of the function.
+    head: List[str]
+    body: List[str]
+    // The block that is being written, for `phi`.
+    pub block: str
+    // The current block already left.
+    pub ended: bool
+    registers: int
+    labels: int
+
+    // ---- instructions
+
+    pub fn line(mut self, text: str) {
+        if self.ended {
+            // Never runs, but LLVM wants every instruction to be in a block.
+            let label = self.label()
+            self.start(label)
+        }
+        self.body.push("  {text}\n")
+    }
+
+    // Writes an instruction with a result.
+    pub fn value(mut self, text: str) -> str {
+        let name = "%v{self.registers}"
+        self.registers += 1
+        self.line("{name} = {text}")
+        return name
+    }
+
+    // Ends the block.
+    pub fn end(mut self, text: str) {
+        if not self.ended {
+            self.line(text)
+            self.ended = true
+        }
+    }
+
+    pub fn label(mut self) -> str {
+        self.labels += 1
+        return "b{self.labels}"
+    }
+
+    // Starts a block; the one before continues into it.
+    pub fn start(mut self, label: str) {
+        self.jump(label)
+        self.body.push("{label}:\n")
+        self.block = label.clone()
+        self.ended = false
+    }
+
+    pub fn jump(mut self, label: str) {
+        self.end("br label %{label}")
+    }
+
+    pub fn branch(mut self, condition: str, yes: str, no: str) {
+        self.end("br i1 {condition}, label %{yes}, label %{no}")
+    }
+
+    // What follows only runs if the condition holds, until the block with the returned label is started.
+    pub fn when(mut self, condition: str) -> str {
+        let yes = self.label()
+        let after = self.label()
+        self.branch(condition, yes, after)
+        self.start(yes)
+        return after
+    }
+
+    // What follows stops the program if the condition holds, until `go_on` with the returned label.
+    pub fn stop_if(mut self, condition: str) -> str {
+        let bad = self.label()
+        let good = self.label()
+        self.end("br i1 {condition}, label %{bad}, label %{good}, !prof !0")
+        self.start(bad)
+        return good
+    }
+
+    pub fn go_on(mut self, good: str) {
+        self.end("unreachable")
+        self.start(good)
+    }
+
+    // Counts from `from` to `to` (not included). What follows is done for each number, until `count_on`.
+    pub fn count(mut self, from: str, to: str) -> Counting {
+        let head = self.label()
+        let body = self.label()
+        let after = self.label()
+        let counter = self.stack(8, 8)
+        self.line("store i64 {from}, ptr {counter}")
+        self.start(head)
+        let i = self.value("load i64, ptr {counter}")
+        let more = self.value("icmp slt i64 {i}, {to}")
+        self.branch(more, body, after)
+        self.start(body)
+        return Counting(i: i, counter: counter, head: head, after: after)
+    }
+
+    pub fn count_on(mut self, counting: Counting) {
+        let next = self.value("add i64 {counting.i}, 1")
+        self.line("store i64 {next}, ptr {counting.counter}")
+        self.jump(counting.head)
+        self.start(counting.after)
+    }
+
+    // ---- memory
+
+    // A type with the type arguments filled in.
+    pub fn ty(self, mut g: generator.Generator, ty: int) -> int {
+        if self.args.len() == 0 {
+            return ty
+        }
+        return g.types.replace(ty, self.args)
+    }
+
+    pub fn stack(mut self, size: int, align: int) -> str {
+        let name = "%s{self.registers}"
+        self.registers += 1
+        self.head.push("  {name} = alloca [{size} x i8], align {align}\n")
+        return name
+    }
+
+    // Memory on the stack for one value.
+    pub fn slot(mut self, mut g: generator.Generator, ty: int) -> str {
+        let layout_of = g.layout(ty)
+        return self.stack(layout_of.size, layout_of.align)
+    }
+
+    pub fn offset(mut self, at: str, bytes: int) -> str {
+        if bytes == 0 {
+            return at.clone()
+        }
+        return self.value("getelementptr inbounds i8, ptr {at}, i64 {bytes}")
+    }
+
+    // The address of item number `index`.
+    pub fn item(mut self, items: str, index: str, size: int) -> str {
+        return self.value("getelementptr inbounds [{size} x i8], ptr {items}, i64 {index}")
+    }
+
+    // A value in memory as it is handed around: numbers are loaded, everything else stays an address.
+    pub fn load(mut self, g: generator.Generator, ty: int, at: str) -> str {
+        let scalar = g.scalar(ty)
+        if scalar == "" {
+            return at.clone()
+        }
+        return self.value("load {scalar}, ptr {at}")
+    }
+
+    pub fn store(mut self, mut g: generator.Generator, ty: int, value: str, at: str) {
+        let scalar = g.scalar(ty)
+        if scalar != "" {
+            self.line("store {scalar} {value}, ptr {at}")
+            return
+        }
+        let found = g.layout(ty)
+        g.declare("llvm.memcpy.p0.p0.i64", "void", "ptr, ptr, i64, i1")
+        self.line("call void @llvm.memcpy.p0.p0.i64(ptr align {found.align} {at}, ptr align {found.align} {value}, i64 {found.size}, i1 false)")
+    }
+
+    pub fn load_pointer(mut self, at: str) -> str {
+        return self.value("load ptr, ptr {at}")
+    }
+
+    pub fn load_i64(mut self, at: str, offset: int) -> str {
+        let place = self.offset(at, offset)
+        return self.value("load i64, ptr {place}")
+    }
+
+    pub fn store_i64(mut self, value: str, at: str, offset: int) {
+        let place = self.offset(at, offset)
+        self.line("store i64 {value}, ptr {place}")
+    }
+
+    // Writes an empty text, list or pool: all zeros.
+    pub fn store_empty(mut self, mut g: generator.Generator, ty: int, at: str) {
+        let found = g.layout(ty)
+        g.declare("llvm.memset.p0.i64", "void", "ptr, i8, i64, i1")
+        self.line("call void @llvm.memset.p0.i64(ptr align {found.align} {at}, i8 0, i64 {found.size}, i1 false)")
+    }
+
+    pub fn store_text(mut self, mut g: generator.Generator, text: str, at: str) {
+        var bytes = "null"
+        if text != "" {
+            bytes = g.fixed(text)
+        }
+        self.line("store ptr {bytes}, ptr {at}")
+        self.store_i64("{text.len()}", at, layout.LEN)
+        self.store_i64("0", at, layout.CAP)
+    }
+
+    pub fn allocate(mut self, mut g: generator.Generator, bytes: str) -> str {
+        g.declare("ax_alloc", "noalias ptr", "i64")
+        return self.value("call noalias ptr @ax_alloc(i64 {bytes})")
+    }
+
+    // Gives memory back. The size is the one it was asked for with.
+    pub fn free_memory(mut self, mut g: generator.Generator, memory: str, bytes: str) {
+        g.declare("ax_free", "void", "ptr, i64")
+        self.line("call void @ax_free(ptr {memory}, i64 {bytes})")
+    }
+
+    pub fn copy_bytes(mut self, mut g: generator.Generator, to: str, from: str, bytes: str) {
+        g.declare("llvm.memcpy.p0.p0.i64", "void", "ptr, ptr, i64, i1")
+        self.line("call void @llvm.memcpy.p0.p0.i64(ptr {to}, ptr {from}, i64 {bytes}, i1 false)")
+    }
+
+    // ---- stopping the program
+
+    // The place for a message about a bug.
+    pub fn place_of(self, mut g: generator.Generator, span: source.Span) -> str {
+        if self.hidden == "%place" {
+            return "%place"
+        }
+        return g.place(span)
+    }
+
+    pub fn stop_if_with(mut self, mut g: generator.Generator, condition: str, message: str, span: source.Span) {
+        let text = g.message(message)
+        let place = self.place_of(mut g, span)
+        self.stop_if_at(mut g, condition, text, place)
+    }
+
+    // The same with the addresses of the message and the place.
+    pub fn stop_if_at(mut self, mut g: generator.Generator, condition: str, message: str, place: str) {
+        let good = self.stop_if(condition)
+        g.declare_with("ax_panic_fixed", "void", "ptr, ptr", "#1")
+        self.line("call void @ax_panic_fixed(ptr {message}, ptr {place})")
+        self.go_on(good)
+    }
+
+    // ---- the end
+
+    // Puts the function into the program.
+    pub fn finish(self, mut g: generator.Generator, symbol: str, params: List[generator.Param]) {
+        var list = List[str]()
+        var result = "void"
+        if self.result != types.UNIT and self.result != types.NEVER {
+            result = g.scalar(self.result)
+            if result == "" {
+                list.push("ptr noalias %out")
+                result = "void"
+            }
+        }
+        for i in 0..params.len() {
+            list.push("{param_type(g, params[i])} %p{i}")
+        }
+        if symbol.starts_with("@{generator.EXPORTED}") {
+            // Programs rely on a whole register.
+            result = result.replace("i1", "zeroext i1")
+            for i in 0..list.len() {
+                list[i] = list[i].replace("i1 ", "i1 zeroext ")
+            }
+        }
+        if self.hidden != "" {
+            list.push("ptr {self.hidden}")
+        }
+        self.finish_as(mut g, symbol, result, list.join(", "))
+    }
+
+    pub fn finish_as(self, mut g: generator.Generator, symbol: str, result: str, params: str) {
+        g.define(symbol.clone(), result.clone(), params.clone(), "start:\n{self.head.join("")}{self.body.join("")}")
+    }
+}
+
+// The LLVM type of a parameter: one that the function changes is an address.
+pub fn param_type(g: generator.Generator, param: generator.Param) -> str {
+    if param.mode == ast.Mode.Mut {
+        return "ptr"
+    }
+    return g.handed(param.ty)
+}
+
+pub fn new_writer(own args: List[int], result: int) -> Writer {
+    return Writer(
+        args: args,
+        places: List[Place](),
+        loops: List[Loop](),
+        result: result,
+        hidden: "",
+        scopes: [List[Cleanup]()],
+        cleanups: 0,
+        head: List[str](),
+        body: List[str](),
+        block: "start",
+        ended: false,
+        registers: 0,
+        labels: 0,
+    )
+}

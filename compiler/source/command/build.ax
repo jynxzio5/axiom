@@ -1,0 +1,181 @@
+// From a file to a finished program.
+
+use check.checker
+use check.checking
+use check.library
+use codegen.emit
+use codegen.link
+use codegen.llvm
+use command.paths
+use diagnostics.report
+use diagnostics.source
+use std.env
+use std.fs
+
+extern "kernel32" {
+    fn QueryPerformanceCounter(mut now: int) -> i32
+    fn QueryPerformanceFrequency(mut per_second: int) -> i32
+}
+
+pub enum Problem {
+    // Mistakes in the program.
+    Messages(source.Files, List[report.Message])
+    // Something outside the program, such as a missing file.
+    Other(str)
+}
+
+// The text of a file with line breaks that are the same everywhere.
+pub fn read(path: str) -> Result[str, str] {
+    return match fs.read_text(path) {
+        ok(text) => ok(text.replace("\r\n", "\n"))
+        err(error) => err("{error}")
+    }
+}
+
+// The library that came with this compiler. It lies in the folder of the `axiom` command, or in one around it.
+pub fn library_folder() -> Result[str, str] {
+    let program = paths.shown(env.program())
+    for folder in paths.upwards(paths.folder_of(program)) {
+        if fs.exists(paths.join(folder, library.PRELUDE_PATH)) {
+            return ok(paths.join(folder, ""))
+        }
+    }
+    return err("the folder `std` is missing; it belongs next to {program}")
+}
+
+pub fn check(file: str) -> Result[checker.Checker, Problem] {
+    return check_as(file, false)
+}
+
+fn check_as(file: str, runtime: bool) -> Result[checker.Checker, Problem] {
+    if not file.ends_with(".ax") {
+        return err(Problem.Other("{file} is not an Axiom file; their names end in .ax"))
+    }
+    let path = paths.shown(file)
+    let folder = paths.folder_of(path)
+    var files = source.no_files()
+    let main = files.add(path, read(file).map_err(other)?)
+    let texts = library.Library(folder: library_folder().map_err(other)?, open: List[library.Text]())
+    var c = checker.new_checker(files, texts)
+    c.runtime = runtime
+    checking.check(mut c, main, fn(module: str) -> Option[library.Text] {
+        let place = paths.join(folder, "{module.replace(".", "/")}.ax")
+        return some(library.Text(path: place.clone(), text: read(place).ok()?))
+    })
+    if c.errors.len() > 0 {
+        return err(Problem.Messages(c.files.clone(), c.errors.clone()))
+    }
+    return ok(c)
+}
+
+fn other(own text: str) -> Problem {
+    return Problem.Other(text)
+}
+
+// With `AXIOM_TIMES`, shows how long each step takes. For people who work on the compiler.
+struct Watch {
+    wanted: bool
+    last: int
+
+    fn tell(mut self, step: str) {
+        if self.wanted {
+            var per_second = 1
+            unsafe QueryPerformanceFrequency(mut per_second)
+            let new = now()
+            let time = (float(new - self.last) * 1000.0 / float(per_second)).fixed(1)
+            eprint("{" ".repeat((6 - time.len()).max(0))}{time} ms  {step}")
+            self.last = now()
+        }
+    }
+}
+
+fn now() -> int {
+    var ticks = 0
+    unsafe QueryPerformanceCounter(mut ticks)
+    return ticks
+}
+
+// Builds `build/<name>.exe` next to the program and returns its path.
+pub fn build(file: str) -> Result[str, Problem] {
+    var watch = Watch(wanted: env.variable("AXIOM_TIMES") != none, last: now())
+    let c = check(file)?
+    watch.tell("check")
+    let path = paths.shown(fs.full_path(file))
+    let folder = paths.folder_of(path)
+    let own_libraries = paths.join(folder, "lib")
+    let written = emit.program_text(c.program, c.types, c.files, own_libraries).map_err(other)?
+    let build = paths.join(folder, "build")
+    fs.create_folder(build).map_err(of_file)?
+    let output = paths.join(build, paths.without_ending(paths.name(path)))
+    // For people who work on the compiler.
+    if env.variable("AXIOM_KEEP_IR") != none {
+        for i in 0..written.units.len() {
+            var ending = "ll"
+            if i > 0 {
+                ending = "{i}.ll"
+            }
+            fs.write_text("{output}.{ending}", written.units[i]).map_err(of_file)?
+        }
+    }
+    watch.tell("write LLVM IR, {written.units.len()} units")
+    let objects = llvm.compile(written.units, output).map_err(other)?
+    watch.tell("LLVM")
+    let program = "{output}.exe"
+    let input = link.Input(
+        objects: objects.clone(),
+        output: program.clone(),
+        runtime: runtime().map_err(other)?,
+        libraries: written.libraries.clone(),
+        own_libraries: own_libraries.clone(),
+        starts_c: written.starts_c,
+        windowed: c.program.is_windowed(),
+    )
+    link.link(input).map_err(other)?
+    watch.tell("link")
+    for object in objects {
+        fs.remove(object).map_err(of_file)?
+    }
+    copy_libraries(own_libraries, build).map_err(of_file)?
+    return ok(program)
+}
+
+// Builds the runtime, which is linked into every program, and returns the path of its object file.
+pub fn build_runtime(file: str) -> Result[str, Problem] {
+    let c = check_as(file, true)?
+    let path = paths.shown(fs.full_path(file))
+    let build = paths.join(paths.folder_of(path), "build")
+    let text = emit.runtime_text(c.program, c.types, c.files).map_err(other)?
+    fs.create_folder(build).map_err(of_file)?
+    let output = paths.join(build, paths.without_ending(paths.name(path)))
+    if env.variable("AXIOM_KEEP_IR") != none {
+        fs.write_text("{output}.ll", text).map_err(of_file)?
+    }
+    let objects = llvm.compile([text], output).map_err(other)?
+    return ok(objects[0].clone())
+}
+
+fn of_file(own error: fs.Error) -> Problem {
+    return Problem.Other("{error}")
+}
+
+// The runtime lies next to the `axiom` command.
+fn runtime() -> Result[str, str] {
+    let path = paths.join(paths.folder_of(paths.shown(env.program())), "axiom_runtime.obj")
+    if fs.exists(path) {
+        return ok(path)
+    }
+    return err("{path} is missing; it belongs next to the axiom command")
+}
+
+// Puts the program's own `.dll` files next to it, where Windows looks for them.
+fn copy_libraries(from: str, to: str) -> Result[Unit, fs.Error] {
+    if not fs.is_folder(from) {
+        return ok()
+    }
+    for name in fs.list(from)? {
+        if name.to_lower().ends_with(".dll") {
+            fs.copy(paths.join(from, name), paths.join(to, name))?
+        }
+    }
+    return ok()
+}

@@ -1,0 +1,30 @@
+7
+[echo, , a b, say "hi", back\slash\, end \, \", a	b, é😀, %PATH%, ^&|<>]
+0 bytes, folder false, none
+7
+[echo]
+6 bytes, folder false, blue
+7
+[echo]
+0 bytes, folder true, none
+0
+one
+rest: 9
+there is no program no_such_program
+this program took too long and was stopped
+0
+nothing
+rest: 0
+248890 228890 true
+line 0
+line 1
+line 2
+no break
+ended with 0
+read line 0
+read line 1
+read line 2
+read no break
+ended with 0
+stopped
+[7, 7, 7, 7, 7, 7, 7, 7]

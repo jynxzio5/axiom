@@ -1,0 +1,792 @@
+// Follows every function from top to bottom and finds values that are used after they were given away, and borrows
+// that are used after their source changed.
+
+use check.checker
+use check.program
+use check.types
+use diagnostics.report
+use diagnostics.source
+use syntax.ast
+
+// A variable, or the field of it that its fields lead to, such as `self.items`.
+struct Place {
+    id: int
+    fields: List[int]
+    // Whether it is exactly this field. Otherwise it is something inside it, such as an item of a list.
+    exact: bool
+
+    fn field(self, field: int) -> Place {
+        var place = self.clone()
+        if self.exact {
+            place.fields.push(field)
+        }
+        return place
+    }
+
+    fn inside(self) -> Place {
+        return Place(id: self.id, fields: self.fields.clone(), exact: false)
+    }
+
+    // Whether changing one changes the other. Two different fields of a value have nothing to do with each other.
+    fn meets(self, other: Place) -> bool {
+        if self.id != other.id {
+            return false
+        }
+        for i in 0..self.fields.len().min(other.fields.len()) {
+            if self.fields[i] != other.fields[i] {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+fn whole(id: int) -> Place {
+    return Place(id: id, fields: List[int](), exact: true)
+}
+
+struct Change {
+    place: Place
+    span: source.Span
+    // Given away instead of changed.
+    moved: bool
+}
+
+// What a borrowed value looks into.
+enum Root {
+    Local(Place)
+    // A value without a name, freed at the end of its statement.
+    Nameless
+    // A closure that looks at variables: it ends with the function that created it.
+    Closure
+}
+
+// The source of a borrow that can't be used any more, and where it changed.
+struct Broken {
+    source: int
+    span: source.Span
+}
+
+struct State {
+    // Whether the current point can be reached.
+    alive: bool
+    // Variables that were given away, and where.
+    moved: Map[int, source.Span]
+    // Borrows whose source changed.
+    broken: Map[int, Broken]
+
+    fn is_same(self, other: State) -> bool {
+        return self.alive == other.alive and self.moved.len() == other.moved.len() and self.broken.len() == other.broken.len()
+    }
+}
+
+fn unreachable() -> State {
+    return State(alive: false, moved: Map[int, source.Span](), broken: Map[int, Broken]())
+}
+
+// Both ways lead to the same point.
+fn merge(own first: State, own second: State) -> State {
+    if not first.alive {
+        return second
+    }
+    if not second.alive {
+        return first
+    }
+    var merged = first
+    for entry in second.moved {
+        if not merged.moved.contains(entry.key) {
+            merged.moved.set(entry.key, entry.value)
+        }
+    }
+    for entry in second.broken {
+        if not merged.broken.contains(entry.key) {
+            merged.broken.set(entry.key, entry.value)
+        }
+    }
+    return merged
+}
+
+// The ways out of a loop.
+struct Exits {
+    breaks: State
+    continues: State
+}
+
+struct Flow {
+    locals: List[program.Local]
+    errors: List[report.Message]
+    // The parameter that the result borrows from, or -1.
+    source: int
+    // What each borrowed variable looks into. Loops add entries of their own at the end.
+    borrows: List[List[Place]]
+    // The value each variable was declared with.
+    first_values: Map[int, source.Span]
+    state: State
+    // Moves into a closure, by the place where the closure uses the variable first.
+    into_closures: List[source.Span]
+    // Every change and move so far, in order.
+    changes: List[Change]
+    loops: List[Exits]
+
+    fn name(self, id: int) -> str from self {
+        return self.locals[id].name
+    }
+
+    fn declare(mut self, id: int) {
+        self.state.moved.remove(id)
+        self.state.broken.remove(id)
+    }
+
+    // Notes that a variable changed or was given away: borrows from it can't be used any more.
+    fn change(mut self, own place: Place, span: source.Span, moved: bool) {
+        for borrower in 0..self.borrows.len() {
+            if borrower != place.id and meets_any(self.borrows[borrower], place) {
+                self.state.broken.set(borrower, Broken(source: place.id, span: span))
+            }
+        }
+        self.changes.push(Change(place: place, span: span, moved: moved))
+    }
+
+    // Takes the current state; the code after it can't be reached.
+    fn leave(mut self) -> State {
+        let state = self.state.clone()
+        self.state = unreachable()
+        return state
+    }
+}
+
+fn meets_any(places: List[Place], place: Place) -> bool {
+    for one in places {
+        if one.meets(place) {
+            return true
+        }
+    }
+    return false
+}
+
+// Returns messages about all functions whose names and types are right.
+pub fn check(mut c: checker.Checker) -> List[report.Message] {
+    for ty in 0..c.types.kinds.len() {
+        c.types.is_copy(ty)
+    }
+    var errors = List[report.Message]()
+    for f in c.program.functions {
+        for body in f.body {
+            check_body(c, body, f.params.len(), List[int](), f.source, mut errors)
+        }
+    }
+    for closure in c.program.closures {
+        check_body(c, closure.body, closure.params.len(), closure.captures, -1, mut errors)
+    }
+    return errors
+}
+
+fn check_body(c: checker.Checker, body: program.Body, params: int, captures: List[int], from: int, mut errors: List[report.Message]) {
+    if not body.sound {
+        return
+    }
+    var borrows = List[List[Place]]()
+    for i in 0..body.locals.len() {
+        if i < params or captures.contains(i) {
+            borrows.push([whole(i)])
+        } else {
+            borrows.push(List[Place]())
+        }
+    }
+    let start = State(alive: true, moved: Map[int, source.Span](), broken: Map[int, Broken]())
+    var flow = Flow(
+        locals: body.locals.clone(),
+        errors: List[report.Message](),
+        source: from,
+        borrows: borrows,
+        first_values: Map[int, source.Span](),
+        state: start,
+        into_closures: List[source.Span](),
+        changes: List[Change](),
+        loops: List[Exits](),
+    )
+    statements(c, mut flow, body.block)
+    for error in flow.errors {
+        errors.push(error.clone())
+    }
+}
+
+fn statements(c: checker.Checker, mut flow: Flow, list: List[program.Statement]) {
+    for statement in list {
+        check_statement(c, mut flow, statement)
+    }
+}
+
+fn check_statement(c: checker.Checker, mut flow: Flow, statement: program.Statement) {
+    match statement {
+        program.Statement.Let(id, value) => {
+            let roots = look(c, mut flow, value)
+            flow.declare(id)
+            flow.first_values.set(id, value.span)
+            if flow.locals[id].kind == program.LocalKind.Borrowed {
+                check_named(mut flow, roots, value.span)
+                flow.borrows[id] = looks_into(id, roots)
+            }
+        }
+        program.Statement.Assign(tree) => assign(c, mut flow, tree)
+        program.Statement.Return(value, _) => {
+            match value {
+                some(result) => {
+                    let roots = look(c, mut flow, result)
+                    check_returned(mut flow, result, roots)
+                }
+                none => {}
+            }
+            flow.state.alive = false
+        }
+        program.Statement.If(tree) => {
+            look(c, mut flow, tree.condition)
+            let before = flow.state.clone()
+            statements(c, mut flow, tree.then)
+            let after = flow.leave()
+            flow.state = before
+            statements(c, mut flow, tree.otherwise)
+            flow.state = merge(flow.leave(), after)
+        }
+        program.Statement.While(condition, _) => {
+            let forever = match condition.kind {
+                program.ValueKind.Bool(answer) => answer
+                _ => false
+            }
+            repeat(c, mut flow, statement, -1, forever)
+        }
+        program.Statement.ForRange(tree) => {
+            sequence(c, mut flow, tree.ends, List[ast.Mode]())
+            repeat(c, mut flow, statement, -1, false)
+        }
+        program.Statement.ForList(tree) => {
+            let roots = look(c, mut flow, tree.items)
+            // The loop itself keeps looking into the list until it ends.
+            let watcher = flow.borrows.len()
+            if tree.taken {
+                flow.borrows.push(List[Place]())
+            } else {
+                flow.borrows.push(looks_into(tree.local, inside(roots)))
+            }
+            repeat(c, mut flow, statement, watcher, false)
+            // Nothing may be left of it: a loop around this one goes on until a round finds nothing new.
+            while flow.borrows.len() > watcher {
+                flow.borrows.pop()
+            }
+            flow.state.broken.remove(watcher)
+        }
+        program.Statement.Break(_) => {
+            let state = flow.leave()
+            let last = flow.loops.len() - 1
+            if last >= 0 {
+                flow.loops[last].breaks = merge(flow.loops[last].breaks.clone(), state)
+            }
+        }
+        program.Statement.Continue(_) => {
+            let state = flow.leave()
+            let last = flow.loops.len() - 1
+            if last >= 0 {
+                flow.loops[last].continues = merge(flow.loops[last].continues.clone(), state)
+            }
+        }
+        program.Statement.Value(value) => {
+            look(c, mut flow, value)
+            if value.ty == types.NEVER {
+                flow.state.alive = false
+            }
+        }
+    }
+}
+
+fn assign(c: checker.Checker, mut flow: Flow, tree: program.Assign) {
+    look(c, mut flow, tree.value)
+    if tree.op == none {
+        match tree.target.kind {
+            program.ValueKind.Local(id) => {
+                flow.change(whole(id), tree.target.span, false)
+                flow.state.moved.remove(id)
+                return
+            }
+            _ => {}
+        }
+    }
+    look(c, mut flow, tree.target)
+    match place_of(tree.target) {
+        some(place) => flow.change(place.clone(), tree.target.span, false)
+        none => {}
+    }
+}
+
+// Goes through a loop until nothing new is found. `watcher` is the entry for the list it goes over, or -1.
+fn repeat(c: checker.Checker, mut flow: Flow, statement: program.Statement, watcher: int, forever: bool) {
+    var entry = flow.state.clone()
+    while true {
+        flow.state = entry.clone()
+        flow.loops.push(Exits(breaks: unreachable(), continues: unreachable()))
+        let end = round(c, mut flow, statement, watcher)
+        let exits = flow.loops.pop().expect("pushed above")
+        let back = merge(flow.leave(), exits.continues.clone())
+        if watcher >= 0 and back.alive {
+            check_watcher(c, mut flow, statement, back, watcher)
+        }
+        let next = merge(entry.clone(), back)
+        if next.is_same(entry) or not next.alive {
+            if forever {
+                flow.state = exits.breaks.clone()
+            } else {
+                flow.state = merge(end, exits.breaks.clone())
+            }
+            return
+        }
+        entry = next
+    }
+}
+
+// One round of a loop. Returns the state in which the loop may end.
+fn round(c: checker.Checker, mut flow: Flow, statement: program.Statement, watcher: int) -> State {
+    match statement {
+        program.Statement.While(condition, body) => {
+            look(c, mut flow, condition)
+            let after = flow.state.clone()
+            statements(c, mut flow, body)
+            return after
+        }
+        program.Statement.ForRange(tree) => {
+            let before = flow.state.clone()
+            flow.declare(tree.local)
+            statements(c, mut flow, tree.body)
+            return before
+        }
+        program.Statement.ForList(tree) => {
+            let before = flow.state.clone()
+            flow.declare(tree.local)
+            if c.types.is_known_copy(flow.locals[tree.local].ty) {
+                flow.borrows[tree.local] = List[Place]()
+            } else {
+                flow.borrows[tree.local] = flow.borrows[watcher].clone()
+            }
+            statements(c, mut flow, tree.body)
+            return before
+        }
+        _ => panic("this is no loop")
+    }
+}
+
+// Reports a list that changes while a loop goes over it.
+fn check_watcher(c: checker.Checker, mut flow: Flow, statement: program.Statement, back: State, watcher: int) {
+    match statement {
+        program.Statement.ForList(tree) => {
+            match back.broken.get(watcher) {
+                some(broken) => {
+                    let wrong = "`{flow.name(broken.source)}` changes here while the loop still goes over it"
+                    let fix = "collect the changes in a second list and make them after the loop, or count with `for i in 0..{c.text(tree.items.span)}.len()`"
+                    flow.errors.push(report.words("borrow", broken.span, wrong, fix))
+                }
+                none => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+fn use_local(c: checker.Checker, mut flow: Flow, id: int, span: source.Span) {
+    if not flow.state.alive {
+        return
+    }
+    let name = flow.name(id).clone()
+    match flow.state.moved.remove(id) {
+        some(moved) => {
+            var what = "given away"
+            if flow.into_closures.contains(moved) {
+                what = "given to a closure"
+            }
+            var wrong = "`{name}` was {what} at {c.files.start_of(moved)}"
+            if moved == span {
+                wrong = "`{name}` is {what} in the first round of the loop and is missing in the next one"
+            }
+            if flow.into_closures.contains(moved) {
+                let fix = "write `let {name}2 = {name}.clone()` before the closure there, and use `{name}2` inside it"
+                flow.errors.push(report.words("moved-value", span, wrong, fix))
+            } else {
+                flow.errors.push(report.words("moved-value", span, wrong, "give away a copy there").edit(moved.after(), ".clone()"))
+            }
+            return
+        }
+        none => {}
+    }
+    match flow.state.broken.remove(id) {
+        some(broken) => {
+            let changed = flow.name(broken.source).clone()
+            let wrong = "`{name}` looks into `{changed}`, which changes at {c.files.start_of(broken.span)}"
+            match flow.first_values.get(id) {
+                some(value) => flow.errors.push(report.words("borrow", span, wrong, "keep a copy from the start").edit(value.after(), ".clone()"))
+                none => flow.errors.push(report.words("borrow", span, wrong, "use `{name}` before that change, or change `{changed}` later"))
+            }
+        }
+        none => {}
+    }
+}
+
+// Reports a variable that would look into a value without a name.
+fn check_named(mut flow: Flow, roots: List[Root], span: source.Span) {
+    if roots.contains(Root.Nameless) {
+        let wrong = "this looks into a value that has no name and is freed at the end of the line"
+        let message = report.words("borrow", span, wrong, "give that value a variable of its own first, or keep a copy")
+        flow.errors.push(message.edit(span.after(), ".clone()"))
+    }
+}
+
+fn check_returned(mut flow: Flow, value: program.Value, roots: List[Root]) {
+    if flow.source < 0 {
+        return
+    }
+    let name = flow.name(flow.source).clone()
+    for root in roots {
+        var wrong = "this looks into a value that is freed when the function returns"
+        var fix = "return a part of `{name}`, or remove `from {name}` from the signature and return the value itself"
+        match root {
+            Root.Local(place) => {
+                if place.id == flow.source {
+                    continue
+                }
+                if flow.locals[place.id].kind != program.LocalKind.Owned {
+                    wrong = "this borrows from `{flow.name(place.id)}`, but the signature says `from {name}`"
+                    fix = "return a part of `{name}`, or remove `from {name}` from the signature and return a `.clone()`"
+                }
+            }
+            Root.Closure => {
+                wrong = "this closure looks at variables of the function, so it ends with it"
+                fix = "remove `from {name}` from the signature, copy what the closure uses with `.clone()` and start it with `own fn`"
+            }
+            Root.Nameless => {}
+        }
+        flow.errors.push(report.words("borrow", value.span, wrong, fix))
+        return
+    }
+}
+
+// Checks values that are needed at the same time and returns what each one looks into. What a `mut` argument looks into
+// is needed until the end, even if it holds a number. But a variable or field itself stays where it is, so the
+// arguments after it may still change it. Without modes, all values are only read.
+fn sequence(c: checker.Checker, mut flow: Flow, values: List[program.Value], modes: List[ast.Mode]) -> List[List[Root]] {
+    var found = List[List[Root]]()
+    var after = List[int]()
+    for value in values {
+        found.push(look(c, mut flow, value))
+        after.push(flow.changes.len())
+    }
+    for i in 0..values.len() {
+        var held = Option[Place].none
+        if i < modes.len() and modes[i] == ast.Mode.Mut {
+            held = place_of(values[i])
+        }
+        for j in after[i]..flow.changes.len() {
+            let needed = match held {
+                some(place) => place.meets(flow.changes[j].place) and (flow.changes[j].moved or not place.exact)
+                none => looks_at(found[i], flow.changes[j].place)
+            }
+            if needed {
+                let wrong = "`{flow.name(flow.changes[j].place.id)}` changes or is given away here, but `{c.text(values[i].span)}` before it is still needed"
+                flow.errors.push(report.words("borrow", flow.changes[j].span, wrong, "do this in a statement of its own, before or after"))
+                break
+            }
+        }
+    }
+    return found
+}
+
+// What a part of `of` looks into.
+fn part(c: checker.Checker, of: program.Value, own roots: List[Root], ty: int) -> List[Root] {
+    let is_text = match of.kind {
+        program.ValueKind.Text(_) => true
+        _ => false
+    }
+    if is_text or c.types.is_known_copy(ty) {
+        return List[Root]()
+    }
+    if of.owned {
+        return [Root.Nameless]
+    }
+    return roots
+}
+
+// Goes through an expression and returns what its result looks into; nothing for new values and copies.
+fn look(c: checker.Checker, mut flow: Flow, value: program.Value) -> List[Root] {
+    match value.kind {
+        program.ValueKind.Local(id) => {
+            use_local(c, mut flow, id, value.span)
+            if c.types.is_known_copy(value.ty) {
+                return List[Root]()
+            }
+            if flow.locals[id].kind != program.LocalKind.Borrowed {
+                return [Root.Local(whole(id))]
+            }
+            var roots = List[Root]()
+            for place in flow.borrows[id] {
+                roots.push(Root.Local(place.clone()))
+            }
+            return roots
+        }
+        program.ValueKind.Move(id) => {
+            use_local(c, mut flow, id, value.span)
+            if flow.state.alive and not c.types.is_known_copy(value.ty) {
+                flow.state.moved.set(id, value.span)
+                flow.change(whole(id), value.span, true)
+            }
+            return List[Root]()
+        }
+        program.ValueKind.Field(field) => {
+            var roots = List[Root]()
+            for root in look(c, mut flow, value.parts[0]) {
+                match root {
+                    Root.Local(place) => roots.push(Root.Local(place.field(field)))
+                    _ => roots.push(root.clone())
+                }
+            }
+            return part(c, value.parts[0], roots, value.ty)
+        }
+        program.ValueKind.Index => {
+            let roots = sequence(c, mut flow, value.parts, List[ast.Mode]())
+            return part(c, value.parts[0], inside(roots[0]), value.ty)
+        }
+        program.ValueKind.Slice => {
+            let roots = sequence(c, mut flow, value.parts, List[ast.Mode]())
+            return part(c, value.parts[0], inside(roots[0]), value.ty)
+        }
+        program.ValueKind.Variant(_) => {
+            let roots = sequence(c, mut flow, value.parts, List[ast.Mode]())
+            if value.owned {
+                return List[Root]()
+            }
+            return inside(union(roots))
+        }
+        program.ValueKind.Call(callee) => return call(c, mut flow, value, callee)
+        program.ValueKind.Try => {
+            let roots = look(c, mut flow, value.parts[0])
+            if value.owned or c.types.is_known_copy(value.ty) {
+                return List[Root]()
+            }
+            return inside(roots)
+        }
+        program.ValueKind.Match(taken) => return look_match(c, mut flow, value, taken)
+        program.ValueKind.Closure(_) => return look_closure(c, mut flow, value)
+        // Everything else makes a new value.
+        _ => {
+            sequence(c, mut flow, value.parts, List[ast.Mode]())
+            return List[Root]()
+        }
+    }
+}
+
+fn look_closure(c: checker.Checker, mut flow: Flow, value: program.Value) -> List[Root] {
+    var roots = sequence(c, mut flow, value.parts, List[ast.Mode]())
+    if value.owned {
+        for part in value.parts {
+            flow.into_closures.push(part.span)
+        }
+        return List[Root]()
+    }
+    // Numbers count too: the closure would go on with the old one.
+    for part in value.parts {
+        match place_of(part) {
+            some(place) => {
+                if c.types.is_known_copy(flow.locals[place.id].ty) {
+                    roots.push([Root.Local(place.clone())])
+                }
+            }
+            none => {}
+        }
+    }
+    roots.push([Root.Closure])
+    return union(roots)
+}
+
+fn call(c: checker.Checker, mut flow: Flow, value: program.Value, callee: program.Call) -> List[Root] {
+    // A function that is called through a value is needed until the call ends, like the arguments.
+    var modes = List[ast.Mode]()
+    var first = 0
+    if callee.function < 0 {
+        modes.push(ast.Mode.Read)
+        first = 1
+    }
+    for mode in callee.modes {
+        modes.push(mode)
+    }
+    let roots = sequence(c, mut flow, value.parts, modes)
+    for i in first..value.parts.len() {
+        if modes[i] != ast.Mode.Mut {
+            continue
+        }
+        match place_of(value.parts[i]) {
+            some(changed) => {
+                check_changed(c, mut flow, value.parts, modes, roots, first, i, changed)
+                flow.change(changed.clone(), value.parts[i].span, false)
+            }
+            none => {}
+        }
+    }
+    if callee.function < 0 or c.types.is_known_copy(value.ty) {
+        return List[Root]()
+    }
+    let from = c.program.functions[callee.function].source
+    if from < 0 {
+        return List[Root]()
+    }
+    if modes[from] == ast.Mode.Mut {
+        return match place_of(value.parts[from]) {
+            some(place) => [Root.Local(place.inside())]
+            none => List[Root]()
+        }
+    }
+    return part(c, value.parts[from], inside(roots[from]), value.ty)
+}
+
+// Reports arguments that look into something that the same call changes.
+fn check_changed(c: checker.Checker, mut flow: Flow, parts: List[program.Value], modes: List[ast.Mode], roots: List[List[Root]], first: int, i: int, changed: Place) {
+    let name = flow.name(changed.id).clone()
+    if first == 1 and looks_at(roots[0], changed) {
+        let span = parts[0].span
+        let wrong = "the call changes `{name}`, which `{c.text(span)}` itself looks into"
+        flow.errors.push(report.words("borrow", span, wrong, "call a copy").edit(span.after(), ".clone()"))
+    }
+    for j in first..parts.len() {
+        var conflict = false
+        if modes[j] == ast.Mode.Mut {
+            conflict = match place_of(parts[j]) {
+                some(place) => j < i and place.meets(changed)
+                none => false
+            }
+        } else {
+            conflict = looks_at(roots[j], changed)
+        }
+        if conflict {
+            let span = parts[j].span
+            let wrong = "the call changes `{name}`, so it can't use `{c.text(span)}` at the same time"
+            flow.errors.push(report.words("borrow", span, wrong, "pass a copy").edit(span.after(), ".clone()"))
+        }
+    }
+}
+
+fn look_match(c: checker.Checker, mut flow: Flow, value: program.Value, taken: bool) -> List[Root] {
+    let subject = inside(look(c, mut flow, value.parts[0]))
+    let before = flow.state.clone()
+    var after = unreachable()
+    var found = List[Root]()
+    let copied_result = c.types.is_known_copy(value.ty)
+    for arm in value.arms {
+        flow.state = before.clone()
+        var bound = List[int]()
+        add_bound(arm.pattern, mut bound)
+        for id in bound {
+            flow.declare(id)
+            // Numbers are copied out, everything else looks into the subject.
+            if taken or c.types.is_known_copy(flow.locals[id].ty) {
+                flow.borrows[id] = List[Place]()
+            } else {
+                flow.borrows[id] = looks_into(id, subject)
+            }
+        }
+        statements(c, mut flow, arm.body)
+        for result in arm.value {
+            let roots = look(c, mut flow, result)
+            // Parts that belong to the case are freed with it.
+            var freed = false
+            for root in roots {
+                let is_freed = match root {
+                    Root.Nameless => true
+                    Root.Local(place) => bound.contains(place.id)
+                    Root.Closure => false
+                }
+                freed = freed or is_freed
+                if root != Root.Nameless {
+                    found.push(root.clone())
+                }
+            }
+            if freed and not value.owned and not copied_result {
+                check_named(mut flow, [Root.Nameless], result.span)
+            }
+        }
+        after = merge(after, flow.leave())
+    }
+    flow.state = after
+    if value.owned or copied_result {
+        return List[Root]()
+    }
+    if subject.contains(Root.Nameless) {
+        found.push(Root.Nameless)
+    }
+    return found
+}
+
+// The variables that `id` looks into when it gets a value with these roots. A closure that ends with the function
+// counts as its own source, so that it can't be returned.
+fn looks_into(id: int, roots: List[Root]) -> List[Place] {
+    var places = List[Place]()
+    for root in roots {
+        match root {
+            Root.Local(place) => places.push(place.clone())
+            Root.Closure => places.push(whole(id))
+            Root.Nameless => {}
+        }
+    }
+    return places
+}
+
+fn looks_at(roots: List[Root], place: Place) -> bool {
+    for root in roots {
+        let meets = match root {
+            Root.Local(one) => one.meets(place)
+            _ => false
+        }
+        if meets {
+            return true
+        }
+    }
+    return false
+}
+
+// The roots of something inside a value with these roots.
+fn inside(roots: List[Root]) -> List[Root] {
+    var found = List[Root]()
+    for root in roots {
+        match root {
+            Root.Local(place) => found.push(Root.Local(place.inside()))
+            _ => found.push(root.clone())
+        }
+    }
+    return found
+}
+
+fn union(all: List[List[Root]]) -> List[Root] {
+    var found = List[Root]()
+    for roots in all {
+        for root in roots {
+            if not found.contains(root) {
+                found.push(root.clone())
+            }
+        }
+    }
+    return found
+}
+
+// The variable or field that a value is a part of.
+fn place_of(value: program.Value) -> Option[Place] {
+    return match value.kind {
+        program.ValueKind.Local(id) => some(whole(id))
+        program.ValueKind.Field(field) => some(place_of(value.parts[0])?.field(field))
+        program.ValueKind.Index => some(place_of(value.parts[0])?.inside())
+        _ => none
+    }
+}
+
+fn add_bound(pattern: program.Pattern, mut bound: List[int]) {
+    match pattern {
+        program.Pattern.Bind(id) => bound.push(id)
+        program.Pattern.Variant(_, parts) => {
+            for part in parts {
+                add_bound(part, mut bound)
+            }
+        }
+        _ => {}
+    }
+}

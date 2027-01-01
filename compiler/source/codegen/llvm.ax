@@ -1,0 +1,206 @@
+// LLVM through its C interface, loaded from `LLVM-C.dll` when it is needed.
+
+use std.env
+use std.fs
+use std.thread
+use std.unicode
+
+extern "kernel32" {
+    fn LoadLibraryExW(path: Ptr[u16], file: u64, flags: u32) -> u64
+    fn GetProcAddress(library: u64, name: Ptr[u8]) -> u64
+    fn RtlMoveMemory(mut to: Llvm, from: Ptr[u64], count: u64)
+}
+
+// Also look for other libraries next to this one.
+const WITH_ITS_FOLDER = 8
+
+// Handles are numbers here, because nobody looks inside.
+extern struct Llvm {
+    start_information: Option[extern fn()]
+    start_target: Option[extern fn()]
+    start_machine_code: Option[extern fn()]
+    start_printer: Option[extern fn()]
+    new_context: Option[extern fn() -> u64]
+    // The text with its zero, its length without it, a name, and whether it ends with a zero.
+    new_buffer: Option[extern fn(Ptr[u8], u64, Ptr[u8], i32) -> u64]
+    // Context, buffer, module, message.
+    read_ir: Option[extern fn(u64, u64, mut u64, mut Option[Ptr[u8]]) -> i32]
+    // Module, what to do about mistakes, message.
+    verify: Option[extern fn(u64, i32, mut Option[Ptr[u8]]) -> i32]
+    // System, target, message.
+    target_of: Option[extern fn(Ptr[u8], mut u64, mut Option[Ptr[u8]]) -> i32]
+    // Target, system, processor, features, level, addresses, model.
+    new_machine: Option[extern fn(u64, Ptr[u8], Ptr[u8], Ptr[u8], i32, i32, i32) -> u64]
+    layout_of: Option[extern fn(u64) -> u64]
+    set_layout: Option[extern fn(u64, u64)]
+    new_options: Option[extern fn() -> u64]
+    // Module, passes, machine, options.
+    optimise: Option[extern fn(u64, Ptr[u8], u64, u64) -> u64]
+    message_of: Option[extern fn(u64) -> Option[Ptr[u8]]]
+    // Machine, module, path, kind of file, message.
+    write: Option[extern fn(u64, u64, Ptr[u8], i32, mut Option[Ptr[u8]]) -> i32]
+}
+
+// The functions in the order of the fields.
+const NAMES = "LLVMInitializeX86TargetInfo LLVMInitializeX86Target LLVMInitializeX86TargetMC LLVMInitializeX86AsmPrinter LLVMContextCreate LLVMCreateMemoryBufferWithMemoryRange LLVMParseIRInContext LLVMVerifyModule LLVMGetTargetFromTriple LLVMCreateTargetMachine LLVMCreateTargetDataLayout LLVMSetModuleDataLayout LLVMCreatePassBuilderOptions LLVMRunPasses LLVMGetErrorMessage LLVMTargetMachineEmitToFile"
+
+const SYSTEM = "x86_64-pc-windows-msvc"
+// Every 64-bit processor since about 2009.
+const PROCESSOR = "x86-64-v2"
+const PASSES = "default<O2>"
+
+const OPTIMISE = 2
+const RELOCATABLE = 2
+const DEFAULT_MODEL = 0
+const RETURN_STATUS = 2
+const OBJECT_FILE = 1
+
+const MISSING = "LLVM-C.dll has all functions"
+
+// The folder of the LLVM installation: `AXIOM_LLVM`, or the newest one in the user's programs.
+pub fn folder() -> Result[str, str] {
+    match env.variable("AXIOM_LLVM") {
+        some(path) => return ok(path.clone())
+        none => {}
+    }
+    var places = List[str]()
+    match env.variable("LOCALAPPDATA") {
+        some(local) => {
+            let all = "{local}/Programs/LLVM"
+            for name in fs.list(all).unwrap_or(List[str]()) {
+                places.push("{all}/{name}")
+            }
+            places.reverse()
+        }
+        none => {}
+    }
+    places.push("C:/Program Files/LLVM")
+    for place in places {
+        if fs.exists("{place}/bin/LLVM-C.dll") {
+            return ok(place.clone())
+        }
+    }
+    return err("LLVM is missing; install it from https://github.com/llvm/llvm-project/releases, or set AXIOM_LLVM to its folder")
+}
+
+fn load(path: str) -> Result[Llvm, str] {
+    let units = path.to_c16()
+    let library = unsafe LoadLibraryExW(units.ptr(), 0, u32(WITH_ITS_FOLDER))
+    if library == 0 {
+        return err("{path} can't be loaded")
+    }
+    var addresses = List[u64]()
+    for name in NAMES.split(" ") {
+        let bytes = name.to_c()
+        let address = unsafe GetProcAddress(library, bytes.ptr())
+        if address == 0 {
+            return err("{path} has no function {name}")
+        }
+        addresses.push(address)
+    }
+    var llvm = Llvm(
+        start_information: none,
+        start_target: none,
+        start_machine_code: none,
+        start_printer: none,
+        new_context: none,
+        new_buffer: none,
+        read_ir: none,
+        verify: none,
+        target_of: none,
+        new_machine: none,
+        layout_of: none,
+        set_layout: none,
+        new_options: none,
+        optimise: none,
+        message_of: none,
+        write: none,
+    )
+    unsafe RtlMoveMemory(mut llvm, addresses.ptr(), u64(addresses.len() * 8))
+    return ok(llvm)
+}
+
+fn text_at(message: Option[Ptr[u8]]) -> str {
+    var bytes = List[u8]()
+    match message {
+        some(text) => {
+            while unsafe text.offset(bytes.len()).read() != 0 {
+                bytes.push(unsafe text.offset(bytes.len()).read())
+            }
+        }
+        none => {}
+    }
+    return unicode.repair(bytes)
+}
+
+// Checks and optimises units of LLVM IR, as many at the same time as the processor can, and writes an object file for
+// each. Returns their paths, which start with `path`.
+pub fn compile(units: List[str], path: str) -> Result[List[str], str] {
+    let llvm = load("{folder()?}/bin/LLVM-C.dll")?
+    unsafe llvm.start_information.expect(MISSING)()
+    unsafe llvm.start_target.expect(MISSING)()
+    unsafe llvm.start_machine_code.expect(MISSING)()
+    unsafe llvm.start_printer.expect(MISSING)()
+    var objects = List[str]()
+    var numbers = List[int]()
+    for i in 0..units.len() {
+        numbers.push(i)
+        if i == 0 {
+            objects.push("{path}.obj")
+        } else {
+            objects.push("{path}.{i}.obj")
+        }
+    }
+    let problems = thread.map(numbers, fn(i: int) -> str {
+        return match compile_unit(llvm, units[i], objects[i]) {
+            ok(_) => ""
+            err(problem) => problem.clone()
+        }
+    })
+    for problem in problems {
+        if problem != "" {
+            return err(problem.clone())
+        }
+    }
+    return ok(objects)
+}
+
+// Nothing is given back, because the compiler ends right after this.
+fn compile_unit(llvm: Llvm, ir: str, object: str) -> Result[Unit, str] {
+    let system = SYSTEM.to_c()
+    let processor = PROCESSOR.to_c()
+    let passes = PASSES.to_c()
+    let nothing = "".to_c()
+    let text = ir.to_c()
+    var message = text_missing()
+    // Every unit has a context of its own.
+    let context = unsafe llvm.new_context.expect(MISSING)()
+    let buffer = unsafe llvm.new_buffer.expect(MISSING)(text.ptr(), u64(ir.len()), nothing.ptr(), 1)
+    var module = u64(0)
+    if unsafe llvm.read_ir.expect(MISSING)(context, buffer, mut module, mut message) != 0 {
+        return err("LLVM can't read the program: {text_at(message)}")
+    }
+    if unsafe llvm.verify.expect(MISSING)(module, i32(RETURN_STATUS), mut message) != 0 {
+        return err("LLVM found a mistake: {text_at(message)}")
+    }
+    var target = u64(0)
+    if unsafe llvm.target_of.expect(MISSING)(system.ptr(), mut target, mut message) != 0 {
+        return err(text_at(message))
+    }
+    let machine = unsafe llvm.new_machine.expect(MISSING)(target, system.ptr(), processor.ptr(), nothing.ptr(), i32(OPTIMISE), i32(RELOCATABLE), i32(DEFAULT_MODEL))
+    unsafe llvm.set_layout.expect(MISSING)(module, unsafe llvm.layout_of.expect(MISSING)(machine))
+    let options = unsafe llvm.new_options.expect(MISSING)()
+    let failed = unsafe llvm.optimise.expect(MISSING)(module, passes.ptr(), machine, options)
+    if failed != 0 {
+        return err(text_at(unsafe llvm.message_of.expect(MISSING)(failed)))
+    }
+    let path = object.to_c()
+    if unsafe llvm.write.expect(MISSING)(machine, module, path.ptr(), i32(OBJECT_FILE), mut message) != 0 {
+        return err(text_at(message))
+    }
+    return ok()
+}
+
+fn text_missing() -> Option[Ptr[u8]] {
+    return none
+}

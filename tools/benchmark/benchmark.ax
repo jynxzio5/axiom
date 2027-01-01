@@ -1,0 +1,108 @@
+// Builds every program in `benchmarks/` in Axiom and in Rust, runs both in turns, and writes a table with the shortest
+// time of each, because everything else on the computer can only make a program slower.
+//
+//     axiom run tools/benchmark/benchmark.ax             all of them
+//     axiom run tools/benchmark/benchmark.ax maps trees  only some
+//
+// It uses the command that `tools/release` has built. Without `rustc` only the numbers of Axiom are there.
+
+use std.env
+use std.fs
+use std.process
+
+extern "kernel32" {
+    fn QueryPerformanceCounter(mut now: int) -> i32
+    fn QueryPerformanceFrequency(mut per_second: int) -> i32
+}
+
+// How long the two programs of a task may be measured, in milliseconds.
+const ENOUGH = 3000.0
+const FEWEST_RUNS = 3
+const MOST_RUNS = 15
+
+fn now() -> float {
+    var ticks = 0
+    var per_second = 1
+    unsafe QueryPerformanceCounter(mut ticks)
+    unsafe QueryPerformanceFrequency(mut per_second)
+    return float(ticks) * 1000.0 / float(per_second)
+}
+
+struct Run {
+    // In milliseconds.
+    time: float
+    answer: str
+}
+
+fn run(program: str, own args: List[str]) -> Run {
+    let start = now()
+    match process.command(program, args).output() {
+        ok(output) => {
+            let time = now() - start
+            if output.code != 0 {
+                panic("{program} ended with {output.code}\n{output.errors}")
+            }
+            return Run(time: time, answer: output.text.trim().clone())
+        }
+        err(error) => panic("{error}")
+    }
+}
+
+fn kilobytes(path: str) -> int {
+    return fs.read_bytes(path).expect("the program was built").len() / 1024
+}
+
+fn main() {
+    // This program is `tools/benchmark/build/benchmark.exe`.
+    let parts = env.program().replace("\\", "/").split("/")
+    let root = parts[0..parts.len() - 4].join("/")
+    let axiom = "{root}/tools/release/build/axiom/axiom.exe"
+    let both = process.command("rustc", ["--version"]).output().ok() != none
+    let chosen = env.args()
+    print("| Task | Axiom | Rust | Axiom needs | Size in KB | Build in ms |\n|---|---|---|---|---|---|")
+    for name in fs.list("{root}/benchmarks").expect("the folder is there") {
+        let folder = "{root}/benchmarks/{name}"
+        if not fs.exists("{folder}/main.ax") or chosen.len() > 0 and not chosen.contains(name) {
+            continue
+        }
+        let ours = "{folder}/build/main.exe"
+        let theirs = "{folder}/build/rust.exe"
+        let our_build = run(axiom, ["build", "{folder}/main.ax"]).time
+        var their_build = 0.0
+        if both {
+            // The C runtime is built in, as in Axiom's programs.
+            their_build = run("rustc", ["--edition=2024", "-Copt-level=3", "-Cstrip=symbols", "-Ctarget-feature=+crt-static", "-o", theirs.clone(), "{folder}/main.rs"]).time
+        }
+        var best = run(ours, List[str]()).time
+        var best_rust = best
+        if both {
+            best_rust = run(theirs, List[str]()).time
+        }
+        let start = now()
+        for i in 1..MOST_RUNS {
+            if i >= FEWEST_RUNS and now() - start > ENOUGH {
+                break
+            }
+            let our_run = run(ours, List[str]())
+            best = best.min(our_run.time)
+            if both {
+                let their_run = run(theirs, List[str]())
+                best_rust = best_rust.min(their_run.time)
+                if our_run.answer != their_run.answer {
+                    panic("{name}: the answers differ")
+                }
+            }
+        }
+        var sizes = "{kilobytes(ours)}"
+        var builds = our_build.fixed(0)
+        var rust_time = ""
+        var share = ""
+        if both {
+            sizes = "{sizes} / {kilobytes(theirs)}"
+            builds = "{builds} / {their_build.fixed(0)}"
+            rust_time = "{best_rust.fixed(0)} ms"
+            share = "{(100.0 * best / best_rust).fixed(0)} %"
+        }
+        print("| {name} | {best.fixed(0)} ms | {rust_time} | {share} | {sizes} | {builds} |")
+    }
+}

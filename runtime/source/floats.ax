@@ -1,0 +1,530 @@
+// Numbers with a point as text, and back.
+//
+// A number becomes the shortest text that leads back to exactly this number, with the algorithm Schubfach by Raffaello
+// Giulietti. In the other direction the nearest number is found, also for texts with many digits.
+
+use big
+use powers
+use raw
+use rows
+use show
+
+// The bits behind the first one in a `float` and in an `f32`.
+pub const DOUBLE = 52
+pub const SINGLE = 23
+const LOWEST_DOUBLE = -1074
+const LOWEST_SINGLE = -149
+
+const SIGN = u64(9223372036854775808)
+const HIDDEN = u64(4503599627370496)
+const INFINITY = u64(9218868437227405312)
+const ALL_EXPONENTS = u64(2047)
+
+// A number as `whole` times 2 to the power of `exponent`.
+struct Binary {
+    whole: u64
+    exponent: int
+}
+
+struct Decimal {
+    digits: u64
+    exponent: int
+}
+
+// The parts of a number without its sign, which is no infinity.
+fn parts_of(bits: u64) -> Binary {
+    let fraction = bits & (HIDDEN - 1)
+    let exponent = int((bits >> 52) & ALL_EXPONENTS)
+    if exponent == 0 {
+        return Binary(whole: fraction, exponent: LOWEST_DOUBLE)
+    }
+    return Binary(whole: HIDDEN | fraction, exponent: exponent - 1075)
+}
+
+// Writes what isn't a normal number and the sign, and returns whether the digits are still missing.
+fn starts(mut out: raw.Row, value: float) -> bool {
+    if value.is_nan() {
+        rows.add_text(mut out, "NaN")
+        return false
+    }
+    let bits = raw.bits_of(value)
+    if (bits & SIGN) != 0 {
+        rows.add_byte(mut out, 45)
+    }
+    if (bits & INFINITY) == INFINITY {
+        rows.add_text(mut out, "inf")
+        return false
+    }
+    return true
+}
+
+// ---- the shortest text
+
+// The upper 64 bits of a product; the last one also stands for everything below.
+fn upper(power: powers.Power, number: u64) -> u64 {
+    let low = raw.multiply_high(power.low, number)
+    let sum = power.high * number + low
+    var high = raw.multiply_high(power.high, number)
+    if sum < low {
+        high += 1
+    }
+    if sum > 1 {
+        return high | 1
+    }
+    return high
+}
+
+fn shortest(whole: u64, exponent: int, closer: bool) -> Decimal {
+    // All texts between the middles to both neighbours lead back to the number. Four times as large, they are whole.
+    var below = 4 * whole - 2
+    var k = exponent * 1262611
+    if closer {
+        below += 1
+        k -= 524031
+    }
+    k = k >> 22
+    let power = powers.of(-k)
+    let shift = u64(exponent + powers.bits(-k) + 1)
+    var low = upper(power, below << shift)
+    let middle = upper(power, (4 * whole) << shift)
+    var high = upper(power, (4 * whole + 2) << shift)
+    // The middles themselves only lead back to an even number.
+    if whole % 2 == 1 {
+        low += 1
+        high -= 1
+    }
+    let digits = middle / 4
+    if digits >= 10 {
+        let fewer = digits / 10
+        let down = low <= 40 * fewer
+        let up = 40 * fewer + 40 <= high
+        if down != up {
+            if up {
+                return Decimal(digits: fewer + 1, exponent: k + 1)
+            }
+            return Decimal(digits: fewer, exponent: k + 1)
+        }
+    }
+    let down = low <= 4 * digits
+    let up = 4 * digits + 4 <= high
+    var round_up = up
+    if down == up {
+        round_up = middle >= 4 * digits + 2
+    }
+    if round_up {
+        return Decimal(digits: digits + 1, exponent: k)
+    }
+    return Decimal(digits: digits, exponent: k)
+}
+
+fn decimal_of(value: float, kind: int) -> Decimal {
+    let parts = parts_of(raw.bits_of(value) & (SIGN - 1))
+    var whole = parts.whole
+    var exponent = parts.exponent
+    var lowest = LOWEST_DOUBLE
+    if kind == SINGLE {
+        lowest = LOWEST_SINGLE
+        exponent = (exponent + DOUBLE - SINGLE).max(lowest)
+        whole = whole >> u64(exponent - parts.exponent)
+    }
+    // Whole numbers need no search.
+    if exponent <= 0 and exponent > -53 and (whole & ((u64(1) << u64(-exponent)) - 1)) == 0 {
+        return Decimal(digits: whole >> u64(-exponent), exponent: 0)
+    }
+    return shortest(whole, exponent, whole == (u64(1) << u64(kind)) and exponent > lowest)
+}
+
+// Adds a number with at least one digit behind its point, or with an exponent if it is very large or very small.
+pub fn add_shortest(mut out: raw.Row, value: float, kind: int) {
+    if not starts(mut out, value) {
+        return
+    }
+    if value == 0.0 {
+        rows.add_text(mut out, "0.0")
+        return
+    }
+    let found = decimal_of(value, kind)
+    var digits = found.digits
+    var exponent = found.exponent
+    while digits % 10 == 0 {
+        digits /= 10
+        exponent += 1
+    }
+    let count = show.digits_of(digits)
+    // Where the point stands, counted from the first digit.
+    let point = count + exponent
+    rows.reserve(mut out, 40)
+    if point > 16 or point < -3 {
+        add_digits(mut out, digits, count, 1)
+        rows.add_byte(mut out, 101)
+        show.ax_show_int(mut out, point - 1)
+    } else if point <= 0 {
+        rows.add_text(mut out, "0.")
+        add_zeros(mut out, -point)
+        add_digits(mut out, digits, count, count)
+    } else if exponent >= 0 {
+        add_digits(mut out, digits, count, count)
+        add_zeros(mut out, exponent)
+        rows.add_text(mut out, ".0")
+    } else {
+        add_digits(mut out, digits, count, point)
+    }
+}
+
+fn add_zeros(mut out: raw.Row, count: int) {
+    for _ in 0..count {
+        rows.add_byte(mut out, 48)
+    }
+}
+
+// Adds digits with a point behind the first `point` of them, if there are more.
+fn add_digits(mut out: raw.Row, digits: u64, count: int, point: int) {
+    rows.reserve(mut out, count + 1)
+    let at = out.items + u64(out.len)
+    if point >= count {
+        show.write_digits(at, digits, count)
+        out.len += count
+        return
+    }
+    show.write_digits(at + 1, digits, count)
+    for i in 0..point {
+        raw.set(at + u64(i), raw.byte(at + u64(i) + 1))
+    }
+    raw.set(at + u64(point), u8(46))
+    out.len += count + 1
+}
+
+// ---- a fixed number of digits
+
+// 10 to the power of a number from 0 to 19.
+fn ten_to(count: int) -> u64 {
+    var power = u64(1)
+    for _ in 0..count {
+        power *= 10
+    }
+    return power
+}
+
+// Adds a number with exactly this many digits behind its point, which is the nearest one; a half goes to the even one.
+pub fn add_fixed(mut out: raw.Row, value: float, digits: int) {
+    if not starts(mut out, value) {
+        return
+    }
+    let parts = parts_of(raw.bits_of(value) & (SIGN - 1))
+    if digits < 20 and parts.exponent < 0 {
+        // The product has less than 128 bits, and often less than 64 are left.
+        let power = ten_to(digits)
+        let low = parts.whole * power
+        let high = raw.multiply_high(parts.whole, power)
+        let away = u64(-parts.exponent)
+        if away < 64 and (high >> away) == 0 {
+            var result = low >> away
+            if high != 0 {
+                result = result | (high << (64 - away))
+            }
+            let gone = low & ((u64(1) << away) - 1)
+            let half = u64(1) << (away - 1)
+            if gone > half or gone == half and result % 2 == 1 {
+                result += 1
+            }
+            add_with_point(mut out, result, digits)
+            return
+        }
+    }
+    var number = big.of(parts.whole)
+    if parts.exponent >= 0 {
+        big.double(mut number, parts.exponent)
+        big.times_ten(mut number, digits)
+    } else {
+        big.times_ten(mut number, digits)
+        big.halve(mut number, -parts.exponent)
+    }
+    add_big_with_point(mut out, big.decimal(number), digits)
+}
+
+fn add_with_point(mut out: raw.Row, number: u64, digits: int) {
+    let count = show.digits_of(number)
+    if count > digits {
+        add_digits(mut out, number, count, count - digits)
+        return
+    }
+    rows.add_text(mut out, "0.")
+    add_zeros(mut out, digits - count)
+    add_digits(mut out, number, count, count)
+}
+
+fn add_big_with_point(mut out: raw.Row, parts: List[int], digits: int) {
+    var all = rows.empty()
+    for i in 0..parts.len() {
+        let part = u64(parts[parts.len() - 1 - i])
+        rows.reserve(mut all, 9)
+        var count = 9
+        if i == 0 {
+            count = show.digits_of(part)
+        }
+        show.write_digits(all.items + u64(all.len), part, count)
+        all.len += count
+    }
+    let before = all.len - digits
+    if before <= 0 {
+        add_zeros(mut out, 1)
+    } else {
+        rows.add(mut out, all.items, before)
+    }
+    if digits > 0 {
+        rows.add_byte(mut out, 46)
+        add_zeros(mut out, (-before).max(0))
+        rows.add(mut out, all.items + u64(before.max(0)), digits.min(all.len))
+    }
+    rows.free(all)
+}
+
+// ---- from a text
+
+pub const OK = 0
+pub const EMPTY = 1
+pub const INVALID = 2
+pub const TOO_LARGE = 3
+
+// More digits than these can't change which number is the nearest, except by being there.
+const MOST_DIGITS = 800
+const MOST_EXPONENT = 65536
+
+// What stands in a text: its digits as a number times 10 to the power of `exponent`. Only the first 19 digits are in
+// `digits`, and `more` says that others follow.
+struct Written {
+    digits: u64
+    exponent: int
+    more: bool
+    negative: bool
+}
+
+fn is_digit(byte: u8) -> bool {
+    return byte >= 48 and byte <= 57
+}
+
+// Reads a number without spaces around it. Returns what is wrong with it, or `OK`.
+pub fn read(text: raw.Row, mut value: float) -> int {
+    if text.len == 0 {
+        return EMPTY
+    }
+    let end = text.items + u64(text.len)
+    var at = text.items
+    var written = Written(digits: 0, exponent: 0, more: false, negative: raw.byte(at) == 45)
+    if raw.byte(at) == 43 or written.negative {
+        at += 1
+    }
+    let start = at
+    var count = 0
+    var used = 0
+    var point = false
+    while at < end {
+        let byte = raw.byte(at)
+        if byte == 46 and not point {
+            point = true
+        } else if is_digit(byte) {
+            count += 1
+            if used < 19 {
+                written.digits = written.digits * 10 + u64(byte - 48)
+                if written.digits != 0 {
+                    used += 1
+                }
+                if point {
+                    written.exponent -= 1
+                }
+            } else {
+                written.more = written.more or byte != 48
+                if not point {
+                    written.exponent += 1
+                }
+            }
+        } else {
+            break
+        }
+        at += 1
+    }
+    let digits_end = at
+    if count == 0 {
+        return INVALID
+    }
+    var exponent = 0
+    if at < end {
+        if raw.byte(at) != 101 and raw.byte(at) != 69 {
+            return INVALID
+        }
+        at += 1
+        let minus = at < end and raw.byte(at) == 45
+        if minus or at < end and raw.byte(at) == 43 {
+            at += 1
+        }
+        if at == end {
+            return INVALID
+        }
+        while at < end {
+            if not is_digit(raw.byte(at)) {
+                return INVALID
+            }
+            if exponent < MOST_EXPONENT {
+                exponent = exponent * 10 + int(raw.byte(at)) - 48
+            }
+            at += 1
+        }
+        if minus {
+            exponent = -exponent
+        }
+    }
+    written.exponent += exponent
+    var bits = nearest(written, start, digits_end, exponent)
+    if bits >= INFINITY {
+        return TOO_LARGE
+    }
+    if written.negative {
+        bits = bits | SIGN
+    }
+    value = raw.float_of(bits)
+    return OK
+}
+
+// The bits of the nearest number. The digits stand between `start` and `end` in the text, in front of `exponent`.
+fn nearest(written: Written, start: u64, end: u64, exponent: int) -> u64 {
+    if written.digits == 0 or written.exponent < powers.FIRST {
+        return 0
+    }
+    if written.exponent > powers.LAST {
+        return INFINITY
+    }
+    // When both are exact, so is the nearest number to their product.
+    if not written.more and written.digits <= 2 * HIDDEN and written.exponent.abs() <= 22 {
+        var power = 1.0
+        for _ in 0..written.exponent.abs() {
+            power *= 10.0
+        }
+        if written.exponent < 0 {
+            return raw.bits_of(float(written.digits) / power)
+        }
+        return raw.bits_of(float(written.digits) * power)
+    }
+    // The number lies between two products. Mostly the same number is the nearest to both.
+    let power = powers.of(written.exponent)
+    let shift = raw.zeros_before(written.digits)
+    let digits = written.digits << shift
+    let binary = powers.bits(written.exponent) - int(shift)
+    var lower = power
+    if written.exponent < 0 or written.exponent > 55 {
+        // The power was rounded up.
+        if lower.low == 0 {
+            lower.high -= 1
+        }
+        lower.low -= 1
+    }
+    var most = digits
+    if written.more {
+        most += u64(1) << shift
+        if most < digits {
+            most = u64(18446744073709551615)
+        }
+    }
+    let low = rounded(lower, digits, binary)
+    let high = rounded(power, most, binary)
+    if low == high {
+        return low
+    }
+    return between(low, start, end, exponent)
+}
+
+// The bits of the number nearest to the product of both, times 2 to the power of `binary` - 127.
+fn rounded(power: powers.Power, digits: u64, binary: int) -> u64 {
+    let low = raw.multiply_high(power.low, digits)
+    var middle = power.high * digits + low
+    var high = raw.multiply_high(power.high, digits)
+    if middle < low {
+        high += 1
+    }
+    var rest = middle != 0 or power.low * digits != 0
+    // The exponent of the highest bit.
+    var exponent = binary + 64
+    if high < SIGN {
+        high = (high << 1) | (middle >> 63)
+        middle = middle << 1
+        rest = middle != 0 or power.low * digits != 0
+        exponent -= 1
+    }
+    if exponent > 1023 {
+        return INFINITY
+    }
+    // 53 bits stay, or fewer for the smallest numbers.
+    var away = 11
+    if exponent < -1022 {
+        away += -1022 - exponent
+    }
+    if away > 64 {
+        return 0
+    }
+    var whole = u64(0)
+    var gone = high
+    var half = SIGN
+    if away < 64 {
+        whole = high >> u64(away)
+        gone = high & ((u64(1) << u64(away)) - 1)
+        half = u64(1) << u64(away - 1)
+    }
+    if gone > half or gone == half and (rest or whole % 2 == 1) {
+        whole += 1
+    }
+    if exponent < -1022 {
+        return whole
+    }
+    // One more when rounding up has made it a bit longer.
+    return (u64(exponent + 1022) << 52) + whole
+}
+
+// Whether the number with these bits or the next one is nearer to the digits in the text, calculated exactly.
+fn between(low: u64, start: u64, end: u64, exponent: int) -> u64 {
+    var number = big.of(0)
+    var ten = exponent
+    var used = 0
+    var point = false
+    var more = false
+    for i in 0..int(end - start) {
+        let byte = raw.byte(start + u64(i))
+        if byte == 46 {
+            point = true
+        } else if used < MOST_DIGITS {
+            big.times(mut number, 10, u64(byte - 48))
+            if number.len() > 0 {
+                used += 1
+            }
+            if point {
+                ten -= 1
+            }
+        } else {
+            more = more or byte != 48
+            if not point {
+                ten += 1
+            }
+        }
+    }
+    if more {
+        big.times(mut number, 10, 1)
+        ten -= 1
+    }
+    // The middle between both numbers.
+    let parts = parts_of(low)
+    var middle = big.of(2 * parts.whole + 1)
+    let two = parts.exponent - 1
+    if ten < 0 {
+        big.times_ten(mut middle, -ten)
+    } else {
+        big.times_ten(mut number, ten)
+    }
+    if two < 0 {
+        big.double(mut number, -two)
+    } else {
+        big.double(mut middle, two)
+    }
+    let order = big.compare(number, middle)
+    if order > 0 or order == 0 and low % 2 == 1 {
+        return low + 1
+    }
+    return low
+}

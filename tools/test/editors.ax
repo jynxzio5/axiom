@@ -1,0 +1,338 @@
+// `axiom inspect` and `axiom source`, as editors use them.
+
+use setup
+use std.fs
+use std.json
+use std.process
+use std.thread
+use words
+
+pub struct File {
+    pub path: str
+    pub text: str
+}
+
+pub fn sent(files: List[File]) -> str {
+    var all = ""
+    for file in files {
+        all = "{all}{file.path}\n{file.text.len()}\n{file.text}"
+    }
+    return all
+}
+
+fn ask(s: setup.Setup, own args: List[str], input: str) -> process.Output {
+    return setup.finished(process.command(s.command, args).with_folder(s.root).with_input(input))
+}
+
+fn inspect(s: setup.Setup, files: List[File], place: str) -> json.Value {
+    let output = answer_to(s, files, place)
+    if output.errors != "" {
+        panic("inspecting {files[0].path} has problems:\n{output.errors}")
+    }
+    return setup.parsed(output.text)
+}
+
+fn answer_to(s: setup.Setup, files: List[File], place: str) -> process.Output {
+    var args = ["inspect", files[0].path.clone()]
+    if place != "" {
+        args.push(place.clone())
+    }
+    let output = ask(s, args, sent(files))
+    if output.code != 0 {
+        panic("inspecting {files[0].path} ended with {output.code}\n{output.errors}")
+    }
+    return output
+}
+
+// ---- what fits at a place
+
+// What fits where the `|` stands.
+fn fitting(s: setup.Setup, text: str) -> List[str] {
+    let parts = text.split("|")
+    let before = parts[0].split("\n")
+    let place = "{before.len()}:{before[before.len() - 1].chars().len() + 1}"
+    let answer = inspect(s, [File(path: "C:/nowhere/program.ax", text: parts.join(""))], place)
+    var found = List[str]()
+    for item in setup.list_of(answer, "fitting") {
+        found.push(item.list().expect("an entry is a list")[0].text().expect("it starts with a name"))
+    }
+    return found
+}
+
+const HEAD = "use std.json\n\nenum Shape {{\n    Circle(float)\n    Nothing\n}}\n\nstruct User {{\n    name: str\n    age: int\n\n    fn greet(self) {{\n    }}\n}}\n\n"
+
+struct Question {
+    text: str
+    // What fits, with a space between two names.
+    expected: str
+    // Whether there may be more.
+    among_others: bool
+}
+
+// A line inside of `main` in a program with a few types.
+fn in_main(line: str, expected: str) -> Question {
+    return Question(text: "{HEAD}fn main() {{\n    let user = User(name: \"é😀\", age: 3)\n    let maybe = [1].get(0)\n{line}\n}}\n", expected: expected.clone(), among_others: false)
+}
+
+fn others(own question: Question) -> Question {
+    var changed = question
+    changed.among_others = true
+    return changed
+}
+
+fn outside(text: str, expected: str) -> Question {
+    return Question(text: text.clone(), expected: expected.clone(), among_others: false)
+}
+
+fn questions() -> List[Question] {
+    var all = List[Question]()
+    for line in ["    user.|", "    user.na|", "    user.|name", "    if user.|", "    if user.| {{\n    }}", "    let x = \"é😀 {{user.|}}\"", "    print(user.|)", "    while 1 < user.|", "    for x in user.|"] {
+        all.push(in_main(line, "age clone greet name"))
+    }
+    for line in ["    // user.|", "    print(\"user.|\")", "    unknown.|"] {
+        all.push(in_main(line, ""))
+    }
+    for question in  [
+        others(in_main("    if user.name.repeat(2).|", "to_upper")),
+        others(in_main("    if \"a b\".split(\" \")[0].|", "to_upper")),
+        in_main("    json.|", "Error Value parse"),
+        in_main("    let x = Shape.|", "Circle Nothing"),
+        in_main("    let other = User(|)", "age:  name: "),
+        in_main("    let other = User(name: \"x\", |)", "age: "),
+        in_main("    match maybe {{\n        |\n    }}", "_ none some"),
+        in_main("    match maybe {{\n        none => print(\"\")\n        so|\n    }}", "_ none some"),
+        others(in_main("    |", "user maybe json User print main some while int")),
+        others(outside("fn f[T](x: |) {{\n}}\n", "T int List Map")),
+        outside("fn f[T: |](x: T) {{\n}}\n", "Hash Order Show"),
+        outside("use std.|\n", "env fs http io json net process thread ui unicode"),
+        others(outside("|\n", "struct")),
+    ] {
+        all.push(question)
+    }
+    return all
+}
+
+pub fn fitting_names(s: setup.Setup) -> List[str] {
+    return setup.all_of(thread.map(questions(), fn(question: Question) -> List[str] {
+        let found = fitting(s, question.text)
+        if not question.among_others {
+            if found.join(" ") != question.expected {
+                return ["expected {question.expected}, found {found} in\n{question.text}"]
+            }
+            return List[str]()
+        }
+        for name in question.expected.split(" ") {
+            if not found.contains(name) {
+                return ["{name} is missing in {found} for\n{question.text}"]
+            }
+        }
+        // An interface is no value, and a function no type.
+        if found.contains("user") and found.contains("Show") or found.contains("Map") and found.contains("T") and found.contains("print") {
+            return ["too much fits: {found} in\n{question.text}"]
+        }
+        return List[str]()
+    }))
+}
+
+// ---- files
+
+fn has_declaration(answer: json.Value, text: str) -> bool {
+    for declaration in setup.list_of(answer, "declarations") {
+        if setup.text_of(declaration, "text") == text {
+            return true
+        }
+    }
+    return false
+}
+
+// A module has no `main`, its program lies above it, and what is open in the editor counts as it is there.
+pub fn modules(s: setup.Setup) -> List[str] {
+    let folder = s.folder("modules")
+    setup.needed(fs.create_folder("{folder}/parts"))
+    setup.write("{folder}/base.ax", "pub fn one() -> int {{\n    return 1\n}}\n")
+    let module = File(path: "{folder}/parts/sums.ax", text: "use base\n\npub fn two() -> int {{\n    return base.one() + base.one()\n}}\n")
+    let changed = File(path: "{folder}/base.ax", text: "pub fn one() -> str {{\n    return \"1\"\n}}\n")
+    var problems = List[str]()
+    let answer = inspect(s, [module.clone()], "")
+    if setup.list_of(answer, "problems").len() > 0 or not has_declaration(answer, "fn one() -> int") {
+        problems.push("a module isn't understood: {answer}")
+    }
+    let new_answer = inspect(s, [module, changed], "")
+    if setup.list_of(new_answer, "problems").len() == 0 or not has_declaration(new_answer, "fn one() -> str") {
+        problems.push("the text in the editor doesn't count: {new_answer}")
+    }
+    return problems
+}
+
+fn first_problem(answer: json.Value) -> str {
+    return match setup.list_of(answer, "problems").get(0) {
+        some(problem) => setup.text_of(problem, "code")
+        none => ""
+    }
+}
+
+// Files of the library can be edited, and a broken library doesn't stop the editor.
+pub fn library(s: setup.Setup) -> List[str] {
+    var problems = List[str]()
+    for file in ["std/prelude.ax", "std/json.ax", "std/system.ax", "packages/ui/window.ax"] {
+        let path = "{s.root}/{file}"
+        let text = setup.read(path)
+        let answer = inspect(s, [File(path: path.clone(), text: text.clone())], "")
+        let files = setup.list_of(answer, "files")
+        if first_problem(answer) != "" or files.len() == 0 or setup.text_of(files[0], "file") != path {
+            problems.push("{file} has problems: {first_problem(answer)}")
+        }
+        let broken = inspect(s, [File(path: path, text: "{text}\nfn wrong() -> int {{\n}}\n")], "")
+        if first_problem(broken) != "missing-return" {
+            problems.push("a mistake in {file} gives {first_problem(broken)}")
+        }
+    }
+    let prelude = setup.read("{s.root}/std/prelude.ax")
+    // Here the compiler stops because of a fault of its own, and there is still an answer.
+    let unknown = broken_prelude(s, prelude.replace("pub enum Option[T]", "pub enum Opton[T"))
+    if unknown != "syntax" {
+        problems.push("a prelude with a missing bracket gives {unknown}")
+    }
+    let open = broken_prelude(s, prelude.replace("pub enum Option[T]", "pub enum Opton[T]"))
+    if open != "internal" {
+        problems.push("a prelude without `Option` gives {open}")
+    }
+    return problems
+}
+
+fn broken_prelude(s: setup.Setup, text: str) -> str {
+    let output = answer_to(s, [File(path: "std/prelude.ax", text: text.clone())], "")
+    return first_problem(setup.parsed(output.text))
+}
+
+// The library can be read, and wrong questions get an error.
+pub fn questions_and_answers(s: setup.Setup) -> List[str] {
+    var problems = List[str]()
+    let output = ask(s, ["source", "std.json"], "")
+    if output.code != 0 or not output.text.contains("pub fn parse(text: str)") {
+        problems.push("`axiom source std.json` doesn't show the module")
+    }
+    for question in ["source json", "source std.nothing", "inspect a.ax|a.ax\n9\nshort", "inspect a.ax|a.ax", "inspect a.ax 9:1|a.ax\n1\n\n"] {
+        let parts = "{question}|".split("|")
+        let answer = ask(s, parts[0].split(" "), parts[1])
+        if answer.code != 1 or not answer.errors.starts_with("error: ") {
+            problems.push("`axiom {parts[0]}` ends with {answer.code}: {answer.errors}")
+        }
+    }
+    for question in ["inspect a.ax here", "nothing", "build", "check a.ax b.ax", "source"] {
+        let answer = ask(s, question.split(" "), "")
+        if answer.code != 2 or not answer.errors.starts_with("error: ") {
+            problems.push("`axiom {question}` ends with {answer.code}: {answer.errors}")
+        }
+    }
+    return problems
+}
+
+// Editors get the same messages as everybody else.
+pub fn same_messages(s: setup.Setup) -> List[str] {
+    let folder = "{s.root}/tests/errors"
+    var files = List[str]()
+    for name in setup.names(folder) {
+        if name.ends_with(".ax") {
+            files.push("{folder}/{name}")
+        }
+    }
+    return setup.all_of(thread.map(files, fn(path: str) -> List[str] {
+        var told = List[str]()
+        for message in setup.parsed(ask(s, ["check", "--json", path.clone()], "").text).list().expect("messages are a list") {
+            // For an editor, a file without `main` is a module.
+            if not setup.text_of(message, "wrong").contains("has no `main`") {
+                told.push("{message}")
+            }
+        }
+        var shown = List[str]()
+        for message in setup.list_of(inspect(s, [File(path: path.clone(), text: setup.read(path))], ""), "problems") {
+            shown.push("{message}")
+        }
+        if told.join("\n") == shown.join("\n") {
+            return List[str]()
+        }
+        var at = 0
+        while at < told.len() and at < shown.len() and told[at] == shown[at] {
+            at += 1
+        }
+        return ["editors get other messages for {path}:\n{told[at..told.len()].join("\n")}\ninstead of\n{shown[at..shown.len()].join("\n")}"]
+    }))
+}
+
+// ---- names
+
+struct Meaning {
+    line: int
+    start: int
+    end: int
+    name: str
+    is_module: bool
+}
+
+fn whole(value: json.Value) -> int {
+    return value.int().expect("a place is a number")
+}
+
+fn meanings(answer: json.Value) -> Map[int, List[Meaning]] {
+    let declarations = setup.list_of(answer, "declarations")
+    var all = Map[int, List[Meaning]]()
+    for entry in setup.list_of(setup.list_of(answer, "files")[0], "names") {
+        let parts = entry.list().expect("a name is a list")
+        let declaration = declarations[whole(parts[3])].clone()
+        let line = whole(parts[0])
+        var others = all.remove(line).unwrap_or(List[Meaning]())
+        others.push(Meaning(
+            line: line,
+            start: whole(parts[1]),
+            end: whole(parts[2]),
+            name: setup.text_of(declaration, "name"),
+            is_module: setup.text_of(declaration, "kind") == "module",
+        ))
+        all.set(line, others)
+    }
+    return all
+}
+
+// The compiler can tell for every name in a right program what it means.
+pub fn every_name(s: setup.Setup) -> List[str] {
+    var files = List[str]()
+    for folder in ["std", "packages", "examples", "benchmarks", "tests/run", "tools", "compiler/source"] {
+        for path in setup.axiom_files("{s.root}/{folder}") {
+            // The modules of a program are seen through its main file.
+            if folder == "std" or folder == "packages" or folder == "compiler/source" or setup.read(path).contains("\nfn main()") {
+                files.push(path.clone())
+            }
+        }
+    }
+    let count = thread.Shared(0)
+    var problems = setup.all_of(thread.map(files, fn(path: str) -> List[str] {
+        let text = setup.read(path)
+        let answer = inspect(s, [File(path: path.clone(), text: text.clone())], "")
+        if setup.list_of(answer, "problems").len() > 0 {
+            return ["{path} has problems: {setup.member(answer, "problems")}"]
+        }
+        let known = meanings(answer)
+        let names = words.names_in(text)
+        for name in names {
+            var found = false
+            for meaning in known.get(name.line).clone().unwrap_or(List[Meaning]()) {
+                if meaning.start <= name.column and meaning.end >= name.column + name.text.chars().len() - 1 {
+                    found = true
+                    if not meaning.is_module and meaning.name != name.text {
+                        return ["{path}:{name.line}:{name.column}: `{name.text}` is taken for `{meaning.name}`"]
+                    }
+                }
+            }
+            if not found {
+                return ["{path}:{name.line}:{name.column}: nobody knows what `{name.text}` means"]
+            }
+        }
+        count.change(fn(mut all: int) { all += names.len() })
+        return List[str]()
+    }))
+    if count.get() < 50000 {
+        problems.push("only {count.get()} names")
+    }
+    return problems
+}

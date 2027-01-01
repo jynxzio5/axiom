@@ -11,7 +11,6 @@
 
 extern crate alloc;
 
-mod files;
 mod hashes;
 mod lists;
 mod local;

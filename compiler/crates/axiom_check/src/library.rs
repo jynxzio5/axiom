@@ -27,6 +27,8 @@ modules! {
     "fs": "std/fs.ax",
     "io": "std/io.ax",
     "json": "std/json.ax",
+    "process": "std/process.ax",
+    "system": "std/system.ax",
     "thread": "std/thread.ax",
     "unicode": "std/unicode.ax",
     "http": "packages/http/http.ax",
@@ -55,7 +57,17 @@ pub fn source(name: &str) -> Option<&'static str> {
     if name == "prelude" { Some(PRELUDE) } else { module(name).map(|(_, text)| text) }
 }
 
-/// The modules programs may use. Those with a point in their name are parts of a package.
+/// Those with a point in their name are parts of a package.
+pub fn is_public(name: &str) -> bool {
+    !name.contains('.') && name != "system"
+}
+
+/// The public module through which a program reaches this one.
+pub fn way_to(module: &str) -> &str {
+    if module == "system" { "fs" } else { module.split('.').next().unwrap_or(module) }
+}
+
+/// The modules programs may use.
 pub fn public_modules() -> impl Iterator<Item = &'static str> {
-    ALL.iter().copied().filter(|name| !name.contains('.'))
+    ALL.iter().copied().filter(|name| is_public(name))
 }

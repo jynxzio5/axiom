@@ -1,0 +1,31 @@
+// What can't stand where it stands, as the only mistake of its part.
+let count = 5
+var other = 6
+
+print("hello")
+
+builtin Thing {
+}
+
+extern "kernel32.dll" {
+    fn Beep(frequency: u32, duration: u32) -> i32
+}
+
+extern "C" {
+}
+
+extern "my library!" {
+}
+
+fn [](a: int) {
+}
+
+fn typed[5](a: int) {
+}
+
+struct 5 {
+}
+
+extern name
+
+pub

@@ -1,0 +1,182 @@
+// What all tests need: the command, folders and files.
+
+use std.env
+use std.fs
+use std.json
+use std.process
+
+pub struct Setup {
+    // The folder of the whole project.
+    pub root: str
+    // The path of the `axiom` command.
+    pub command: str
+    // Where the tests may write.
+    pub work: str
+    // Whether to write the messages of today into the `.err` files.
+    pub accept: bool
+
+    // Runs the command in a folder and returns what it says.
+    pub fn axiom(self, folder: str, own args: List[str]) -> process.Output {
+        return finished(process.command(self.command, args).with_folder(folder))
+    }
+
+    // An empty folder for a test.
+    pub fn folder(self, name: str) -> str {
+        let path = "{self.work}/{name}"
+        clear(path)
+        needed(fs.create_folder(path))
+        return path
+    }
+}
+
+pub fn finished(command: process.Command) -> process.Output {
+    match command.output() {
+        ok(output) => return output
+        err(error) => panic("{error}")
+    }
+}
+
+// The same text on every system.
+pub fn same(text: str) -> str {
+    return text.replace("\r\n", "\n")
+}
+
+pub fn read(path: str) -> str {
+    match fs.read_text(path) {
+        ok(text) => return same(text)
+        err(error) => panic("{error}")
+    }
+}
+
+// The text of a file that may be missing.
+pub fn read_if_there(path: str) -> str {
+    return same(fs.read_text(path).unwrap_or(""))
+}
+
+pub fn write(path: str, text: str) {
+    needed(fs.write_text(path, text))
+}
+
+pub fn names(folder: str) -> List[str] {
+    match fs.list(folder) {
+        ok(found) => return found
+        err(error) => panic("{error}")
+    }
+}
+
+pub fn needed(result: Result[Unit, fs.Error]) {
+    match result {
+        ok(_) => {}
+        err(error) => panic("{error}")
+    }
+}
+
+pub fn clear(path: str) {
+    if fs.is_folder(path) {
+        for name in names(path) {
+            clear("{path}/{name}")
+        }
+    }
+    if fs.exists(path) {
+        needed(fs.remove(path))
+    }
+}
+
+// Copies a folder, but not what was built in it.
+pub fn copy_folder(from: str, to: str) {
+    needed(fs.create_folder(to))
+    for name in names(from) {
+        let path = "{from}/{name}"
+        if name == "build" {
+            continue
+        }
+        if fs.is_folder(path) {
+            copy_folder(path, "{to}/{name}")
+        } else {
+            needed(fs.copy(path, "{to}/{name}"))
+        }
+    }
+}
+
+// All `.ax` files in a folder and the folders in it.
+pub fn axiom_files(folder: str) -> List[str] {
+    var found = List[str]()
+    for name in names(folder) {
+        let path = "{folder}/{name}"
+        if fs.is_folder(path) and name != "build" {
+            for file in axiom_files(path) {
+                found.push(file.clone())
+            }
+        } else if name.ends_with(".ax") {
+            found.push(path)
+        }
+    }
+    return found
+}
+
+// The path without the `.ax` at its end.
+pub fn without_ending(path: str) -> str {
+    return path[0..path.len() - 3].clone()
+}
+
+pub fn name_of(path: str) -> str {
+    let parts = path.split("/")
+    return parts[parts.len() - 1].clone()
+}
+
+pub fn all_of(own results: List[List[str]]) -> List[str] {
+    var all = List[str]()
+    for result in own results {
+        for problem in own result {
+            all.push(problem)
+        }
+    }
+    return all
+}
+
+// Examples in a document: what stands between "```axiom" and "```".
+pub fn examples_in(document: str) -> List[str] {
+    var found = List[str]()
+    let parts = read(document).split("```axiom\n")
+    for i in 1..parts.len() {
+        found.push(parts[i].split("```")[0].clone())
+    }
+    return found
+}
+
+// ---- JSON that must have a certain form
+
+pub fn parsed(text: str) -> json.Value {
+    match json.parse(text) {
+        ok(value) => return value
+        err(error) => panic("{error} in {text}")
+    }
+}
+
+pub fn member(value: json.Value, name: str) -> json.Value {
+    return value.get(name).expect("an object has all its members")
+}
+
+pub fn text_of(value: json.Value, name: str) -> str {
+    return member(value, name).text().expect("a member is a text")
+}
+
+pub fn number_of(value: json.Value, name: str) -> int {
+    return member(value, name).int().expect("a member is a number")
+}
+
+pub fn list_of(value: json.Value, name: str) -> List[json.Value] {
+    return member(value, name).list().expect("a member is a list")
+}
+
+// The folder of the whole project, from the folder of this program.
+pub fn project() -> str {
+    let parts = env.program().replace("\\", "/").split("/")
+    for count in 1..parts.len() {
+        let folder = parts[0..parts.len() - count].join("/")
+        if fs.exists("{folder}/std/prelude.ax") and fs.exists("{folder}/compiler/source") {
+            return folder
+        }
+    }
+    panic("this program must stay in the folder of the project")
+}

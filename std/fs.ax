@@ -1,4 +1,7 @@
-// Files.
+// Files and folders.
+
+use std.system
+use std.unicode
 
 pub enum Error: Show {
     NotFound(str)
@@ -16,71 +19,140 @@ pub enum Error: Show {
     }
 }
 
-builtin fn read_file(path: str, mut text: str) -> int
-builtin fn write_file(path: str, text: str, append: bool, mut message: str) -> int
-builtin fn load_bytes(path: str, mut bytes: List[u8], mut message: str) -> int
-builtin fn save_bytes(path: str, bytes: List[u8], mut message: str) -> int
-builtin fn file_exists(path: str) -> bool
-
-fn error(code: int, path: str, message: str) -> Error {
-    return match code {
-        1 => Error.NotFound(path.clone())
-        2 => Error.NotAllowed(path.clone())
-        3 => Error.NotText(path.clone())
-        _ => Error.Other("{path}: {message}")
+fn error(problem: int, path: str) -> Error {
+    // No such file, folder, drive, computer or share.
+    if [2, 3, 15, 53, 67].contains(problem) {
+        return Error.NotFound(path.clone())
     }
+    if problem == system.NOT_ALLOWED {
+        return Error.NotAllowed(path.clone())
+    }
+    return Error.Other("{path}: {system.explain(problem)}")
 }
 
+// An invisible mark that some Windows programs put in front of a text isn't part of it.
 pub fn read_text(path: str) -> Result[str, Error] {
-    var text = ""
-    let code = read_file(path, mut text)
-    if code != 0 {
-        return err(error(code, path, text))
+    match unicode.decode(read_bytes(path)?) {
+        some(text) => {
+            let mark = "\u{FEFF}"
+            var start = 0
+            while text[start..text.len()].starts_with(mark) {
+                start += mark.len()
+            }
+            if start == 0 {
+                return ok(text)
+            }
+            return ok(text[start..text.len()].clone())
+        }
+        none => return err(Error.NotText(path.clone()))
     }
-    return ok(text)
 }
 
 // Creates the file, or replaces what is in it.
 pub fn write_text(path: str, text: str) -> Result[Unit, Error] {
-    var message = ""
-    let code = write_file(path, text, false, mut message)
-    if code != 0 {
-        return err(error(code, path, message))
-    }
-    return ok()
+    return write_bytes(path, text.bytes())
 }
 
 // Adds to the end of the file, and creates it when it is missing.
 pub fn append_text(path: str, text: str) -> Result[Unit, Error] {
-    var message = ""
-    let code = write_file(path, text, true, mut message)
-    if code != 0 {
-        return err(error(code, path, message))
-    }
-    return ok()
+    return write(path, text.bytes(), system.Access.Append)
 }
 
 // For files that aren't text, such as pictures.
 pub fn read_bytes(path: str) -> Result[List[u8], Error] {
-    var bytes = List[u8]()
-    var message = ""
-    let code = load_bytes(path, mut bytes, mut message)
-    if code != 0 {
-        return err(error(code, path, message))
+    return match system.open(path, system.Access.Read) {
+        ok(file) => file.read().map_err(fn(problem: int) -> Error { return error(problem, path) })
+        err(problem) => err(error(problem, path))
     }
-    return ok(bytes)
 }
 
 // Creates the file, or replaces what is in it.
 pub fn write_bytes(path: str, bytes: List[u8]) -> Result[Unit, Error] {
-    var message = ""
-    let code = save_bytes(path, bytes, mut message)
-    if code != 0 {
-        return err(error(code, path, message))
-    }
-    return ok()
+    return write(path, bytes, system.Access.Create)
 }
 
+fn write(path: str, bytes: List[u8], access: system.Access) -> Result[Unit, Error] {
+    return match system.open(path, access) {
+        ok(file) => file.write(bytes).map_err(fn(problem: int) -> Error { return error(problem, path) })
+        err(problem) => err(error(problem, path))
+    }
+}
+
+// Whether there is a file or a folder with this name.
 pub fn exists(path: str) -> bool {
-    return file_exists(path)
+    return system.exists(path)
+}
+
+pub fn is_folder(path: str) -> bool {
+    return system.is_folder(path)
+}
+
+// The names of all files and folders in a folder, in alphabetical order.
+pub fn list(path: str) -> Result[List[str], Error] {
+    var names = system.list(path).map_err(fn(problem: int) -> Error { return error(problem, path) })?
+    names.sort()
+    return ok(names)
+}
+
+// Creates a folder and those above it. Nothing happens when it is there already.
+pub fn create_folder(path: str) -> Result[Unit, Error] {
+    let problem = new_folder(path)
+    let above = folder_of(path)
+    if problem == system.NO_FOLDER and above != "" {
+        create_folder(above)?
+        return done(new_folder(path), path)
+    }
+    return done(problem, path)
+}
+
+// Returns the number of the problem, or 0. Another thread may have created the same folder a moment ago.
+fn new_folder(path: str) -> int {
+    match system.create_folder(path) {
+        ok(_) => return 0
+        err(problem) => {
+            if problem == system.EXISTS_ALREADY and system.is_folder(path) {
+                return 0
+            }
+            return problem
+        }
+    }
+}
+
+fn done(problem: int, path: str) -> Result[Unit, Error] {
+    if problem == 0 {
+        return ok()
+    }
+    return err(error(problem, path))
+}
+
+// The path of the folder around a file or folder; empty when there is none in the path.
+fn folder_of(path: str) -> str {
+    let bytes = path.bytes()
+    for back in 1..bytes.len() {
+        let at = bytes.len() - 1 - back
+        if bytes[at] == 47 or bytes[at] == 92 {
+            return path[0..at].clone()
+        }
+    }
+    return ""
+}
+
+// Copies a file, and replaces the one that is there.
+pub fn copy(from: str, to: str) -> Result[Unit, Error] {
+    return system.copy_file(from, to).map_err(fn(problem: int) -> Error { return error(problem, from) })
+}
+
+// Gives a file or folder another place or name. A file replaces the one that is there.
+pub fn move(from: str, to: str) -> Result[Unit, Error] {
+    return system.move_file(from, to).map_err(fn(problem: int) -> Error { return error(problem, from) })
+}
+
+// Deletes a file or an empty folder.
+pub fn remove(path: str) -> Result[Unit, Error] {
+    return system.remove(path).map_err(fn(problem: int) -> Error { return error(problem, path) })
+}
+
+// The path from the drive on: `C:\work\a.txt` for `a.txt` in the current folder `C:\work`.
+pub fn full_path(path: str) -> str {
+    return system.full_path(path)
 }

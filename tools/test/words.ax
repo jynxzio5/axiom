@@ -1,0 +1,96 @@
+// Finds the names in a program, in a simpler way than the compiler does, to compare with what it knows about them.
+
+pub struct Name {
+    pub line: int
+    pub column: int
+    pub text: str
+}
+
+const KEYWORDS = "and as break const continue else enum extern false fn for if in interface let match mut not or own pub return struct true unsafe use var while"
+// Words with a meaning only in some places.
+const MARKS = "from builtin _"
+
+pub fn is_letter(c: str) -> bool {
+    return c.len() > 1 or c >= "a" and c <= "z" or c >= "A" and c <= "Z" or c == "_"
+}
+
+pub fn is_digit(c: str) -> bool {
+    return c.len() == 1 and c >= "0" and c <= "9"
+}
+
+pub fn is_word(c: str) -> bool {
+    return is_letter(c) or is_digit(c)
+}
+
+pub fn names_in(text: str) -> List[Name] {
+    let keywords = KEYWORDS.split(" ")
+    let marks = MARKS.split(" ")
+    var found = List[Name]()
+    var number = 0
+    // How many `{` are open in each `{value}` around this place, the innermost last.
+    var values = List[int]()
+    var in_text = false
+    for line in text.split("\n") {
+        number += 1
+        let all = line.chars()
+        var at = 0
+        while at < all.len() {
+            let c = all[at].clone()
+            let next = all.get(at + 1).clone().unwrap_or(" ").clone()
+            if in_text {
+                if c == "\\" and next == "u" {
+                    while all[at] != "}}" {
+                        at += 1
+                    }
+                    at += 1
+                } else if c == "\\" or c == next and (c == "{{" or c == "}}") {
+                    at += 2
+                } else {
+                    at += 1
+                    if c == "\"" {
+                        in_text = false
+                    } else if c == "{{" {
+                        in_text = false
+                        values.push(0)
+                    }
+                }
+                continue
+            }
+            if c == "/" and next == "/" {
+                break
+            }
+            if is_digit(c) {
+                while at < all.len() and (is_word(all[at]) or all[at] == "." and is_digit(all.get(at + 1).clone().unwrap_or(" "))) {
+                    at += 1
+                }
+                continue
+            }
+            if is_letter(c) {
+                let start = at
+                while at < all.len() and is_word(all[at]) {
+                    at += 1
+                }
+                let word = all[start..at].join("")
+                if not keywords.contains(word) and not marks.contains(word) {
+                    found.push(Name(line: number, column: start + 1, text: word))
+                }
+                continue
+            }
+            at += 1
+            if c == "\"" {
+                in_text = true
+            } else if values.len() > 0 {
+                let last = values.len() - 1
+                if c == "{{" {
+                    values[last] += 1
+                } else if c == "}}" and values[last] == 0 {
+                    values.pop()
+                    in_text = true
+                } else if c == "}}" {
+                    values[last] -= 1
+                }
+            }
+        }
+    }
+    return found
+}

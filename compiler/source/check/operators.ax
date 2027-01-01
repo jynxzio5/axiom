@@ -1,0 +1,212 @@
+// Checks calculations and comparisons.
+
+use check.checker
+use check.expressions
+use check.interfaces
+use check.mismatch
+use check.program
+use check.scope
+use check.types
+use check.whole
+use diagnostics.report
+use diagnostics.source
+use syntax.ast
+
+fn is_literal(tree: ast.Expr) -> bool {
+    return match tree.kind {
+        ast.ExprKind.Int(_) => true
+        ast.ExprKind.Float(_) => true
+        ast.ExprKind.Negate(of) => is_literal(of[0])
+        _ => false
+    }
+}
+
+// Checks two values that should have the same type; a literal takes the type of the other one.
+pub fn pair(mut c: checker.Checker, mut f: scope.Scope, a: ast.Expr, b: ast.Expr, want: int) -> List[program.Value] {
+    if is_literal(a) and not is_literal(b) {
+        let right = expressions.check(mut c, mut f, b, want)
+        let left = expressions.check(mut c, mut f, a, right.ty)
+        return [left, right]
+    }
+    let left = expressions.check(mut c, mut f, a, want)
+    let right = expressions.check(mut c, mut f, b, left.ty)
+    return [left, right]
+}
+
+// `-x`
+pub fn negate(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, want: int, span: source.Span) -> program.Value {
+    match of.kind {
+        ast.ExprKind.Int(number) => return expressions.whole_number(mut c, whole.of(number).negated(), want, span)
+        _ => {}
+    }
+    let value = expressions.check(mut c, mut f, of, want)
+    let ty = value.ty
+    let unsigned = types.is_int(ty) and not types.is_signed(ty)
+    if (not types.is_number(ty) or unsigned) and not c.types.has_error(ty) {
+        let fix = match unsigned {
+            true => "convert it first: `-int(...)`"
+            false => "use a number here"
+        }
+        c.words("type-mismatch", span, "{c.a(f.module, ty)} can't be negative", fix)
+        return c.failed(span)
+    }
+    return program.value(program.ValueKind.Negate, [value], ty, span)
+}
+
+pub fn binary(mut c: checker.Checker, mut f: scope.Scope, op: ast.BinaryOp, sides: List[ast.Expr], want: int, span: source.Span) -> program.Value {
+    if op == ast.BinaryOp.And or op == ast.BinaryOp.Or {
+        let left = expressions.expect(mut c, mut f, sides[0], types.BOOL)
+        let right = expressions.expect(mut c, mut f, sides[1], types.BOOL)
+        return program.value(program.ValueKind.Binary(op), [left, right], types.BOOL, span)
+    }
+    if op == ast.BinaryOp.Add and chain_length(sides) > 2 and has_text(sides) {
+        // "a" + b + "c": one message for the whole chain.
+        var values = List[program.Value]()
+        chain_values(mut c, mut f, sides, mut values)
+        return join(mut c, values, span)
+    }
+    var wanted = types.ANY
+    if types.is_number(want) and not op.is_comparison() {
+        wanted = want
+    }
+    let values = pair(mut c, mut f, sides[0], sides[1], wanted)
+    let a = values[0].ty
+    let b = values[1].ty
+    if c.types.has_error(a) or c.types.has_error(b) {
+        return c.failed(span)
+    }
+    if op == ast.BinaryOp.Add and (a == types.STR or b == types.STR) {
+        return join(mut c, values, span)
+    }
+    if a != b {
+        different(mut c, f, op, values, span)
+        return c.failed(span)
+    }
+    match problem(mut c, f, op, a) {
+        some(found) => {
+            c.words("type-mismatch", span, found.wrong.clone(), found.fix.clone())
+            return c.failed(span)
+        }
+        none => {}
+    }
+    var ty = a
+    if op.is_comparison() {
+        ty = types.BOOL
+    }
+    return program.value(program.ValueKind.Binary(op), values, ty, span)
+}
+
+// How many values `a + b + c` adds.
+fn chain_length(sides: List[ast.Expr]) -> int {
+    var length = 0
+    for side in sides {
+        length += match side.kind {
+            ast.ExprKind.Binary(ast.BinaryOp.Add, inner) => chain_length(inner)
+            _ => 1
+        }
+    }
+    return length
+}
+
+fn has_text(sides: List[ast.Expr]) -> bool {
+    for side in sides {
+        let found = match side.kind {
+            ast.ExprKind.Binary(ast.BinaryOp.Add, inner) => has_text(inner)
+            ast.ExprKind.Text(_) => true
+            _ => false
+        }
+        if found {
+            return true
+        }
+    }
+    return false
+}
+
+fn chain_values(mut c: checker.Checker, mut f: scope.Scope, sides: List[ast.Expr], mut values: List[program.Value]) {
+    for side in sides {
+        match side.kind {
+            ast.ExprKind.Binary(ast.BinaryOp.Add, inner) => chain_values(mut c, mut f, inner, mut values)
+            _ => values.push(expressions.check(mut c, mut f, side, types.ANY))
+        }
+    }
+}
+
+// Reports texts that were put together with `+`.
+fn join(mut c: checker.Checker, values: List[program.Value], span: source.Span) -> program.Value {
+    var pieces = List[str]()
+    for value in values {
+        pieces.push(mismatch.piece(c, value))
+    }
+    let wrong = "`+` is only for numbers; values are put into a text with `{{ }}`"
+    c.change("type-mismatch", span, wrong, span, "\"{pieces.join("")}\"")
+    return program.leaf(program.ValueKind.Error, types.STR, span)
+}
+
+// Reports two values of different types.
+fn different(mut c: checker.Checker, f: scope.Scope, op: ast.BinaryOp, values: List[program.Value], span: source.Span) {
+    let a = values[0].ty
+    let b = values[1].ty
+    let shown_a = c.written(f.module, a)
+    let shown_b = c.written(f.module, b)
+    let text_a = c.text(values[0].span)
+    let text_b = c.text(values[1].span)
+    let wrong = "`{op.sign()}` needs two values of the same type, but `{text_a}` is {shown_a} and `{text_b}` is {shown_b}"
+    if types.is_number(a) and types.is_number(b) {
+        if types.is_int(a) and (types.is_float(b) or types.bits(a) < types.bits(b)) {
+            c.change("type-mismatch", span, wrong, values[0].span, converted(c, values[0], shown_b))
+        } else {
+            c.change("type-mismatch", span, wrong, values[1].span, converted(c, values[1], shown_a))
+        }
+        return
+    }
+    if mismatch.content(c, a) == b or mismatch.content(c, b) == a {
+        c.words("type-mismatch", span, wrong, "take the value out first with `match`, `?` or `.unwrap_or(...)`")
+        return
+    }
+    c.words("type-mismatch", span, wrong, "compare or calculate two values of type `{shown_a}`, or two of type `{shown_b}`")
+}
+
+// A number as it has to be written to get another type.
+fn converted(c: checker.Checker, value: program.Value, to: str) -> str {
+    let text = c.text(value.span)
+    match value.kind {
+        program.ValueKind.Int(_) => {
+            if to == "float" {
+                return "{text}.0"
+            }
+        }
+        _ => {}
+    }
+    return "{to}({text})"
+}
+
+// Why an operator can't be used for a type.
+fn problem(mut c: checker.Checker, f: scope.Scope, op: ast.BinaryOp, ty: int) -> Option[interfaces.Advice] {
+    let sign = op.sign()
+    if op == ast.BinaryOp.Equal or op == ast.BinaryOp.NotEqual {
+        if interfaces.is_comparable(c, ty) {
+            return none
+        }
+        return some(interfaces.why_not_comparable(c, ty, "`{sign}`"))
+    }
+    if op.is_comparison() {
+        if interfaces.satisfies(mut c, ty, c.prelude_interface("Order"), f.generics) {
+            return none
+        }
+        let fix = match c.types.kinds[ty] {
+            types.Kind.Param(_, name) => "ask for it where `{name}` is declared: `[{name}: Order]`"
+            _ => "compare a number or a text that belongs to each value, such as `a.age < b.age`"
+        }
+        return some(interfaces.Advice(wrong: "{c.a(f.module, ty)} has no order, so `{sign}` can't compare it", fix: fix))
+    }
+    if op.is_bitwise() {
+        if types.is_int(ty) {
+            return none
+        }
+        return some(interfaces.Advice(wrong: "`{sign}` needs whole numbers, but this is {c.a(f.module, ty)}", fix: "use `and`, `or` and `not` for bool values"))
+    }
+    if types.is_number(ty) {
+        return none
+    }
+    return some(interfaces.Advice(wrong: "`{sign}` needs numbers, but this is {c.a(f.module, ty)}", fix: "use numbers here, such as a field of the value"))
+}

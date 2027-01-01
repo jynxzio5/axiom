@@ -54,6 +54,8 @@ pub fn read(mut p: parser.Parser) -> Result[ast.Expr, parser.Failed] {
 
 fn operators(mut p: parser.Parser, weakest: int) -> Result[ast.Expr, parser.Failed] {
     let start = p.span()
+    let level = p.level
+    p.deeper()?
     var left = first_operand(mut p)?
     while true {
         let found = operator(p.peek()).unwrap_or(Operator(op: ast.BinaryOp.Or, strength: 0))
@@ -61,6 +63,7 @@ fn operators(mut p: parser.Parser, weakest: int) -> Result[ast.Expr, parser.Fail
         if strength == 0 or habits.is_step(p) or strength < weakest or strength == weakest and weakest == NOT {
             break
         }
+        p.deeper()?
         let sign = p.advance()
         let right = operators(mut p, strength + 1)?
         check_mixture(mut p, left, found, sign)
@@ -78,6 +81,7 @@ fn operators(mut p: parser.Parser, weakest: int) -> Result[ast.Expr, parser.Fail
             none => {}
         }
     }
+    p.level = level
     return ok(left)
 }
 
@@ -130,12 +134,14 @@ fn unary(mut p: parser.Parser) -> Result[ast.Expr, parser.Failed] {
     let start = p.span()
     match p.peek() {
         token.Kind.Minus => {
+            p.deeper()?
             p.advance()
             let value = unary(mut p)?
             let span = start.to(value.span)
             return ok(ast.Expr(kind: ast.ExprKind.Negate([value]), span: span))
         }
         token.Kind.Unsafe => {
+            p.deeper()?
             p.advance()
             let value = unary(mut p)?
             let span = start.to(value.span)
@@ -151,8 +157,16 @@ fn unary(mut p: parser.Parser) -> Result[ast.Expr, parser.Failed] {
 
 // A value with everything that can follow it: `.name`, `[...]`, `(...)` and `?`.
 pub fn postfix(mut p: parser.Parser) -> Result[ast.Expr, parser.Failed] {
+    let level = p.level
+    let value = with_suffixes(mut p)?
+    p.level = level
+    return ok(value)
+}
+
+fn with_suffixes(mut p: parser.Parser) -> Result[ast.Expr, parser.Failed] {
     var value = primary(mut p)?
     while true {
+        p.deeper()?
         let start = value.span
         match p.peek() {
             token.Kind.Dot => {

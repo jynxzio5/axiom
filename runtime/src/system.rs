@@ -21,15 +21,12 @@ unsafe extern "system" {
     fn ExitProcess(code: u32) -> !;
     fn FlsAlloc(end: extern "system" fn(*mut c_void)) -> u32;
     fn FlsSetValue(index: u32, value: *mut c_void) -> i32;
-    fn FormatMessageW(flags: u32, source: *const c_void, message: u32, language: u32, out: *mut u16, size: u32, values: *const c_void) -> u32;
     fn GetActiveProcessorCount(group: u16) -> u32;
     fn GetCommandLineW() -> *const u16;
     fn GetConsoleMode(handle: Handle, mode: *mut u32) -> i32;
     fn GetEnvironmentVariableW(name: *const u16, out: *mut u16, size: u32) -> u32;
     fn GetFileInformationByHandleEx(file: Handle, class: i32, out: *mut c_void, size: u32) -> i32;
-    fn GetFileSizeEx(file: Handle, size: *mut i64) -> i32;
     fn GetFileType(file: Handle) -> u32;
-    fn GetFullPathNameW(name: *const u16, size: u32, out: *mut u16, part: *mut *mut u16) -> u32;
     fn GetLastError() -> u32;
     fn GetProcessHeap() -> Handle;
     fn GetStdHandle(which: u32) -> Handle;
@@ -479,108 +476,4 @@ pub fn show_bug(text: &[u16]) {
     const ERROR_SIGN: u32 = 0x10;
     // SAFETY: both texts end with a zero.
     unsafe { MessageBoxW(null_mut(), text.as_ptr(), wide!("The program has stopped").as_ptr(), ERROR_SIGN) };
-}
-
-// ---- files
-
-pub struct File(Handle);
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum Access {
-    Read,
-    Create,
-    Append,
-}
-
-impl Drop for File {
-    fn drop(&mut self) {
-        // SAFETY: nobody else closes it.
-        unsafe { CloseHandle(self.0) };
-    }
-}
-
-impl File {
-    /// Opens the file with this zero-ended name. An error is the number Windows gives it.
-    pub fn open(name: &[u16], access: Access) -> Result<File, u32> {
-        const ALL_SHARED: u32 = 7;
-        const NORMAL: u32 = 0x80;
-        // What may be done with it, and how: an existing one, an empty one, or the one that is there or else a new one.
-        let (rights, how) = match access {
-            Access::Read => (0x8000_0000, 3),
-            Access::Create => (0x4000_0000, 2),
-            Access::Append => (0x0012_0114, 4),
-        };
-        // SAFETY: the name ends with a zero.
-        let file = unsafe { CreateFileW(name.as_ptr(), rights, ALL_SHARED, null(), how, NORMAL, null_mut()) };
-        // SAFETY: a plain call to Windows.
-        if is_missing(file) { Err(unsafe { GetLastError() }) } else { Ok(File(file)) }
-    }
-
-    pub fn size(&self) -> usize {
-        let mut size = 0;
-        // SAFETY: a plain call to Windows.
-        unsafe { GetFileSizeEx(self.0, &mut size) };
-        size as usize
-    }
-
-    /// Reads at most `size` bytes to `out`, and 0 at the end.
-    ///
-    /// # Safety
-    /// There is room for that many bytes.
-    pub unsafe fn read(&self, out: *mut u8, size: usize) -> Result<usize, u32> {
-        let mut read = 0;
-        unsafe {
-            if ReadFile(self.0, out, size.min(1 << 30) as u32, &mut read, null_mut()) == 0 {
-                return Err(GetLastError());
-            }
-        }
-        Ok(read as usize)
-    }
-
-    pub fn write(&self, mut bytes: &[u8]) -> Result<(), u32> {
-        while !bytes.is_empty() {
-            let mut written = 0;
-            // SAFETY: the bytes are valid.
-            unsafe {
-                if WriteFile(self.0, bytes.as_ptr(), bytes.len().min(1 << 30) as u32, &mut written, null_mut()) == 0 {
-                    return Err(GetLastError());
-                }
-            }
-            bytes = &bytes[written as usize..];
-        }
-        Ok(())
-    }
-}
-
-/// Whether there is a file or a folder with this zero-ended name.
-pub fn exists(name: &[u16]) -> bool {
-    const ALL_SHARED: u32 = 7;
-    const EXISTING: u32 = 3;
-    /// Also works for folders.
-    const FOLDERS_TOO: u32 = 0x0200_0000;
-    /// Nobody else may open it, so it is there.
-    const IN_USE: u32 = 32;
-    // SAFETY: the name ends with a zero.
-    unsafe {
-        let file = CreateFileW(name.as_ptr(), 0, ALL_SHARED, null(), EXISTING, FOLDERS_TOO, null_mut());
-        if is_missing(file) {
-            return GetLastError() == IN_USE;
-        }
-        CloseHandle(file);
-    }
-    true
-}
-
-/// The whole path of a zero-ended name, written to `out`. The result is its length, or the room it needs.
-pub fn full_path(name: &[u16], out: &mut [u16]) -> usize {
-    // SAFETY: the name ends with a zero, and Windows writes at most as much as fits.
-    unsafe { GetFullPathNameW(name.as_ptr(), out.len() as u32, out.as_mut_ptr(), null_mut()) as usize }
-}
-
-/// What Windows says about an error, written to `out`, and how long that is.
-pub fn explain(error: u32, out: &mut [u16]) -> usize {
-    /// Its own messages, without places for values.
-    const FROM_SYSTEM: u32 = 0x1200;
-    // SAFETY: Windows writes at most as much as fits.
-    unsafe { FormatMessageW(FROM_SYSTEM, null(), error, 0, out.as_mut_ptr(), out.len() as u32, null()) as usize }
 }

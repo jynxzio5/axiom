@@ -1,0 +1,32 @@
+// Modules that are used without their `use` line, and a program without a beginning.
+use std.http
+
+fn read(value: json.Value) -> str {
+    return json.parse("1")
+}
+
+fn ask() -> Result[str, str] {
+    let answer = http.get("http://localhost/").send()?
+    return ok(answer.text())
+}
+
+fn ask_again() -> str {
+    let answer = http.get("http://localhost/").send()?
+    return answer.text()
+}
+
+fn ask_later() {
+    let answer = http.get("http://localhost/").send()
+    match answer {
+        ok(value) => print("{value.status}")
+        err(error) => later(error)
+    }
+}
+
+fn parse() {
+    let value = json.parse("1")
+    let text = jsn.parse("1")
+}
+
+fn later(error: str) {
+}

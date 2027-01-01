@@ -71,24 +71,23 @@ fn what_to_go_over(c: checker.Checker, list: program.Value) -> str {
 }
 
 fn count(mut c: checker.Checker, mut f: scope.Scope, tree: ast.For, ends: List[ast.Expr], mut out: List[program.Statement]) {
-    let pair = operators.pair(mut c, mut f, ends[0], ends[1], types.ANY)
-    let start = pair[0]
-    let end = pair[1]
-    if not c.types.fits(start.ty, end.ty) {
-        mismatch.report_it(mut c, f, end, start.ty)
+    let values = operators.pair(mut c, mut f, ends[0], ends[1], types.ANY)
+    let ty = values[0].ty
+    if not c.types.fits(ty, values[1].ty) {
+        mismatch.report_it(mut c, f, values[1], ty)
     }
-    if not types.is_int(start.ty) and not c.types.has_error(start.ty) {
-        let wrong = "a loop counts with whole numbers, not with `{c.written(f.module, start.ty)}`"
-        c.words("type-mismatch", start.span.to(end.span), wrong, "convert both ends with `int(...)`")
+    if not types.is_int(ty) and not c.types.has_error(ty) {
+        let wrong = "a loop counts with whole numbers, not with `{c.written(f.module, ty)}`"
+        c.words("type-mismatch", values[0].span.to(values[1].span), wrong, "convert both ends with `int(...)`")
     }
     match tree.own_word {
         some(word) => c.change("one-form", word, "numbers are copied, `own` means nothing here", word, "")
         none => {}
     }
     f.open()
-    let local = scope.add_local(mut c, mut f, tree.name.text, tree.name.span, start.ty, program.LocalKind.Owned)
+    let local = scope.add_local(mut c, mut f, tree.name.text, tree.name.span, ty, program.LocalKind.Owned)
     let body = loop_body(mut c, mut f, tree.body)
-    out.push(program.Statement.ForRange(program.ForRange(local: local, start: start.clone(), end: end.clone(), body: body)))
+    out.push(program.Statement.ForRange(program.ForRange(local: local, ends: values, body: body)))
 }
 
 // `for entry in map`: looks at each entry, in the order the keys were added.

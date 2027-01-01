@@ -1,0 +1,122 @@
+// Writes a whole program as LLVM IR, LLVM's own input language.
+
+use check.program
+use check.types
+use codegen.c_calls
+use codegen.closures
+use codegen.functions
+use codegen.generator
+use codegen.helpers
+use codegen.units
+use codegen.without_c
+use diagnostics.source
+use std.fs
+
+// Generic functions that call themselves with ever larger types would never end.
+const MOST_FUNCTIONS = 20000
+
+// `extern "c"` is the C standard library, which is always there.
+pub const C_LIBRARY = "c"
+
+const END = "\nattributes #0 = {{ nounwind uwtable }}\nattributes #1 = {{ noreturn nounwind cold }}\n!0 = !{{!\"branch_weights\", i32 1, i32 2000}}\n"
+
+pub struct Written {
+    // Large programs are split.
+    pub units: List[str]
+    // The C libraries it uses.
+    pub libraries: List[str]
+    // It has C code and therefore starts the C library.
+    pub starts_c: bool
+}
+
+// Only programs with C code start the C library. Code in the program's own `lib` folder may rely on it, too.
+fn starts_c(libraries: List[str], own_libraries: str) -> bool {
+    for name in libraries {
+        if name == C_LIBRARY or fs.exists("{own_libraries}/{name}.lib") {
+            return true
+        }
+    }
+    return false
+}
+
+// Writes a program without mistakes. `own_libraries` is the program's own `lib` folder.
+pub fn program_text(p: program.Program, known: types.Types, files: source.Files, own_libraries: str) -> Result[Written, str] {
+    var g = generator.new_generator(p, known, files)
+    let main = g.instance(p.main, List[int]())
+    g.declare("ax_start", "void", "")
+    g.declare("ax_finish", "void", "")
+    write_all(mut g, p)?
+    var start = ""
+    if p.is_windowed() {
+        g.declare("ax_start_windowed", "void", "")
+        start = "  call void @ax_start_windowed()\n"
+    }
+    if g.has_name("@ax_seed") {
+        g.declare("ax_choose_seed", "void", "")
+        start = "{start}  call void @ax_choose_seed()\n"
+    }
+    g.define("@main", "i32", "", "  call void @ax_start()\n{start}  call void {main}()\n  call void @ax_finish()\n  ret i32 0\n")
+    g.libraries.sort()
+    let with_c = starts_c(g.libraries, own_libraries)
+    var texts = units.split(g.parts, END)
+    if not with_c {
+        texts[0] = "{texts[0]}{without_c.text()}"
+    }
+    return ok(Written(units: texts, libraries: g.libraries.clone(), starts_c: with_c))
+}
+
+// Writes the runtime, which belongs to every program.
+pub fn runtime_text(p: program.Program, known: types.Types, files: source.Files) -> Result[str, str] {
+    var g = generator.new_generator(p, known, files)
+    g.runtime = true
+    for id in 0..g.functions.len() {
+        if g.is_exported(id) {
+            g.instance(id, List[int]())
+        }
+    }
+    write_all(mut g, p)?
+    return ok(units.apart(g.parts, "@{generator.EXPORTED}", END))
+}
+
+// Writes everything that is needed so far, and what that needs.
+fn write_all(mut g: generator.Generator, p: program.Program) -> Result[Unit, str] {
+    var count = 0
+    while g.todo.len() > 0 {
+        let todo = g.todo.pop().expect("there is one left")
+        count += 1
+        if count > MOST_FUNCTIONS {
+            return err("a generic function calls itself with ever larger types, so the program has no end")
+        }
+        write(mut g, p, todo)
+    }
+    return ok()
+}
+
+fn write(mut g: generator.Generator, p: program.Program, todo: generator.Todo) {
+    match todo.work {
+        generator.Work.Instance(id, args) => {
+            g.generic = args.len() > 0
+            functions.instance(mut g, id, args, p.functions[id].body[0], todo.symbol)
+        }
+        generator.Work.Helper(helper, ty) => {
+            g.generic = true
+            helpers.write(mut g, helper, ty, todo.symbol)
+        }
+        generator.Work.Constructor(ty, variant) => {
+            g.generic = true
+            functions.constructor(mut g, ty, variant, todo.symbol)
+        }
+        generator.Work.Plain(id, args) => {
+            g.generic = args.len() > 0
+            functions.plain(mut g, id, args, todo.symbol)
+        }
+        generator.Work.Closure(piece, number, args) => {
+            g.generic = args.len() > 0
+            closures.write(mut g, piece, number, args, p.closures[number].body, todo.symbol)
+        }
+        generator.Work.Callback(id, args) => {
+            g.generic = args.len() > 0
+            c_calls.callback(mut g, id, args, todo.symbol)
+        }
+    }
+}

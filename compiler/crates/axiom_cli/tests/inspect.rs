@@ -62,7 +62,7 @@ fn only_what_makes_sense_fits() {
     let types = fitting("fn f[T](x: |) {\n}\n");
     assert!(["T", "int", "List", "Map"].iter().all(|n| types.contains(&n.to_string())) && !types.contains(&"print".to_string()), "{types:?}");
     assert_eq!(fitting("fn f[T: |](x: T) {\n}\n"), ["Hash", "Order", "Show"]);
-    assert_eq!(fitting("use std.|\n"), ["env", "fs", "http", "io", "json", "net", "thread", "ui", "unicode"]);
+    assert_eq!(fitting("use std.|\n"), ["env", "fs", "http", "io", "json", "net", "process", "thread", "ui", "unicode"]);
     assert!(fitting("|\n").contains(&"struct".to_string()));
 }
 

@@ -1,0 +1,317 @@
+// Start, end, output and input of a program.
+
+use local
+use memory
+use panics
+use raw
+use rows
+use system
+use text
+
+extern "c" {
+    // Written by the compiler: `ax_start`, the program's `main`, `ax_finish`.
+    fn main() -> i32
+    // Part of Microsoft's compiler: lets its functions that copy memory find out what the processor can do.
+    fn __isa_available_init() -> i32
+}
+
+struct AfterMain {
+    code: u64
+}
+
+fn hook() -> List[AfterMain] {
+    return raw.kept()
+}
+
+// What has to happen after `main` when the program has started threads. Only `threads.ax` sets it, so that a program
+// without threads doesn't get any of that code.
+pub fn after_main(action: fn()) {
+    var kept = hook()
+    raw.store_shared(raw.address_of(mut kept[0].code), raw.code_of(action))
+}
+
+// Where Windows starts a program that doesn't need the C library. Otherwise the C library calls `main`.
+pub fn ax_begin() -> Never {
+    unsafe __isa_available_init()
+    system.exit(int(unsafe main()))
+}
+
+pub fn ax_start() {
+    local.start()
+    system.prepare_stack()
+    system.on_stack_overflow(panics.stack_is_full)
+    memory.start_checks()
+}
+
+// Called when `main` returns.
+pub fn ax_finish() {
+    var kept = hook()
+    let action = raw.shared_word(raw.address_of(mut kept[0].code))
+    if action != 0 {
+        raw.call_code(action)
+    }
+    ax_flush()
+    memory.finish_checks()
+}
+
+pub fn ax_exit(code: int) -> Never {
+    ax_flush()
+    system.exit(code)
+}
+
+// ---- output
+
+struct Output {
+    lock: u64
+    // Printed but not sent yet.
+    bytes: u64
+    len: int
+    // Whether someone is watching, so that every line appears at once. Unknown until the first one.
+    known: bool
+    watched: bool
+}
+
+// The room for output, and how full it gets before it is sent.
+const ROOM = 65536
+const FULL = 32768
+
+fn output() -> List[Output] {
+    return raw.kept()
+}
+
+fn send(mut out: Output) {
+    if out.len > 0 {
+        system.write_output(out.bytes, out.len)
+        out.len = 0
+    }
+}
+
+fn put(mut out: Output, bytes: u64, count: int) {
+    if out.bytes == 0 {
+        out.bytes = system.new_region(u64(ROOM))
+    }
+    if out.len + count > ROOM {
+        send(mut out)
+    }
+    if count > ROOM or out.bytes == 0 {
+        system.write_output(bytes, count)
+        return
+    }
+    raw.copy(out.bytes + u64(out.len), bytes, count)
+    out.len += count
+}
+
+fn add(text: str, line_break: bool) {
+    let row = raw.row(text)
+    memory.check_text(row.items, row.len)
+    var out = output()
+    let held = raw.address_of(mut out[0].lock)
+    system.lock(held)
+    put(mut out[0], row.items, row.len)
+    if line_break {
+        put(mut out[0], raw.row("\n").items, 1)
+    }
+    if not out[0].known {
+        out[0].watched = system.is_watched()
+        out[0].known = true
+    }
+    if out[0].len > FULL or out[0].watched {
+        send(mut out[0])
+    }
+    system.unlock(held)
+}
+
+// Sends everything that was printed. The standard library calls this before it waits for something, so that nobody misses
+// a message of a program that stands still.
+pub fn ax_flush() {
+    var out = output()
+    let held = raw.address_of(mut out[0].lock)
+    system.lock(held)
+    send(mut out[0])
+    system.unlock(held)
+}
+
+// The same when the program stops because of a bug. If that happened while this thread was printing, the output is lost,
+// but the message about the bug still comes.
+pub fn flush_at_stop() {
+    var out = output()
+    let held = raw.address_of(mut out[0].lock)
+    for _ in 0..100 {
+        if system.try_lock(held) {
+            send(mut out[0])
+            system.unlock(held)
+            return
+        }
+        system.pause(1)
+    }
+}
+
+pub fn ax_print(text: str) {
+    add(text, true)
+}
+
+// Like `ax_print`, but without the line break.
+pub fn ax_write(text: str) {
+    add(text, false)
+}
+
+pub fn ax_eprint(text: str) {
+    ax_flush()
+    // One piece, so that the lines of several threads don't get mixed.
+    system.write_error("{text}\n")
+}
+
+// ---- input
+
+struct Input {
+    lock: u64
+    bytes: u64
+    // What was read but not used yet.
+    start: int
+    end: int
+}
+
+const INPUT_ROOM = 4096
+
+fn all_input() -> List[Input] {
+    return raw.kept()
+}
+
+// Takes the lock for the input and makes sure that there is room for it.
+fn open_input() -> List[Input] {
+    var input = all_input()
+    system.lock(raw.address_of(mut input[0].lock))
+    if input[0].bytes == 0 {
+        input[0].bytes = system.new_block(u64(INPUT_ROOM))
+        if input[0].bytes == 0 {
+            system.exit(panics.EXIT_CODE)
+        }
+    }
+    return input
+}
+
+fn close_input(mut input: Input) {
+    system.unlock(raw.address_of(mut input.lock))
+}
+
+// Reads more, and returns whether there was something.
+fn refill(mut input: Input) -> bool {
+    input.start = 0
+    input.end = system.read_input(input.bytes, INPUT_ROOM)
+    return input.end > 0
+}
+
+const LINE_BREAK = u8(10)
+const RETURN = u8(13)
+
+// Reads one line without its line break; `false` at the end of the input.
+pub fn ax_read_input(mut line: raw.Row) -> bool {
+    ax_flush()
+    var input = open_input()
+    var bytes = rows.empty()
+    var done = false
+    while not done {
+        if input[0].start == input[0].end and not refill(mut input[0]) {
+            break
+        }
+        let from = input[0].start
+        var at = from
+        while at < input[0].end and not done {
+            done = raw.byte(input[0].bytes + u64(at)) == LINE_BREAK
+            at += 1
+        }
+        rows.add(mut bytes, input[0].bytes + u64(from), at - from)
+        input[0].start = at
+    }
+    close_input(mut input[0])
+    if bytes.len == 0 {
+        return false
+    }
+    var len = bytes.len
+    while len > 0 and (raw.byte(bytes.items + u64(len - 1)) == LINE_BREAK or raw.byte(bytes.items + u64(len - 1)) == RETURN) {
+        len -= 1
+    }
+    line = text.repaired(bytes.items, len)
+    rows.free(bytes)
+    return true
+}
+
+// Reads what is left of the input.
+pub fn ax_read_rest(mut bytes: raw.Row) {
+    ax_flush()
+    var input = open_input()
+    var all = rows.empty()
+    while input[0].start < input[0].end or refill(mut input[0]) {
+        rows.add(mut all, input[0].bytes + u64(input[0].start), input[0].end - input[0].start)
+        input[0].start = input[0].end
+    }
+    close_input(mut input[0])
+    bytes = all
+}
+
+// ---- the command line
+
+const SPACE = u16(32)
+const TAB = u16(9)
+const QUOTE = u16(34)
+const BACKSLASH = u16(92)
+
+// The words after the program's name, split as every Windows program splits them: a word with spaces stands in `"`; `\"`
+// is a `"` inside a word, and so is `""` inside of quotes; other `\` are normal characters.
+pub fn ax_args() -> raw.Row {
+    let line = system.command_line()
+    var words = rows.empty()
+    // The name only ends at a space outside of quotes, and `\` means nothing special in it.
+    var quoted = false
+    var at = line
+    while raw.unit(at) != 0 and (quoted or not is_space(raw.unit(at))) {
+        if raw.unit(at) == QUOTE {
+            quoted = not quoted
+        }
+        at += 2
+    }
+    while true {
+        while is_space(raw.unit(at)) {
+            at += 2
+        }
+        if raw.unit(at) == 0 {
+            return words
+        }
+        var word = List[u16]()
+        quoted = false
+        while raw.unit(at) != 0 and (quoted or not is_space(raw.unit(at))) {
+            var slashes = 0
+            while raw.unit(at) == BACKSLASH {
+                slashes += 1
+                at += 2
+            }
+            if raw.unit(at) != QUOTE {
+                for _ in 0..slashes {
+                    word.push(BACKSLASH)
+                }
+                if slashes == 0 {
+                    word.push(raw.unit(at))
+                    at += 2
+                }
+                continue
+            }
+            for _ in 0..slashes / 2 {
+                word.push(BACKSLASH)
+            }
+            at += 2
+            if slashes % 2 == 1 {
+                word.push(QUOTE)
+            } else if quoted and raw.unit(at) == QUOTE {
+                word.push(QUOTE)
+                at += 2
+            } else {
+                quoted = not quoted
+            }
+        }
+        rows.push(mut words, rows.from_units(raw.row(word).items, word.len()))
+    }
+}
+
+fn is_space(one: u16) -> bool {
+    return one == SPACE or one == TAB
+}

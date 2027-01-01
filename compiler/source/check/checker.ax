@@ -92,6 +92,8 @@ pub struct Checker {
     pub keys: List[Key]
     // What every name stands for, when an editor asks for it.
     pub names: names.Names
+    // This is the runtime and not a program: it starts nowhere, and may declare `builtin` functions.
+    pub runtime: bool
 
     pub fn error(mut self, own message: report.Message) {
         self.errors.push(message)
@@ -178,7 +180,7 @@ pub struct Checker {
             }
         }
         let name = self.modules[home].name.replace("std.", "")
-        if name.contains(".") {
+        if not library.is_public(name) {
             return ""
         }
         return name
@@ -220,7 +222,7 @@ pub struct Checker {
     }
 
     // An interface of the prelude.
-    pub fn interface(self, name: str) -> int {
+    pub fn prelude_interface(self, name: str) -> int {
         match self.modules[PRELUDE].names.get(name) {
             some(found) => {
                 match found.definition {
@@ -338,5 +340,6 @@ pub fn new_checker(own files: source.Files, own texts: library.Library) -> Check
         declared: false,
         keys: List[Key](),
         names: names.no_names(),
+        runtime: false,
     )
 }

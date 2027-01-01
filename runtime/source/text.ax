@@ -1,0 +1,322 @@
+// The methods of `str`.
+
+use cases
+use floats
+use panics
+use raw
+use rows
+use search
+use utf8
+
+pub fn ax_str_equal(a: raw.Row, b: raw.Row) -> bool {
+    return a.len == b.len and raw.compare(a.items, b.items, a.len) == 0
+}
+
+// Negative, 0 or positive, as `a` comes before, with or after `b`.
+pub fn ax_str_compare(a: raw.Row, b: raw.Row) -> i32 {
+    let order = raw.compare(a.items, b.items, a.len.min(b.len))
+    if order != 0 {
+        return order
+    }
+    if a.len == b.len {
+        return 0
+    }
+    if a.len < b.len {
+        return -1
+    }
+    return 1
+}
+
+pub fn ax_str_clone(text: raw.Row) -> raw.Row {
+    return rows.of(text.items, text.len)
+}
+
+// Whether a text can be cut here.
+fn is_border(text: raw.Row, at: int) -> bool {
+    return at == text.len or not utf8.is_inside(raw.byte(text.items + u64(at)))
+}
+
+// `text[start..end]`, a borrowed part.
+pub fn ax_str_slice(text: raw.Row, start: int, end: int, place: Ptr[u8]) -> raw.Row {
+    if start < 0 or end < start or end > text.len {
+        panics.stop("the range {start}..{end} doesn't fit into the text, which has {text.len} bytes", place.address())
+    }
+    if not is_border(text, start) {
+        cut_inside(start, place)
+    }
+    if not is_border(text, end) {
+        cut_inside(end, place)
+    }
+    return raw.Row(items: text.items + u64(start), len: end - start, cap: 0)
+}
+
+fn cut_inside(at: int, place: Ptr[u8]) -> Never {
+    panics.stop("byte {at} is in the middle of a character; cut at a position from `find`, or use `chars()`", place.address())
+}
+
+pub fn ax_str_contains(text: raw.Row, part: raw.Row) -> bool {
+    return search.find(text, part) >= 0
+}
+
+pub fn ax_str_starts_with(text: raw.Row, part: raw.Row) -> bool {
+    return part.len <= text.len and raw.compare(text.items, part.items, part.len) == 0
+}
+
+pub fn ax_str_ends_with(text: raw.Row, part: raw.Row) -> bool {
+    return part.len <= text.len and raw.compare(text.items + u64(text.len - part.len), part.items, part.len) == 0
+}
+
+// Where `part` starts, or -1.
+pub fn ax_str_position(text: raw.Row, part: raw.Row) -> int {
+    return search.find(text, part)
+}
+
+fn is_space(code: u32) -> bool {
+    if code < 128 {
+        return code == 32 or code >= 9 and code <= 13
+    }
+    if code < 8192 {
+        return code == 133 or code == 160 or code == 5760
+    }
+    return code <= 8202 or code == 8232 or code == 8233 or code == 8239 or code == 8287 or code == 12288
+}
+
+// A borrowed part, like a slice.
+pub fn ax_str_trim(text: raw.Row) -> raw.Row {
+    return trimmed(text)
+}
+
+fn trimmed(text: raw.Row) -> raw.Row {
+    var start = text.items
+    var end = text.items + u64(text.len)
+    while start < end and is_space(utf8.code_at(start)) {
+        start += u64(utf8.length(raw.byte(start)))
+    }
+    while start < end {
+        let before = utf8.before(end)
+        if not is_space(utf8.code_at(before)) {
+            break
+        }
+        end = before
+    }
+    return raw.Row(items: start, len: int(end - start), cap: 0)
+}
+
+pub fn ax_str_to_upper(text: raw.Row) -> raw.Row {
+    return cases.upper(text)
+}
+
+pub fn ax_str_to_lower(text: raw.Row) -> raw.Row {
+    return cases.lower(text)
+}
+
+pub fn ax_str_replace(text: raw.Row, old: raw.Row, new: raw.Row) -> raw.Row {
+    var out = rows.empty()
+    rows.reserve(mut out, text.len)
+    var at = text.items
+    let end = text.items + u64(text.len)
+    while old.len > 0 {
+        let found = search.find_from(at, int(end - at), old)
+        if found < 0 {
+            break
+        }
+        rows.add(mut out, at, found)
+        rows.add(mut out, new.items, new.len)
+        at += u64(found + old.len)
+    }
+    rows.add(mut out, at, int(end - at))
+    return out
+}
+
+// Half of what a number can hold, so that nothing behind it can go wrong either.
+const MOST = 4611686018427387903
+
+pub fn ax_str_repeat(text: raw.Row, times: int, place: Ptr[u8]) -> raw.Row {
+    if times < 0 {
+        panics.stop("a text can't be repeated {times} times", place.address())
+    }
+    if text.len > 0 and times > MOST / text.len {
+        panics.stop("the text is too large", place.address())
+    }
+    var out = rows.empty()
+    if text.len == 0 {
+        return out
+    }
+    rows.reserve(mut out, text.len * times)
+    for _ in 0..times {
+        rows.add(mut out, text.items, text.len)
+    }
+    return out
+}
+
+// An empty separator gives the whole text as the only part.
+pub fn ax_str_split(text: raw.Row, separator: raw.Row) -> raw.Row {
+    var parts = rows.empty()
+    var at = text.items
+    let end = text.items + u64(text.len)
+    while separator.len > 0 {
+        let found = search.find_from(at, int(end - at), separator)
+        if found < 0 {
+            break
+        }
+        rows.push(mut parts, rows.of(at, found))
+        at += u64(found + separator.len)
+    }
+    rows.push(mut parts, rows.of(at, int(end - at)))
+    return parts
+}
+
+const LINE_BREAK = u8(10)
+const RETURN = u8(13)
+
+pub fn ax_str_lines(text: raw.Row) -> raw.Row {
+    var lines = rows.empty()
+    let end = text.items + u64(text.len)
+    var start = text.items
+    var at = start
+    while at < end {
+        if raw.byte(at) == LINE_BREAK {
+            var len = int(at - start)
+            if len > 0 and raw.byte(at - 1) == RETURN {
+                len -= 1
+            }
+            rows.push(mut lines, rows.of(start, len))
+            start = at + 1
+        }
+        at += 1
+    }
+    if start < end {
+        rows.push(mut lines, rows.of(start, int(end - start)))
+    }
+    return lines
+}
+
+pub fn ax_str_chars(text: raw.Row) -> raw.Row {
+    var chars = rows.empty()
+    var at = text.items
+    let end = text.items + u64(text.len)
+    while at < end {
+        let size = utf8.length(raw.byte(at))
+        rows.push(mut chars, rows.of(at, size))
+        at += u64(size)
+    }
+    return chars
+}
+
+pub fn ax_str_bytes(text: raw.Row) -> raw.Row {
+    return rows.of(text.items, text.len)
+}
+
+pub fn ax_str_to_c(text: raw.Row) -> raw.Row {
+    var bytes = rows.empty()
+    rows.reserve(mut bytes, text.len + 1)
+    rows.add(mut bytes, text.items, text.len)
+    rows.add_byte(mut bytes, 0)
+    return bytes
+}
+
+pub fn ax_str_to_c16(text: raw.Row) -> List[u16] {
+    var units = List[u16]()
+    var at = text.items
+    let end = text.items + u64(text.len)
+    while at < end {
+        let byte = raw.byte(at)
+        utf8.add_units(mut units, utf8.code_at(at))
+        at += u64(utf8.length(byte))
+    }
+    units.push(0)
+    return units
+}
+
+// Reads a whole number, with spaces around it allowed. The result says what is wrong.
+pub fn ax_read_int(text: raw.Row, mut value: int) -> int {
+    let number = trimmed(text)
+    if number.len == 0 {
+        return floats.EMPTY
+    }
+    let first = raw.byte(number.items)
+    let negative = first == 45
+    var i = 0
+    if negative or first == 43 {
+        i = 1
+    }
+    if i == number.len {
+        return floats.INVALID
+    }
+    // What fits without its sign: one more for negative numbers.
+    var limit = u64(9223372036854775807)
+    if negative {
+        limit += 1
+    }
+    var all = u64(0)
+    while i < number.len {
+        let byte = raw.byte(number.items + u64(i))
+        if byte < 48 or byte > 57 {
+            return floats.INVALID
+        }
+        let digit = u64(byte - 48)
+        if all > (limit - digit) / 10 {
+            return floats.TOO_LARGE
+        }
+        all = all * 10 + digit
+        i += 1
+    }
+    if negative {
+        all = 0 - all
+    }
+    value = int(all)
+    return floats.OK
+}
+
+pub fn ax_read_float(text: raw.Row, mut value: float) -> int {
+    return floats.read(trimmed(text), mut value)
+}
+
+// ---- bytes and numbers as texts
+
+pub fn ax_is_text(bytes: raw.Row) -> bool {
+    return utf8.is_valid(bytes.items, bytes.len)
+}
+
+// Bytes that `ax_is_text` found to be valid.
+pub fn ax_text_of(bytes: raw.Row) -> raw.Row {
+    return rows.of(bytes.items, bytes.len)
+}
+
+pub fn ax_repair(bytes: raw.Row) -> raw.Row {
+    return repaired(bytes.items, bytes.len)
+}
+
+// A text of these bytes, with `�` for those that are none.
+pub fn repaired(bytes: u64, count: int) -> raw.Row {
+    var out = rows.empty()
+    rows.reserve(mut out, count)
+    var at = bytes
+    let end = bytes + u64(count)
+    while at < end {
+        let size = utf8.check(at, end)
+        if size > 0 {
+            rows.add(mut out, at, size)
+            at += u64(size)
+        } else {
+            rows.add_code(mut out, utf8.REPLACEMENT)
+            at += u64(-size)
+        }
+    }
+    return out
+}
+
+pub fn ax_text_of16(units: raw.Row) -> raw.Row {
+    return rows.from_units(units.items, units.len)
+}
+
+pub fn ax_codes(text: raw.Row) -> List[u32] {
+    var codes = List[u32]()
+    var at = text.items
+    let end = text.items + u64(text.len)
+    while at < end {
+        codes.push(utf8.code_at(at))
+        at += u64(utf8.length(raw.byte(at)))
+    }
+    return codes
+}

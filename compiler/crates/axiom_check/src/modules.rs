@@ -71,7 +71,7 @@ impl Checker<'_> {
         }
         if let Some(part) = name.strip_prefix("std.") {
             // The parts of a package are its own business.
-            let Some((path, text)) = library::module(part).filter(|_| library || !part.contains('.')) else {
+            let Some((path, text)) = library::module(part).filter(|_| library || crate::library::is_public(part)) else {
                 let wrong = format!("the standard library has no module `{part}`");
                 let error = match suggestions::closest(part, library::public_modules()) {
                     Some(found) => Diagnostic::with_edit("unknown-module", span, wrong, span, format!("use std.{found}")),
@@ -86,7 +86,7 @@ impl Checker<'_> {
         }
         let Some((path, text)) = load(name) else {
             let wrong = format!("there is no file {}.ax", name.replace('.', "/"));
-            let fix = match library::module(name) {
+            let fix = match library::module(name).filter(|_| library::is_public(name)) {
                 Some(_) => format!("write `use std.{name}` for the standard library's module"),
                 None => "create the file; its path starts in the folder of the program's main file".to_string(),
             };

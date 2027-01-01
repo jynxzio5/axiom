@@ -1,0 +1,12 @@
+fn first() {
+    fn (a: int) {
+    }
+}
+
+fn second() {
+    print("{1 + 2")
+}
+
+fn main() {
+    let name = "the last text
+}

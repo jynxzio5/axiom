@@ -289,7 +289,8 @@ impl<'p> Generator<'p> {
         let mut text = String::new();
         for &byte in bytes {
             match byte {
-                b'"' | b'\\' | 0..=31 | 127.. => write!(text, "\\{byte:02X}").expect("writing to a text never fails"),
+                // `@` starts a name in LLVM IR, and `units.rs` looks for names.
+                b'@' | b'"' | b'\\' | 0..=31 | 127.. => write!(text, "\\{byte:02X}").expect("writing to a text never fails"),
                 _ => text.push(byte as char),
             }
         }

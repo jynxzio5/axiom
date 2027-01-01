@@ -1,0 +1,173 @@
+// Checks that the cases of a `match` cover everything exactly once.
+
+use check.checker
+use check.matches
+use check.program
+use check.types
+use syntax.ast
+
+pub fn check(mut c: checker.Checker, module: int, tree: ast.Match, ty: int, arms: List[program.Arm]) {
+    let all = [ty]
+    var rows = List[List[program.Pattern]]()
+    for i in 0..arms.len() {
+        let row = [arms[i].pattern.clone()]
+        if uncovered(mut c, module, all, rows, [row.clone()]) == none {
+            let wrong = "this case is never reached, the ones above cover everything it matches"
+            c.words("unreachable", tree.arms[i].pattern.span, wrong, "delete this case")
+        }
+        rows.push(row)
+    }
+    match uncovered(mut c, module, all, rows, List[List[program.Pattern]]()) {
+        some(missing) => {
+            let fix = "add the line `{missing[0]} => ...` before the `}}` at {c.files.start_of(tree.end)}"
+            c.words("missing-case", tree.head, "the case `{missing[0]}` is missing", fix)
+        }
+        none => {}
+    }
+}
+
+fn is_open(pattern: program.Pattern) -> bool {
+    return match pattern {
+        program.Pattern.Any => true
+        program.Pattern.Bind(_) => true
+        _ => false
+    }
+}
+
+// Whether two patterns are for the same variant, number or text.
+fn same(a: program.Pattern, b: program.Pattern) -> bool {
+    match a {
+        program.Pattern.Variant(x, _) => {
+            return match b {
+                program.Pattern.Variant(y, _) => x == y
+                _ => false
+            }
+        }
+        _ => return a == b
+    }
+}
+
+// How many values of a type can be told apart by their first part; 0 when there are too many, as for numbers.
+fn constructors(c: checker.Checker, ty: int) -> int {
+    if ty == types.BOOL {
+        return 2
+    }
+    let id = c.types.def(ty)
+    if id < 0 {
+        return 0
+    }
+    return c.types.defs[id].variants.len()
+}
+
+// Finds values that no row matches, or that only `probe`, one row or none, matches, and describes them as patterns.
+fn uncovered(mut c: checker.Checker, module: int, all: List[int], rows: List[List[program.Pattern]], probe: List[List[program.Pattern]]) -> Option[List[str]] {
+    if all.len() == 0 {
+        if rows.len() == 0 {
+            return some(List[str]())
+        }
+        return none
+    }
+    let first = all[0]
+    let count = constructors(c, first)
+    for i in 0..count {
+        var constructor = program.Pattern.Bool(i == 0)
+        var fields = List[int]()
+        if first != types.BOOL {
+            constructor = program.Pattern.Variant(i, List[program.Pattern]())
+            fields = c.types.fields(first, i)
+        }
+        match with_first(mut c, module, constructor, fields, all, rows, probe) {
+            some(found) => {
+                var name = "{i == 0}"
+                if first != types.BOOL {
+                    name = matches.variant_text(c, module, c.types.def(first), i)
+                }
+                if fields.len() > 0 and not (fields.len() == 1 and fields[0] == types.UNIT) {
+                    name = "{name}({found[0..fields.len()].join(", ")})"
+                }
+                return some(put_first(name, found[fields.len()..found.len()]))
+            }
+            none => {}
+        }
+    }
+    if count > 0 {
+        return none
+    }
+    // Numbers and texts: every literal that occurs, and everything else.
+    if probe.len() > 0 and not is_open(probe[0][0]) {
+        let found = with_first(mut c, module, probe[0][0], List[int](), all, rows, probe)?
+        return some(put_first("_", found))
+    }
+    var others = List[List[program.Pattern]]()
+    for row in rows {
+        if is_open(row[0]) {
+            others.push(row[1..row.len()].clone())
+        }
+    }
+    var other_probe = List[List[program.Pattern]]()
+    for row in probe {
+        other_probe.push(row[1..row.len()].clone())
+    }
+    match uncovered(mut c, module, all[1..all.len()], others, other_probe) {
+        some(found) => return some(put_first("_", found))
+        none => {}
+    }
+    for row in rows {
+        if not is_open(row[0]) {
+            match with_first(mut c, module, row[0], List[int](), all, rows, probe) {
+                some(found) => return some(put_first("_", found))
+                none => {}
+            }
+        }
+    }
+    return none
+}
+
+fn put_first(name: str, others: List[str]) -> List[str] {
+    var found = [name.clone()]
+    for other in others {
+        found.push(other.clone())
+    }
+    return found
+}
+
+// The same for values that start with this variant, number or text. Its parts come first in the result.
+fn with_first(mut c: checker.Checker, module: int, constructor: program.Pattern, fields: List[int], all: List[int], rows: List[List[program.Pattern]], probe: List[List[program.Pattern]]) -> Option[List[str]] {
+    var inner_probe = List[List[program.Pattern]]()
+    for row in probe {
+        inner_probe.push(taken_apart(row, constructor, fields.len())?)
+    }
+    var inner_rows = List[List[program.Pattern]]()
+    for row in rows {
+        match taken_apart(row, constructor, fields.len()) {
+            some(inner) => inner_rows.push(inner.clone())
+            none => {}
+        }
+    }
+    var inner = fields.clone()
+    for ty in all[1..all.len()] {
+        inner.push(ty)
+    }
+    return uncovered(mut c, module, inner, inner_rows, inner_probe)
+}
+
+// A row with the parts of its first pattern instead of that, or `none` when it doesn't match this constructor.
+fn taken_apart(row: List[program.Pattern], constructor: program.Pattern, count: int) -> Option[List[program.Pattern]] {
+    var parts = List[program.Pattern]()
+    if is_open(row[0]) {
+        for _ in 0..count {
+            parts.push(program.Pattern.Any)
+        }
+    } else if same(row[0], constructor) {
+        match row[0] {
+            program.Pattern.Variant(_, inner) => parts = inner.clone()
+            _ => {}
+        }
+    } else {
+        return none
+    }
+    for pattern in row[1..row.len()] {
+        parts.push(pattern.clone())
+    }
+    return some(parts)
+}

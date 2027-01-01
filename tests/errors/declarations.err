@@ -1,0 +1,270 @@
+error[interface] declarations.ax:2:16-2:20
+struct Person: Order, Hash, Shown, int {
+               ^^^^^
+wrong: only numbers and texts have an order
+fix: remove `Order`, and sort with `xs.sort_by(key)`, where `key` is a function that returns a number or text
+
+error[interface] declarations.ax:2:23-2:26
+struct Person: Order, Hash, Shown, int {
+                      ^^^^
+wrong: `Hash` is never written for a type: everything made of whole numbers, `bool` and texts has it
+fix: remove `Hash` here
+
+error[unknown-name] declarations.ax:2:29-2:33
+struct Person: Order, Hash, Shown, int {
+                            ^^^^^
+wrong: there is no interface `Shown`
+fix: replace 2:29-2:33 with `Show`
+
+error[unknown-name] declarations.ax:2:36-2:38
+struct Person: Order, Hash, Shown, int {
+                                   ^^^
+wrong: there is no interface `int`
+fix: declare it with `interface int { ... }`, or use one of these: Show, Order, Hash, Named
+
+error[duplicate-name] declarations.ax:4:5-4:8
+    name: int
+    ^^^^
+wrong: there are two fields called `name`
+fix: replace 4:5-4:8 with `name2`
+
+error[duplicate-name] declarations.ax:6:8-6:12
+    fn clone(self) -> Person {
+       ^^^^^
+wrong: every type already has `clone`
+fix: delete this method, or give it another name
+
+error[self] declarations.ax:10:8-10:13
+    fn rename(name: str, self) {
+       ^^^^^^
+wrong: `rename` has no `self`, so it can't be called on a value
+fix: make `self` its first parameter, or move the function out of the type
+
+error[self] declarations.ax:10:26-10:29
+    fn rename(name: str, self) {
+                         ^^^^
+wrong: `self` is always the first parameter
+fix: move it, or give the parameter another name and a type
+
+error[self] declarations.ax:13:8-13:13
+    fn create() -> int {
+       ^^^^^^
+wrong: `create` has no `self`, so it can't be called on a value
+fix: make `self` its first parameter, or move the function out of the type
+
+error[naming] declarations.ax:18:8-18:10
+struct box {
+       ^^^
+wrong: a type's name starts with a capital letter
+fix: replace 18:8-18:10 with `Box`
+
+error[unknown-name] declarations.ax:19:14-19:17
+    content: box2
+             ^^^^
+wrong: there is no type `box2`
+fix: replace 19:14-19:17 with `box`
+
+error[recursive-type] declarations.ax:23:5-23:9
+    inner: Loop
+    ^^^^^
+wrong: `Loop` contains itself, so it would be endlessly large
+fix: keep the values in a `Pool[Loop]` and link them with `Id[Loop]`, or use a `List[Loop]` for children
+
+error[empty-enum] declarations.ax:26:6-26:12
+enum Nothing {
+     ^^^^^^^
+wrong: the enum `Nothing` has no variants, so no value of it can exist
+fix: add at least one variant on a line of its own
+
+error[naming] declarations.ax:30:5-30:7
+    red
+    ^^^
+wrong: a variant's name starts with a capital letter
+fix: replace 30:5-30:7 with `Red`
+
+error[duplicate-name] declarations.ax:32:5-32:9
+    Green
+    ^^^^^
+wrong: there are two variants called `Green`
+fix: replace 32:5-32:9 with `Green2`
+
+error[self] declarations.ax:37:8-37:11
+    fn make() -> int
+       ^^^^
+wrong: `make` has no `self`, so it can't be called on a value
+fix: make `self` its first parameter
+
+error[interface] declarations.ax:40:14-40:18
+struct Book: Named {
+             ^^^^^
+wrong: `Book` names `Named` but has no method `make`
+fix: add `fn make() -> int { ... }` to `Book`
+
+error[interface] declarations.ax:43:8-43:12
+    fn title(mut self, other: int) -> str {
+       ^^^^^
+wrong: `title` is not written as `Named` asks for
+fix: write its signature as `fn title(self) -> str`
+
+error[borrow] declarations.ax:48:37-48:40
+fn given(own text: str) -> str from text {
+                                    ^^^^
+wrong: `text` belongs to this function and is freed when it returns
+fix: remove `own` from the parameter `text`, or remove `from text` and return the value itself
+
+error[unknown-name] declarations.ax:52:32-52:35
+fn lost(text: str) -> str from txet {
+                               ^^^^
+wrong: there is no parameter `txet`
+fix: replace 52:32-52:35 with `text`
+
+error[borrow] declarations.ax:53:12-53:15
+    return text
+           ^^^^
+wrong: `text` is only borrowed here and can't be given away
+fix: insert `.clone()` at 53:16
+
+error[unknown-name] declarations.ax:56:47-56:55
+fn unknown_source(a: str, b: str) -> str from elsewhere {
+                                              ^^^^^^^^^
+wrong: there is no parameter `elsewhere`
+fix: name one of the parameters after `from`
+
+error[borrow] declarations.ax:57:12
+    return a
+           ^
+wrong: `a` is only borrowed here and can't be given away
+fix: insert `.clone()` at 57:13
+
+error[type-mismatch] declarations.ax:60:17-60:20
+fn shown(value: Show) {
+                ^^^^
+wrong: `Show` is an interface, not a type
+fix: make the function generic: write `[T: Show]` after its name and use `T` here
+
+error[type-mismatch] declarations.ax:63:14-63:21
+fn many(map: Map[int], list: List[int, int], number: int[str], text: str) {
+             ^^^^^^^^
+wrong: `Map` takes 2 type arguments, found 1
+fix: write all of them, such as `Map[int, int]`
+
+error[type-mismatch] declarations.ax:63:30-63:43
+fn many(map: Map[int], list: List[int, int], number: int[str], text: str) {
+                             ^^^^^^^^^^^^^^
+wrong: `List` takes 1 type argument, found 2
+fix: write the type it holds, such as `List[int]`
+
+error[type-mismatch] declarations.ax:63:54-63:61
+fn many(map: Map[int], list: List[int, int], number: int[str], text: str) {
+                                                     ^^^^^^^^
+wrong: `int` takes 0 type arguments, found 1
+fix: write `int` only
+
+error[duplicate-name] declarations.ax:66:18
+fn twice(a: int, a: int) {
+                 ^
+wrong: there are two parameters called `a`
+fix: replace 66:18 with `a2`
+
+error[self] declarations.ax:69:14-69:17
+fn with_self(self) {
+             ^^^^
+wrong: only functions inside a type have `self`
+fix: move it, or give the parameter another name and a type
+
+error[unknown-name] declarations.ax:72:20-72:33
+fn for_function[T: fn(int) -> int](value: T) {
+                   ^^^^^^^^^^^^^^
+wrong: this is not an interface
+fix: write the name of an interface, such as `Show`
+
+error[unknown-name] declarations.ax:75:16-75:20
+fn for_path[T: a.b.c](value: T) {
+               ^^^^^
+wrong: there is no interface `a.b.c`
+fix: declare it with `interface a.b.c { ... }`, or use one of these: Show, Order, Hash, Named
+
+error[unknown-name] declarations.ax:78:15-78:21
+fn missing(a: nowhere.Thing, b: Thing, c: thing.net.Value) {
+              ^^^^^^^
+wrong: there is no module `nowhere` here
+fix: add `use nowhere` at the top of the file
+
+error[unknown-name] declarations.ax:78:33-78:37
+fn missing(a: nowhere.Thing, b: Thing, c: thing.net.Value) {
+                                ^^^^^
+wrong: there is no type `Thing`
+fix: declare it with `struct Thing { ... }` or `enum Thing { ... }`
+
+error[unknown-name] declarations.ax:78:53-78:57
+fn missing(a: nowhere.Thing, b: Thing, c: thing.net.Value) {
+                                                    ^^^^^
+wrong: there is no type `Value`
+fix: declare it with `struct Value { ... }` or `enum Value { ... }`
+
+error[naming] declarations.ax:81:4-81:10
+fn BadName() {
+   ^^^^^^^
+wrong: a function's name is written in small letters
+fix: replace 81:4-81:10 with `bad_name`
+
+error[duplicate-name] declarations.ax:84:4-84:8
+fn print() {
+   ^^^^^
+wrong: `print` already has a meaning in every Axiom program
+fix: replace 84:4-84:8 with `print2`
+
+error[duplicate-name] declarations.ax:87:4-87:8
+fn twice() {
+   ^^^^^
+wrong: `twice` is already declared at 66:4
+fix: replace 87:4-87:8 with `twice2`
+
+error[c-type] declarations.ax:91:13
+    fn Beep[T](frequency: str, list: List[int], own_type: Book, call: fn(int), nothing: Pool[int], maybe: Option[int]) -> Never
+            ^
+wrong: C functions have no type parameters
+fix: write one function per type
+
+error[c-type] declarations.ax:91:27-91:29
+    fn Beep[T](frequency: str, list: List[int], own_type: Book, call: fn(int), nothing: Pool[int], maybe: Option[int]) -> Never
+                          ^^^
+wrong: C has no type like `str`
+fix: use `Ptr[u8]` and pass `text.to_c()`, or `Ptr[u16]` and `text.to_c16()` for Windows functions that end in W
+
+error[c-type] declarations.ax:91:38-91:46
+    fn Beep[T](frequency: str, list: List[int], own_type: Book, call: fn(int), nothing: Pool[int], maybe: Option[int]) -> Never
+                                     ^^^^^^^^^
+wrong: C has no type like `List[int]`
+fix: use `Ptr[int]` and pass the list's `.ptr()`
+
+error[c-type] declarations.ax:91:59-91:62
+    fn Beep[T](frequency: str, list: List[int], own_type: Book, call: fn(int), nothing: Pool[int], maybe: Option[int]) -> Never
+                                                          ^^^^
+wrong: C has no type like `Book`
+fix: declare `Book` as `extern struct`
+
+error[c-type] declarations.ax:91:71-91:77
+    fn Beep[T](frequency: str, list: List[int], own_type: Book, call: fn(int), nothing: Pool[int], maybe: Option[int]) -> Never
+                                                                      ^^^^^^^
+wrong: C has no type like `fn(int)`
+fix: write `extern` before `fn` in this type
+
+error[c-type] declarations.ax:91:89-91:97
+    fn Beep[T](frequency: str, list: List[int], own_type: Book, call: fn(int), nothing: Pool[int], maybe: Option[int]) -> Never
+                                                                                        ^^^^^^^^^
+wrong: C has no type like `Pool[int]`
+fix: use a number, `bool`, `Ptr[T]`, `Option[Ptr[T]]`, an `extern struct` or an `extern fn` type
+
+error[c-type] declarations.ax:91:107-91:117
+    fn Beep[T](frequency: str, list: List[int], own_type: Book, call: fn(int), nothing: Pool[int], maybe: Option[int]) -> Never
+                                                                                                          ^^^^^^^^^^^
+wrong: C has no type like `Option[int]`
+fix: declare `Option[int]` as `extern struct`
+
+error[main] declarations.ax:98:4-98:7
+fn main(args: List[str]) -> int {
+   ^^^^
+wrong: `main` has no parameters and no result
+fix: write it as `fn main()`; `env.args()` gives the command line, and `env.exit(code)` ends with an exit code
+

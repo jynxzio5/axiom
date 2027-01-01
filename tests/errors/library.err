@@ -1,0 +1,198 @@
+error[arguments] library.ax:8:5-8:28
+    request.header("a", "b")
+    ^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: `header` takes 1 argument, found 2
+fix: call it as `header(name: str)`; add it with `.with_header(name, value)`
+
+error[arguments] library.ax:9:5-9:27
+    request.query("a", "b")
+    ^^^^^^^^^^^^^^^^^^^^^^^
+wrong: `query` takes 1 argument, found 2
+fix: call it as `query(name: str)`; add it with `.with_query(name, value)`
+
+error[arguments] library.ax:10:5-10:27
+    request.field("a", "b")
+    ^^^^^^^^^^^^^^^^^^^^^^^
+wrong: `field` takes 1 argument, found 2
+fix: call it as `field(name: str)`; add it with `.with_field(name, value)`
+
+error[unknown-name] library.ax:11:24-11:27
+    let text = request.text
+                       ^^^^
+wrong: an `http.Request` has no field `text`
+fix: the answer of a server comes from `request.send()?`, and `request.body_text()` is what belongs to the request itself
+
+error[unknown-name] library.ax:12:24-12:27
+    let body = request.json()
+                       ^^^^
+wrong: an `http.Request` has no method `json`
+fix: the answer of a server comes from `request.send()?`, and `json.parse(request.body_text())` reads what belongs to the request itself
+
+error[unknown-name] library.ax:13:24-13:29
+    let code = request.status
+                       ^^^^^^
+wrong: an `http.Request` has no field `status`
+fix: send the request first: `request.send()?`
+
+error[arguments] library.ax:14:5-14:38
+    http.get("http://localhost/", "b")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: `get` takes 1 argument, found 2
+fix: call it as `get(address: str)`; add what belongs to the address with `.with_query(name, value)`, and headers with `.with_header(name, value)`
+
+error[arguments] library.ax:15:5-15:39
+    http.post("http://localhost/", "b")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: `post` takes 1 argument, found 2
+fix: call it as `post(address: str)`; add what you want to send with `.with_json(value)` or `.with_text(text)`, and headers with `.with_header(name, value)`
+
+error[arguments] library.ax:16:5-16:38
+    http.put("http://localhost/", "b")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: `put` takes 1 argument, found 2
+fix: call it as `put(address: str)`; add what you want to send with `.with_json(value)` or `.with_text(text)`, and headers with `.with_header(name, value)`
+
+error[arguments] library.ax:17:5-17:40
+    http.patch("http://localhost/", "b")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: `patch` takes 1 argument, found 2
+fix: call it as `patch(address: str)`; add what you want to send with `.with_json(value)` or `.with_text(text)`, and headers with `.with_header(name, value)`
+
+error[arguments] library.ax:18:5-18:41
+    http.delete("http://localhost/", "b")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: `delete` takes 1 argument, found 2
+fix: call it as `delete(address: str)`; add what you want to send with `.with_json(value)` or `.with_text(text)`, and headers with `.with_header(name, value)`
+
+error[unknown-name] library.ax:20:20-20:21
+    print("{answer.ok} {answer.json()}")
+                   ^^
+wrong: an `http.Response` has no field `ok`
+fix: compare the status: `answer.status == 200`
+
+error[unknown-name] library.ax:20:32-20:35
+    print("{answer.ok} {answer.json()}")
+                               ^^^^
+wrong: an `http.Response` has no method `json`
+fix: use `json.parse(answer.text())` from `std.json`
+
+error[unknown-name] library.ax:24:34-24:38
+fn failing() -> Result[int, http.Error] {
+                                 ^^^^^
+wrong: the module `std.http` has no `Error`
+fix: requests fail with a `net.Error` from `std.net`
+
+error[unknown-name] library.ax:25:10-25:16
+    http.request("GET")
+         ^^^^^^^
+wrong: the module `std.http` has no `request`
+fix: start with `http.get(address)`, `http.post(address)`, `http.put(address)`, `http.patch(address)` or `http.delete(address)`
+
+error[unknown-name] library.ax:26:10-26:17
+    http.response(200)
+         ^^^^^^^^
+wrong: the module `std.http` has no `response`
+fix: make an answer with `http.text(200, text)`, `http.html(200, page)`, `http.json(200, value)` or `http.bytes(200, type, bytes)`
+
+error[unknown-name] library.ax:27:10-27:15
+    http.Client()
+         ^^^^^^
+wrong: the module `std.http` has no `Client`
+fix: no client is needed: `http.get(address).send()?`
+
+error[unknown-name] library.ax:28:10-28:16
+    http.Session()
+         ^^^^^^^
+wrong: the module `std.http` has no `Session`
+fix: no session is needed: `http.get(address).send()?`
+
+error[type-mismatch] library.ax:29:12-29:16
+    return ok(1)
+           ^^^^^
+wrong: nothing here says what the type `E` of `ok` is
+fix: write the types, such as `Result[int, int].ok`
+
+error[unknown-name] library.ax:33:10-33:18
+    json.stringify(value)
+         ^^^^^^^^^
+wrong: the module `std.json` has no `stringify`
+fix: a value that stands in a text is JSON: `"{value}"`
+
+error[unknown-name] library.ax:34:10-34:14
+    json.dumps(value)
+         ^^^^^
+wrong: the module `std.json` has no `dumps`
+fix: a value that stands in a text is JSON: `"{value}"`
+
+error[unknown-name] library.ax:35:10-35:15
+    json.encode(value)
+         ^^^^^^
+wrong: the module `std.json` has no `encode`
+fix: a value that stands in a text is JSON: `"{value}"`
+
+error[unknown-name] library.ax:36:10-36:18
+    json.serialize(value)
+         ^^^^^^^^^
+wrong: the module `std.json` has no `serialize`
+fix: a value that stands in a text is JSON: `"{value}"`
+
+error[unknown-name] library.ax:37:10-37:18
+    json.to_string(value)
+         ^^^^^^^^^
+wrong: the module `std.json` has no `to_string`
+fix: a value that stands in a text is JSON: `"{value}"`
+
+error[unknown-name] library.ax:38:11-38:14
+    value.push(1)
+          ^^^^
+wrong: a `json.Value` has no method `push`
+fix: collect the items in a `List[json.Value]` and make the value from it at the end: `json.Value.List(items)`
+
+error[unknown-name] library.ax:39:11-39:13
+    value.set("a", 1)
+          ^^^
+wrong: a `json.Value` has no method `set`
+fix: collect the fields in a `Map[str, json.Value]` and make the value from it at the end: `json.Value.Object(fields)`
+
+error[unknown-name] library.ax:40:19-40:21
+    print("{value.len()} {value[0]}")
+                  ^^^
+wrong: a `json.Value` has no method `len`
+fix: count the items with `value.list()?.len()`
+
+error[type-mismatch] library.ax:40:27-40:34
+    print("{value.len()} {value[0]}")
+                          ^^^^^^^^
+wrong: a `json.Value` has no items to pick with `[ ]`
+fix: take a field out with `value.get("name")?`, and items with `value.list()?`
+
+error[type-mismatch] library.ax:41:17-41:21
+    for item in value {
+                ^^^^^
+wrong: a loop goes over a `List` or a range, not over a `json.Value`
+fix: go over `value.list()?`
+
+error[unknown-name] library.ax:47:16-47:25
+    connection.write_line("hello")
+               ^^^^^^^^^^
+wrong: a `net.Connection` has no method `write_line`
+fix: write the line break yourself, such as `connection.write_text("...\n")`
+
+error[unknown-name] library.ax:48:16-48:24
+    connection.send_text("hello")
+               ^^^^^^^^^
+wrong: a `net.Connection` has no method `send_text`
+fix: use `connection.write_text(...)`
+
+error[unknown-name] library.ax:49:16-49:27
+    connection.hidden_thing
+               ^^^^^^^^^^^^
+wrong: a `net.Connection` has no field `hidden_thing`
+fix: use one of its methods, or a value of another type
+
+error[type-mismatch] library.ax:50:18-50:25
+    for guest in listener {
+                 ^^^^^^^^
+wrong: a loop goes over a `List` or a range, not over a `net.Listener`
+fix: wait for each one in a `while true` loop with `match listener.accept()? { some(guest) => ...` and `none => break }`
+

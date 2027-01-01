@@ -31,7 +31,7 @@ pub fn load(mut c: checker.Checker, main: int, load_file: fn(str) -> Option[libr
                 match load_module(mut c, name, used.span, is_library, load_file) {
                     some(text) => {
                         known.set(name.clone(), trees.len())
-                        let file = c.files.add(text.path, text.text)
+                        let file = c.files.add(text.path, text.text.clone())
                         trees.push(add_module(mut c, name, file, name.starts_with("std.")))
                     }
                     none => known.set(name.clone(), -1)
@@ -116,7 +116,7 @@ fn load_module(mut c: checker.Checker, name: str, span: source.Span, is_library:
     if name.starts_with("std.") {
         let part = name[4..name.len()]
         // The parts of a package are its own business.
-        if is_library or not part.contains(".") {
+        if is_library or library.is_public(part) {
             let text = c.library.module(part)
             if text != none {
                 return text
@@ -134,7 +134,7 @@ fn load_module(mut c: checker.Checker, name: str, span: source.Span, is_library:
     let text = load_file(name)
     if text == none {
         var fix = "create the file; its path starts in the folder of the program's main file"
-        if c.library.module(name) != none {
+        if library.is_public(name) {
             fix = "write `use std.{name}` for the standard library's module"
         }
         c.words("unknown-module", span, "there is no file {name.replace(".", "/")}.ax", fix)
@@ -143,7 +143,7 @@ fn load_module(mut c: checker.Checker, name: str, span: source.Span, is_library:
 }
 
 fn add_module(mut c: checker.Checker, name: str, file: int, is_library: bool) -> List[ast.Item] {
-    var p = parser.start(lexer.read(c.files, file), is_library)
+    var p = parser.start(lexer.read(c.files, file), is_library or c.runtime)
     let tree = items.read(mut p)
     for message in parser.messages(p) {
         c.syntax_errors.push(message.span)

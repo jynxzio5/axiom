@@ -1,0 +1,34 @@
+// Constants, and patterns made of them.
+const FIRST = SECOND + 1
+const SECOND = FIRST
+const CALLED = compute()
+const NAME = "a {FIRST}"
+const HALF = 0.5
+const TEN = 5 * 2
+const BYTE = u8(300)
+const NEGATIVE = -TEN
+const DIVIDED = 1 / 0
+const WRONG = -true
+const small = 1
+
+fn compute() -> int {
+    return 1
+}
+
+fn main() {
+    match 0.5 {
+        HALF => print("half")
+        _ => print("other")
+    }
+    match 10 {
+        TEN => print("ten")
+        NEGATIVE => print("minus ten")
+        DIVIDED => print("?")
+        10 => print("again")
+        HALF => print("half")
+        TENN => print("?")
+        UNRELATED => print("?")
+        _ => print("other")
+    }
+    print("{BYTE} {CALLED} {NAME} {WRONG} {small}")
+}

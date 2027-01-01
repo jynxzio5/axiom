@@ -1,0 +1,21 @@
+fn outer() -> int {
+    fn inner() -> int {
+        return 1
+    }
+    return inner()
+}
+
+fn first[](list: List[int]) -> int from {
+    return list[0]
+}
+
+fn loops() {
+    for 5 in [1] {
+        print("{5}")
+    }
+}
+
+fn main() {
+    print("this text has no end)
+    print("{outer() and more")
+}

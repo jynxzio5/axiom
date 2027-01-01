@@ -1,0 +1,24 @@
+pub struct Circle {
+    pub radius: float
+    color: str
+
+    fn area(self) -> float {
+        return self.radius * self.radius * 3.14
+    }
+}
+
+pub enum Kind {
+    Round(int)
+    Flat
+}
+
+pub const LARGE = 10
+const SMALL = 1
+
+pub fn circle(radius: float) -> Circle {
+    return Circle(radius: radius, color: "red")
+}
+
+fn hidden() -> int {
+    return SMALL
+}

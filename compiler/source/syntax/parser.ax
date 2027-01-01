@@ -20,6 +20,8 @@ pub struct Place {
 pub struct Parser {
     input: lexer.Lexer
     place: Place
+    // How deep the current place is nested.
+    pub level: int
     pub errors: List[report.Message]
     // The `builtin` declarations of the standard library are allowed.
     pub library: bool
@@ -119,6 +121,21 @@ pub struct Parser {
     pub fn fail(mut self, own message: report.Message) -> Failed {
         self.errors.push(message)
         return Failed.Reported
+    }
+
+    // Goes one level deeper. The caller puts `level` back when it is done; after a mistake, `lines` does.
+    pub fn deeper(mut self) -> Result[Unit, Failed] {
+        self.level += 1
+        if self.level <= lexer.MOST_LEVELS {
+            return ok()
+        }
+        // Once for each file is enough: what comes next lies just as deep.
+        for message in self.errors {
+            if message.code == "nesting" {
+                return err(Failed.Reported)
+            }
+        }
+        return err(self.fail(lexer.too_deep(self.span())))
     }
 
     // How messages name the token here.
@@ -224,10 +241,12 @@ pub struct Parser {
                 return err(self.fail(report.words("syntax", self.span(), wrong, "add the missing `}}`")))
             }
             let before = self.place
+            let level = self.level
             match read(mut self, mut found) {
                 ok(_) => {}
                 err(_) => self.skip_line()
             }
+            self.level = level
             if self.place == before {
                 self.advance()
             }
@@ -281,7 +300,7 @@ pub struct Parser {
 }
 
 pub fn start(own input: lexer.Lexer, library: bool) -> Parser {
-    return Parser(input: input, place: Place(stream: 0, at: 0), errors: List[report.Message](), library: library)
+    return Parser(input: input, place: Place(stream: 0, at: 0), level: 0, errors: List[report.Message](), library: library)
 }
 
 // The mistakes in the whole file, in their order. Without the rest of a file, the parser would only miss what isn't

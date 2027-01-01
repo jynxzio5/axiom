@@ -1,0 +1,57 @@
+// Names that other languages have in their libraries.
+use std.http
+use std.json
+use std.net
+
+fn ask() -> Result[int, net.Error] {
+    let request = http.get("http://localhost/")
+    request.header("a", "b")
+    request.query("a", "b")
+    request.field("a", "b")
+    let text = request.text
+    let body = request.json()
+    let code = request.status
+    http.get("http://localhost/", "b")
+    http.post("http://localhost/", "b")
+    http.put("http://localhost/", "b")
+    http.patch("http://localhost/", "b")
+    http.delete("http://localhost/", "b")
+    let answer = http.get("http://localhost/").send()?
+    print("{answer.ok} {answer.json()}")
+    return ok(answer.status)
+}
+
+fn failing() -> Result[int, http.Error] {
+    http.request("GET")
+    http.response(200)
+    http.Client()
+    http.Session()
+    return ok(1)
+}
+
+fn values(value: json.Value) {
+    json.stringify(value)
+    json.dumps(value)
+    json.encode(value)
+    json.serialize(value)
+    json.to_string(value)
+    value.push(1)
+    value.set("a", 1)
+    print("{value.len()} {value[0]}")
+    for item in value {
+        print("{item}")
+    }
+}
+
+fn talk(mut connection: net.Connection, listener: net.Listener) {
+    connection.write_line("hello")
+    connection.send_text("hello")
+    connection.hidden_thing
+    for guest in listener {
+        print("a guest")
+    }
+}
+
+fn main() {
+    print("{ask() == failing()}")
+}

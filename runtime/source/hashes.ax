@@ -1,0 +1,51 @@
+// Hashes for `Map`. The compiler writes the code for numbers itself.
+
+use memory
+use raw
+use system
+
+// Called at the start of a program with maps. Every hash starts with this number. It is different in every run, so nobody
+// can prepare keys that all get the same hash and make a program slow.
+pub fn ax_choose_seed() {
+    raw.set(raw.seed(), system.random())
+}
+
+const SPREAD = u64(11400714819323198485)
+const SPREAD_LENGTH = u64(15111065706836454659)
+
+fn mix(a: u64, b: u64) -> u64 {
+    return (a * b) ^ raw.multiply_high(a, b)
+}
+
+fn four(address: u64) -> u64 {
+    return u64(raw.half(address))
+}
+
+// Mixes a text into a hash, 16 bytes at a time.
+pub fn ax_hash_text(start: u64, text: raw.Row) -> u64 {
+    memory.check_text(text.items, text.len)
+    let len = u64(text.len)
+    let end = text.items + len
+    var at = text.items
+    var hash = start ^ (len * SPREAD_LENGTH)
+    var a = u64(0)
+    var b = u64(0)
+    if len > 16 {
+        while at + 16 < end {
+            hash = mix(raw.word(at) ^ SPREAD, raw.word(at + 8) ^ hash)
+            at += 16
+        }
+        a = raw.word(end - 16)
+        b = raw.word(end - 8)
+    } else if len >= 8 {
+        // The two halves overlap when there are fewer than 16 bytes.
+        a = raw.word(at)
+        b = raw.word(end - 8)
+    } else if len >= 4 {
+        a = four(at)
+        b = four(end - 4)
+    } else if len > 0 {
+        a = (u64(raw.byte(at)) << 16) | (u64(raw.byte(at + len / 2)) << 8) | u64(raw.byte(end - 1))
+    }
+    return mix(a ^ hash, SPREAD ^ b)
+}

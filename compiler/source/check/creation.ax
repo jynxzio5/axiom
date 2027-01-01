@@ -1,0 +1,516 @@
+// Checks how values are created: structs, variants, lists and maps, and numbers from other numbers.
+
+use check.calls
+use check.checker
+use check.declarations
+use check.expressions
+use check.lookup
+use check.mismatch
+use check.names
+use check.places
+use check.program
+use check.scope
+use check.suggestions
+use check.types
+use check.written
+use diagnostics.source
+use syntax.ast
+
+// `User(name: "Ada")`, `List[int]()` or `float(n)`.
+pub fn check(mut c: checker.Checker, mut f: scope.Scope, callee: ast.Expr, args: List[ast.Arg], want: int, span: source.Span) -> program.Value {
+    let found = user_type(mut c, f, callee)
+    if found.id >= 0 {
+        if found.id == c.types.map {
+            return map(mut c, mut f, found, args, want, span, callee.span)
+        }
+        let creator = creator_of(c, f, found.id)
+        if creator >= 0 {
+            return create_with(mut c, mut f, creator, found, args, want, span, callee.span)
+        }
+        return create_struct(mut c, mut f, found, args, want, span, callee.span)
+    }
+    match callee.kind {
+        ast.ExprKind.Name(name) => {
+            if types.holder(name) != none {
+                var text = "{name}[int]"
+                match c.types.kinds[want] {
+                    types.Kind.Of(types.Holder.List, _) => text = c.written(f.module, want)
+                    types.Kind.Of(types.Holder.Pool, _) => text = c.written(f.module, want)
+                    _ => {}
+                }
+                c.change("type-mismatch", callee.span, "nothing here says what the `{name}` holds", callee.span, text)
+                return calls.skip(mut c, mut f, args, span)
+            }
+        }
+        _ => {}
+    }
+    let ty = lookup.written_type(mut c, f, callee)
+    if ty == types.ANY {
+        let fix = "write a type with names and brackets, such as `List[List[int]]()`"
+        c.words("type-mismatch", callee.span, "`{c.text(callee.span)}` is not a type", fix)
+        return calls.skip(mut c, mut f, args, span)
+    }
+    if types.is_number(ty) {
+        return convert(mut c, mut f, ty, args, span)
+    }
+    if ty == types.STR {
+        var text = "\"\""
+        if args.len() > 0 {
+            let value = expressions.check(mut c, mut f, args[0].value, types.ANY)
+            text = "\"{mismatch.piece(c, value)}\""
+        }
+        c.change("one-form", span, "a value becomes a text by standing in one", span, text)
+        return program.leaf(program.ValueKind.Error, types.STR, span)
+    }
+    if ty == types.ERROR {
+        return calls.skip(mut c, mut f, args, span)
+    }
+    let is_list = match c.types.kinds[ty] {
+        types.Kind.Of(types.Holder.List, _) => true
+        types.Kind.Of(types.Holder.Pool, _) => true
+        _ => false
+    }
+    if not is_list {
+        c.words("type-mismatch", span, "{c.a(f.module, ty)} can't be created like this", "use a value that already has this type")
+        return calls.skip(mut c, mut f, args, span)
+    }
+    if args.len() > 0 {
+        let wrong = "`{c.written(f.module, ty)}()` creates an empty one and takes no arguments"
+        c.words("arguments", span, wrong, "write a list with items as `[a, b]`, or add them with `push`")
+        return calls.skip(mut c, mut f, args, span)
+    }
+    return program.leaf(program.ValueKind.List, ty, span)
+}
+
+// The struct or enum that is created, if it is one.
+fn user_type(mut c: checker.Checker, f: scope.Scope, callee: ast.Expr) -> lookup.TypeName {
+    let word = match callee.kind {
+        ast.ExprKind.Index(of, _) => name_in(of[0])
+        _ => name_in(callee)
+    }
+    if word != "" and c.type_named(f.module, word) < 0 {
+        return lookup.no_type(-1)
+    }
+    return lookup.type_name(mut c, f, callee)
+}
+
+fn name_in(tree: ast.Expr) -> str {
+    return match tree.kind {
+        ast.ExprKind.Name(name) => name.clone()
+        _ => ""
+    }
+}
+
+// The function behind `Name(...)` for a type of the standard library that isn't built from fields, or -1:
+// `new_channel` for `Channel`.
+fn creator_of(c: checker.Checker, f: scope.Scope, id: int) -> int {
+    let home = c.types.defs[id].module
+    if f.module == home or not c.modules[home].library {
+        return -1
+    }
+    return match c.modules[home].names.get("new_{declarations.snake_case(c.types.defs[id].name)}") {
+        some(found) => function_of(found.definition)
+        none => -1
+    }
+}
+
+fn function_of(definition: checker.Definition) -> int {
+    return match definition {
+        checker.Definition.Function(id) => id
+        _ => -1
+    }
+}
+
+// `thread.Channel[str]()`
+fn create_with(mut c: checker.Checker, mut f: scope.Scope, creator: int, found: lookup.TypeName, args: List[ast.Arg], want: int, span: source.Span, name_span: source.Span) -> program.Value {
+    let count = c.program.functions[creator].generics.len()
+    if found.args.len() == 0 and count > 0 and c.program.functions[creator].params.len() == 0 and c.types.def(want) != found.id {
+        c.change("type-mismatch", name_span, "nothing here says what the `{c.text(name_span)}` holds", name_span.after(), "[str]")
+        return calls.skip(mut c, mut f, args, span)
+    }
+    let target = calls.Target(function: creator, slots: found.slots(count), receiver: List[program.Value](), span: span, name_span: name_span)
+    return calls.function(mut c, mut f, target, args, want)
+}
+
+// `Map[str, int]()`
+fn map(mut c: checker.Checker, mut f: scope.Scope, found: lookup.TypeName, args: List[ast.Arg], want: int, span: source.Span, name_span: source.Span) -> program.Value {
+    if found.args.len() == 0 {
+        var text = "Map[str, int]"
+        if c.types.is_map(want) {
+            text = c.written(f.module, want)
+        }
+        c.change("type-mismatch", name_span, "nothing here says what the `Map` holds", name_span, text)
+        return calls.skip(mut c, mut f, args, span)
+    }
+    let ty = c.types.named(found.id, found.args.clone())
+    if args.len() > 0 {
+        let wrong = "`{c.written(f.module, ty)}()` creates an empty one and takes no arguments"
+        c.words("arguments", span, wrong, "add each value with `.set(key, value)`")
+        return calls.skip(mut c, mut f, args, span)
+    }
+    return program.leaf(program.ValueKind.List, ty, span)
+}
+
+// `float(n)`, `u8(n)`
+fn convert(mut c: checker.Checker, mut f: scope.Scope, ty: int, args: List[ast.Arg], span: source.Span) -> program.Value {
+    let shown = c.types.show(ty)
+    if args.len() != 1 {
+        c.words("arguments", span, "`{shown}(...)` converts exactly one number", "write `{shown}(x)`")
+        return calls.skip(mut c, mut f, args, span)
+    }
+    var want = types.ANY
+    if types.is_int(ty) {
+        want = ty
+    }
+    let value = expressions.check(mut c, mut f, args[0].value, want)
+    if c.types.has_error(value.ty) {
+        return program.leaf(program.ValueKind.Error, ty, span)
+    }
+    if types.is_number(value.ty) {
+        return program.value(program.ValueKind.Convert, [value], ty, span)
+    }
+    var fix = "use a number here"
+    if value.ty == types.STR {
+        var method = "parse_int"
+        if types.is_float(ty) {
+            method = "parse_float"
+        }
+        fix = "write `{c.text(value.span)}.{method}()`, which gives a `Result` because the text may not be a number"
+    } else if value.ty == types.BOOL {
+        fix = "use `match x {{ true => 1 ...` and `false => 0 }}`"
+    }
+    c.words("type-mismatch", span, "`{shown}(...)` converts numbers, but this is {c.a(f.module, value.ty)}", fix)
+    return c.failed(span)
+}
+
+// `User(name: "Ada")`
+fn create_struct(mut c: checker.Checker, mut f: scope.Scope, found: lookup.TypeName, args: List[ast.Arg], want: int, span: source.Span, name_span: source.Span) -> program.Value {
+    let id = found.id
+    let name = c.types.defs[id].name.clone()
+    if c.types.defs[id].is_enum {
+        var list = List[str]()
+        for variant in c.types.defs[id].variants {
+            list.push("`{name}.{variant.name}`")
+        }
+        let wrong = "`{name}` is an enum; a value of it is one of its variants"
+        c.words("type-mismatch", name_span, wrong, "write one of these: {list.join(", ")}")
+        return calls.skip(mut c, mut f, args, span)
+    }
+    let fields = c.types.defs[id].fields.clone()
+    check_private(mut c, f, id, name, fields, span)
+    let generics = c.types.defs[id].generics.clone()
+    var slots = found.slots(generics.len())
+    if c.types.def(want) == id and not c.types.has_error(want) {
+        let wanted = c.types.arguments(want)
+        for i in 0..slots.len() {
+            if slots[i] == types.ANY {
+                slots[i] = wanted[i]
+            }
+        }
+    }
+    var order = List[int]()
+    var values = List[program.Value]()
+    var all_known = true
+    for i in 0..args.len() {
+        let value = args[i].value
+        match args[i].name {
+            some(field_name) => {
+                let at = place_of(mut c, f, id, name, fields, field_name)
+                if at < 0 {
+                    all_known = false
+                    expressions.check(mut c, mut f, value, types.ANY)
+                    continue
+                }
+                if order.contains(at) {
+                    c.words("duplicate-name", field_name.span, "the field `{field_name.text}` is given twice", "delete one of the two")
+                }
+                let wanted = c.types.fill(fields[at].ty, slots)
+                var field = expressions.check(mut c, mut f, value, wanted)
+                calls.fit(mut c, f, mut field, fields[at].ty, mut slots)
+                places.take(mut c, mut f, mut field)
+                order.push(at)
+                values.push(field)
+            }
+            none => {
+                all_known = false
+                if is_cursor(c, value) {
+                    names.fit_fields(mut c, id, given_names(args))
+                    continue
+                }
+                no_field_name(mut c, f, name, fields, value, i, args.len())
+                expressions.check(mut c, mut f, value, types.ANY)
+            }
+        }
+    }
+    if all_known {
+        check_missing(mut c, f, name, fields, order, span)
+    }
+    let fix = "write the types, such as `{name}[{written.repeated("int", generics.len())}](...)`"
+    if not calls.finish(mut c, f, slots, generics, span, name, fix) {
+        return c.failed(span)
+    }
+    return program.value(program.ValueKind.Struct(order), values, c.types.named(id, slots), span)
+}
+
+fn is_cursor(c: checker.Checker, tree: ast.Expr) -> bool {
+    return match tree.kind {
+        ast.ExprKind.Name(word) => c.at_cursor(word)
+        _ => false
+    }
+}
+
+fn given_names(args: List[ast.Arg]) -> List[str] {
+    var given = List[str]()
+    for arg in args {
+        match arg.name {
+            some(name) => given.push(name.text.clone())
+            none => {}
+        }
+    }
+    return given
+}
+
+fn check_private(mut c: checker.Checker, f: scope.Scope, id: int, name: str, fields: List[types.Field], span: source.Span) {
+    if c.same_module(f.module, c.types.defs[id].module) {
+        return
+    }
+    for field in fields {
+        if not field.public {
+            let wrong = "`{name}` has the private field `{field.name}`, so only its own module can create one"
+            let fix = "call a public function of the module that returns a `{name}`, or write `pub` before the field"
+            c.words("private", span, wrong, fix)
+            return
+        }
+    }
+}
+
+// `name: str, age: int`
+fn example(c: checker.Checker, f: scope.Scope, fields: List[types.Field]) -> str {
+    var list = List[str]()
+    for field in fields {
+        list.push("{field.name}: {c.written(f.module, field.ty)}")
+    }
+    return list.join(", ")
+}
+
+// The place of a field, or -1 after a message.
+fn place_of(mut c: checker.Checker, f: scope.Scope, id: int, name: str, fields: List[types.Field], field_name: ast.Name) -> int {
+    let at = c.types.defs[id].field(field_name.text)
+    if at >= 0 {
+        c.note(field_name.span, names.Meaning.Field(id, at))
+        return at
+    }
+    var known = List[str]()
+    for field in fields {
+        known.push(field.name.clone())
+    }
+    let close = suggestions.closest(field_name.text, known)
+    c.unknown(field_name.span, "`{name}` has no field `{field_name.text}`", close, "its fields are `{example(c, f, fields)}`")
+    return -1
+}
+
+// Reports a field that is given without its name.
+fn no_field_name(mut c: checker.Checker, f: scope.Scope, name: str, fields: List[types.Field], value: ast.Expr, i: int, count: int) {
+    var guess = ""
+    if count == fields.len() {
+        guess = fields[i].name.clone()
+    }
+    match value.kind {
+        ast.ExprKind.Name(word) => {
+            for field in fields {
+                if field.name == word {
+                    guess = word.clone()
+                }
+            }
+        }
+        _ => {}
+    }
+    let wrong = "the fields of a struct are written with their names"
+    if guess != "" {
+        c.change("arguments", value.span, wrong, value.span.before(), "{guess}: ")
+    } else {
+        c.words("arguments", value.span, wrong, "write `{name}({example(c, f, fields)})`")
+    }
+}
+
+fn check_missing(mut c: checker.Checker, f: scope.Scope, name: str, fields: List[types.Field], given: List[int], span: source.Span) {
+    var missing = List[types.Field]()
+    for i in 0..fields.len() {
+        if not given.contains(i) {
+            missing.push(fields[i].clone())
+        }
+    }
+    if missing.len() == 0 {
+        return
+    }
+    var what = "fields"
+    if missing.len() == 1 {
+        what = "a field"
+    }
+    c.words("arguments", span, "`{name}` is missing {what}", "add `{example(c, f, missing)}` with a value")
+}
+
+// `Enum.Variant`, with the arguments of a call when it is one.
+pub fn variant_of(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, name: ast.Name, args: List[ast.Arg], called: bool, want: int, span: source.Span) -> program.Value {
+    let found = lookup.type_name(mut c, f, of)
+    let id = found.id
+    if id < 0 {
+        let wrong = "`{c.text(of.span)}` has nothing called `{name.text}`"
+        c.words("unknown-name", name.span, wrong, "call methods on a value of the type, not on the type itself")
+        return c.failed(span)
+    }
+    if c.at_cursor(name.text) {
+        names.fit_variants(mut c, id)
+        return c.failed(span)
+    }
+    let type_name = c.types.defs[id].name.clone()
+    if not c.types.defs[id].is_enum {
+        let wrong = "`{type_name}` is a struct; `{name.text}` can't be taken from the type itself"
+        let fix = "create a value with `{type_name}(...)` and use `.{name.text}` on it; functions without `self` stand outside the type"
+        c.words("unknown-name", name.span, wrong, fix)
+        return c.failed(span)
+    }
+    let i = c.types.defs[id].variant(name.text)
+    if i < 0 {
+        var known = List[str]()
+        for one in c.types.defs[id].variants {
+            known.push(one.name.clone())
+        }
+        let wrong = "the enum `{type_name}` has no variant `{name.text}`"
+        c.unknown(name.span, wrong, suggestions.closest(name.text, known), "use one of its variants: {known.join(", ")}")
+        return c.failed(span)
+    }
+    c.note(name.span, names.Meaning.Variant(id, i))
+    if called {
+        return variant(mut c, mut f, found, i, args, want, span)
+    }
+    return variant_name(mut c, mut f, found, i, want, span)
+}
+
+// Whether the variants of an enum may carry a borrow out of a function with `from`: `some(x)`, `ok(x)` and `err(x)`.
+fn may_borrow(c: checker.Checker, id: int) -> bool {
+    return id == c.types.option or id == c.types.outcome
+}
+
+// A variant as it is written in messages.
+fn shown_variant(c: checker.Checker, id: int, i: int) -> str {
+    let short = c.types.defs[id].variants[i].name
+    if may_borrow(c, id) {
+        return short.clone()
+    }
+    return "{c.types.defs[id].name}.{short}"
+}
+
+// A variant without parentheses. One that holds values stands for the function that creates it.
+pub fn variant_name(mut c: checker.Checker, mut f: scope.Scope, found: lookup.TypeName, i: int, want: int, span: source.Span) -> program.Value {
+    let id = found.id
+    let fields = c.types.defs[id].variants[i].fields.clone()
+    if fields.len() == 0 {
+        return variant(mut c, mut f, found, i, List[ast.Arg](), want, span)
+    }
+    // Numbers are copied either way, so the variant also fits where a function only reads them.
+    let wanted = lookup.wanted_modes(c, want)
+    var modes = List[ast.Mode]()
+    for at in 0..fields.len() {
+        if at < wanted.len() and wanted[at] == ast.Mode.Read and c.types.is_copy(fields[at]) {
+            modes.push(ast.Mode.Read)
+        } else {
+            modes.push(ast.Mode.Own)
+        }
+    }
+    let itself = c.types.named_itself(id)
+    let name = shown_variant(c, id, i)
+    let ty = c.types.add(types.Kind.Function(types.Function(external: false, modes: modes, params: fields.clone(), result: itself)))
+    let generics = c.types.defs[id].generics.clone()
+    var slots = found.slots(generics.len())
+    if want != types.ANY {
+        c.types.unify(ty, mut slots, want)
+    }
+    if c.types.def(want) >= 0 {
+        var list = List[str]()
+        for field in fields {
+            list.push(c.written(f.module, field))
+        }
+        let wrong = "`{name}` holds {written.counted(fields.len(), "value")}"
+        c.words("arguments", span, wrong, "write the value in parentheses: `{name}({list.join(", ")})`")
+        return c.failed(span)
+    }
+    if not calls.finish(mut c, f, slots, generics, span, name, "call it with a value") {
+        return c.failed(span)
+    }
+    return program.leaf(program.ValueKind.Constructor(i), c.types.replace(ty, slots), span)
+}
+
+// Creates an enum value.
+pub fn variant(mut c: checker.Checker, mut f: scope.Scope, found: lookup.TypeName, i: int, args: List[ast.Arg], want: int, span: source.Span) -> program.Value {
+    let id = found.id
+    let fields = c.types.defs[id].variants[i].fields.clone()
+    let generics = c.types.defs[id].generics.clone()
+    let name = shown_variant(c, id, i)
+    let borrowing = may_borrow(c, id)
+    let itself = c.types.named_itself(id)
+    var slots = found.slots(generics.len())
+    if want != types.ANY {
+        var trial = slots.clone()
+        if c.types.unify(itself, mut trial, want) {
+            slots = trial
+        }
+    }
+    var values = List[program.Value]()
+    if borrowing and fields.len() == 1 and args.len() == 0 and is_unit(mut c, fields[0], slots) {
+        c.types.unify(fields[0], mut slots, types.UNIT)
+        values.push(program.leaf(program.ValueKind.Unit, types.UNIT, span))
+    } else if fields.len() != args.len() {
+        var list = List[str]()
+        for field in fields {
+            let known = c.types.fill(field, slots)
+            if known == types.ANY {
+                list.push(c.written(f.module, field))
+            } else {
+                list.push(c.written(f.module, known))
+            }
+        }
+        var fix = "write `{name}`"
+        if fields.len() > 0 {
+            fix = "write `{name}({list.join(", ")})` with a value for each type"
+        }
+        c.words("arguments", span, "`{name}` holds {written.counted(fields.len(), "value")}, found {args.len()}", fix)
+        return calls.skip(mut c, mut f, args, span)
+    }
+    for at in 0..args.len() {
+        let tree = args[at].value
+        match args[at].name {
+            some(field_name) => {
+                let word = source.Span(file: span.file, start: field_name.span.start, end: tree.span.start)
+                c.change("one-form", field_name.span, "the values of a variant have no names", word, "")
+            }
+            none => {}
+        }
+        let wanted = c.types.fill(fields[at], slots)
+        var value = expressions.check(mut c, mut f, tree, wanted)
+        calls.fit(mut c, f, mut value, fields[at], mut slots)
+        if borrowing {
+            places.take_or_borrow(mut c, mut f, mut value)
+        } else {
+            places.take(mut c, mut f, mut value)
+        }
+        values.push(value)
+    }
+    let short = c.types.defs[id].variants[i].name
+    let fix = "write the types, such as `{c.types.defs[id].name}[{written.repeated("int", generics.len())}].{short}`"
+    if not calls.finish(mut c, f, slots, generics, span, name, fix) {
+        return c.failed(span)
+    }
+    var is_owned = true
+    for value in values {
+        is_owned = is_owned and (value.owned or c.types.is_copy(value.ty))
+    }
+    let ty = c.types.replace(itself, slots)
+    return program.Value(kind: program.ValueKind.Variant(i), parts: values, arms: List[program.Arm](), ty: ty, span: span, owned: is_owned)
+}
+
+// Whether a part of a variant is known to hold nothing, or not known at all.
+fn is_unit(mut c: checker.Checker, field: int, slots: List[int]) -> bool {
+    let ty = c.types.fill(field, slots)
+    return ty == types.UNIT or ty == types.ANY
+}

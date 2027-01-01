@@ -1,0 +1,171 @@
+// Characters as bytes (UTF-8) and as Windows wants them (UTF-16).
+
+use raw
+
+// Stands for what is no character: `�`.
+pub const REPLACEMENT = u32(65533)
+const ONE_UNIT = u32(65536)
+const FIRST_HALVES = u32(55296)
+const SECOND_HALVES = u32(56320)
+const HALVES_END = u32(57344)
+
+pub fn is_first_half(unit: u32) -> bool {
+    return unit >= FIRST_HALVES and unit < SECOND_HALVES
+}
+
+pub fn is_second_half(unit: u32) -> bool {
+    return unit >= SECOND_HALVES and unit < HALVES_END
+}
+
+// The character that two halves make.
+pub fn whole(first: u32, second: u32) -> u32 {
+    return ONE_UNIT + ((first - FIRST_HALVES) << 10) + (second - SECOND_HALVES)
+}
+
+// Adds a character in UTF-16.
+pub fn add_units(mut units: List[u16], code: u32) {
+    if code < ONE_UNIT {
+        units.push(u16(code))
+        return
+    }
+    let rest = code - ONE_UNIT
+    units.push(u16(FIRST_HALVES + (rest >> 10)))
+    units.push(u16(SECOND_HALVES + (rest & 1023)))
+}
+
+// How many bytes the character has that starts with this one. Only for valid texts.
+pub fn length(first: u8) -> int {
+    if first < 128 {
+        return 1
+    }
+    if first < 224 {
+        return 2
+    }
+    if first < 240 {
+        return 3
+    }
+    return 4
+}
+
+// The character at an address, in a valid text.
+pub fn code_at(address: u64) -> u32 {
+    let first = u32(raw.byte(address))
+    if first < 128 {
+        return first
+    }
+    let second = u32(raw.byte(address + 1)) & 63
+    if first < 224 {
+        return ((first & 31) << 6) | second
+    }
+    let third = u32(raw.byte(address + 2)) & 63
+    if first < 240 {
+        return ((first & 15) << 12) | (second << 6) | third
+    }
+    return ((first & 7) << 18) | (second << 12) | (third << 6) | (u32(raw.byte(address + 3)) & 63)
+}
+
+// Where the character starts that ends right before this address, in a valid text.
+pub fn before(address: u64) -> u64 {
+    var at = address - 1
+    while is_inside(raw.byte(at)) {
+        at -= 1
+    }
+    return at
+}
+
+// Whether the byte continues a character.
+pub fn is_inside(byte: u8) -> bool {
+    return byte >= 128 and byte < 192
+}
+
+// Writes a character and returns how many bytes it has.
+pub fn write(address: u64, code: u32) -> int {
+    if code < 128 {
+        raw.set(address, u8(code))
+        return 1
+    }
+    if code < 2048 {
+        raw.set(address, u8(192 | (code >> 6)))
+        raw.set(address + 1, u8(128 | (code & 63)))
+        return 2
+    }
+    if code < ONE_UNIT {
+        raw.set(address, u8(224 | (code >> 12)))
+        raw.set(address + 1, u8(128 | ((code >> 6) & 63)))
+        raw.set(address + 2, u8(128 | (code & 63)))
+        return 3
+    }
+    raw.set(address, u8(240 | (code >> 18)))
+    raw.set(address + 1, u8(128 | ((code >> 12) & 63)))
+    raw.set(address + 2, u8(128 | ((code >> 6) & 63)))
+    raw.set(address + 3, u8(128 | (code & 63)))
+    return 4
+}
+
+// The length of the character at `address`. Negative for bytes that are none: then so many of them belong together.
+pub fn check(address: u64, end: u64) -> int {
+    let first = raw.byte(address)
+    if first < 128 {
+        return 1
+    }
+    if first < 194 or first > 244 {
+        return -1
+    }
+    // The second byte is limited, so that every character has only one form, and halves and numbers above the last
+    // character are none.
+    var low = u8(128)
+    var high = u8(191)
+    if first == 224 {
+        low = 160
+    } else if first == 237 {
+        high = 159
+    } else if first == 240 {
+        low = 144
+    } else if first == 244 {
+        high = 143
+    }
+    let wanted = length(first)
+    for i in 1..wanted {
+        if address + u64(i) >= end {
+            return -i
+        }
+        let byte = raw.byte(address + u64(i))
+        if byte < low or byte > high {
+            return -i
+        }
+        low = 128
+        high = 191
+    }
+    return wanted
+}
+
+// A bit in each of 8 bytes that is only set outside of ASCII.
+const HIGH_BITS = u64(9259542123273814144)
+
+// Where the first byte is that isn't ASCII.
+pub fn skip_ascii(address: u64, end: u64) -> u64 {
+    var at = address
+    while at + 8 <= end and (raw.word(at) & HIGH_BITS) == 0 {
+        at += 8
+    }
+    while at < end and raw.byte(at) < 128 {
+        at += 1
+    }
+    return at
+}
+
+pub fn is_valid(bytes: u64, count: int) -> bool {
+    let end = bytes + u64(count)
+    var at = skip_ascii(bytes, end)
+    while at < end {
+        let size = check(at, end)
+        if size < 0 {
+            return false
+        }
+        at += u64(size)
+        if at < end and raw.byte(at) < 128 {
+            at = skip_ascii(at, end)
+        }
+    }
+    return true
+}

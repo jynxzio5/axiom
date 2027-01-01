@@ -162,11 +162,21 @@ fn main() {
     print("{answer(http.get("/?name=Test")).text()}")
     print("{answer(http.get("/nothing")).status}")
 
-    // A silent connection doesn't stop the server from stopping.
+    // Silent connections don't stop the server from stopping. This one has asked something, so the server knows it.
     let silent = net.connect("localhost", web.port()).expect("it is running")
+    silent.write_text("HEAD / HTTP/1.1\r\nHost: here\r\n\r\n").expect("it listens")
+    while silent.read_line().expect("an answer").unwrap_or("") != "" {
+    }
+    // Windows cuts this one off if the server hasn't picked it up yet.
+    let new = net.connect("localhost", web.port()).expect("it is running")
     web.stop()
     web.wait()
     print("{silent.read().expect("an end").len()}")
+    match new.read() {
+        ok(bytes) => print("{bytes.len()}")
+        err(net.Error.Closed(_)) => print("0")
+        err(e) => print("{e}")
+    }
     match net.connect("localhost", web.port()) {
         ok(_) => print("still there")
         err(_) => print("gone")

@@ -1,0 +1,328 @@
+// Explains values of the wrong type, with the most exact fix there is.
+
+use check.checker
+use check.hints
+use check.interfaces
+use check.matches
+use check.program
+use check.scope
+use check.suggestions
+use check.types
+use diagnostics.report
+use diagnostics.source
+use syntax.ast
+
+// A value as it stands in a text: `{x}`, or the content of a literal text.
+pub fn piece(c: checker.Checker, value: program.Value) -> str {
+    let text = c.text(value.span)
+    let is_text = match value.kind {
+        program.ValueKind.Text(_) => true
+        program.ValueKind.Join => true
+        _ => false
+    }
+    if is_text and text.starts_with("\"") {
+        return text[1..text.len() - 1].clone()
+    }
+    return "{{{text}}}"
+}
+
+// Advice for something that a type of the library doesn't have, or an empty text. See `hints.ax`.
+pub fn advice(c: checker.Checker, ty: int, what: str, text: str) -> str {
+    let id = c.types.def(ty)
+    if id < 0 or not c.types.defs[id].library {
+        return ""
+    }
+    return hints.advice(c.types.defs[id].name, what, text)
+}
+
+// The same type, or the same one with parts that aren't known yet.
+fn same_kind(c: checker.Checker, a: int, b: int) -> bool {
+    return a == b or c.types.def(a) >= 0 and c.types.def(a) == c.types.def(b)
+}
+
+fn is_whole_literal(value: program.Value) -> bool {
+    return match value.kind {
+        program.ValueKind.Int(_) => true
+        _ => false
+    }
+}
+
+// Reports a value of the wrong type.
+pub fn report_it(mut c: checker.Checker, f: scope.Scope, value: program.Value, want: int) {
+    let ty = value.ty
+    let span = value.span
+    let wrong = "expected {c.a(f.module, want)}, found {c.a(f.module, ty)}"
+    if c.types.def(ty) == c.types.entry {
+        let args = c.types.arguments(ty)
+        for i in 0..args.len() {
+            if c.types.fits(want, args[i]) {
+                c.change("type-mismatch", span, wrong, span.after(), [".key", ".value"][i].clone())
+                return
+            }
+        }
+    }
+    let wanted_value = c.types.inside_result(want)
+    let found_value = c.types.inside_result(ty)
+    if wanted_value != types.ANY and found_value != types.ANY and c.types.fits(wanted_value, found_value) {
+        let failure = c.types.failure(ty)
+        let change = conversion(mut c, f, failure, c.types.failure(want))
+        if change != "" {
+            let message = report.change("type-mismatch", span, wrong, span.after(), change)
+            c.error(with_use(c, f, message, failure))
+            return
+        }
+    }
+    let text = exact(mut c, f, value, want)
+    if text != "" {
+        c.change("type-mismatch", span, wrong, span, text)
+        return
+    }
+    in_words(mut c, f, value, want, wrong)
+}
+
+// The text that puts the value right, or an empty one.
+fn exact(mut c: checker.Checker, f: scope.Scope, value: program.Value, want: int) -> str {
+    let ty = value.ty
+    let text = c.text(value.span).clone()
+    let bytes = c.types.list(types.U8)
+    if types.is_float(want) and is_whole_literal(value) {
+        return "{text}.0"
+    }
+    if types.is_number(want) and types.is_number(ty) {
+        return "{c.written(f.module, want)}({text})"
+    }
+    if want == types.STR and ty == bytes {
+        return ""
+    }
+    if want == bytes and ty == types.STR {
+        return "{text}.bytes()"
+    }
+    if want == types.STR and interfaces.satisfies(mut c, ty, c.prelude_interface("Show"), f.generics) {
+        return "\"{piece(c, value)}\""
+    }
+    if want == types.BOOL and types.is_int(ty) {
+        return "{text} != 0"
+    }
+    let item = c.types.item(want)
+    if item != types.ANY and same_kind(c, item, ty) {
+        return "[{text}]"
+    }
+    let around = wrapper(mut c, f, want, ty)
+    if around != "" {
+        return "{around}({text})"
+    }
+    let inside = c.types.inside_option(want)
+    if inside != types.ANY and c.types.fits(inside, ty) {
+        return "some({text})"
+    }
+    let good = c.types.inside_result(want)
+    if good != types.ANY and c.types.fits(good, ty) {
+        return "ok({text})"
+    }
+    let bad = c.types.failure(want)
+    if bad != types.ANY and c.types.fits(bad, ty) {
+        return "err({text})"
+    }
+    return ""
+}
+
+fn in_words(mut c: checker.Checker, f: scope.Scope, value: program.Value, want: int, wrong: str) {
+    let ty = value.ty
+    let span = value.span
+    let text = c.text(span).clone()
+    if want == types.STR and c.types.item(ty) != types.ANY {
+        c.words("type-mismatch", span, wrong.clone(), "read the bytes as text with `unicode.repair({text})` from `std.unicode`")
+        return
+    }
+    let inside = content(c, ty)
+    if inside != types.ANY and c.types.fits(want, inside) {
+        if passes_on(c, f, ty) {
+            c.change("type-mismatch", span, wrong.clone(), span.after(), "?")
+        } else {
+            c.words("type-mismatch", span, wrong.clone(), "take the value out with `match`, or give a fallback with `.unwrap_or(...)`")
+        }
+        return
+    }
+    let is_literal = match value.kind {
+        program.ValueKind.Text(_) => true
+        _ => false
+    }
+    if (want == types.INT or want == types.FLOAT) and ty == types.STR and not is_literal {
+        let method = match want {
+            types.FLOAT => "parse_float"
+            _ => "parse_int"
+        }
+        c.words("type-mismatch", span, wrong.clone(), "write `{text}.{method}()`, which gives a `Result` because the text may not be a number")
+        return
+    }
+    let signature = fitting_signature(c, f, value, want)
+    if signature != "" {
+        c.words("type-mismatch", span, wrong.clone(), "declare it as `{signature}`")
+        return
+    }
+    let is_function = match c.types.kinds[ty] {
+        types.Kind.Function(_) => true
+        _ => false
+    }
+    let variant = first_variant(c, f, want)
+    if is_function and variant != "" {
+        c.words("type-mismatch", span, wrong.clone(), "write the value itself here instead of a function, such as `{variant}`")
+        return
+    }
+    c.words("type-mismatch", span, wrong.clone(), "use a value of type `{c.written(f.module, want)}` here")
+}
+
+// What an `Option` or `Result` holds, or `ANY`.
+pub fn content(c: checker.Checker, ty: int) -> int {
+    let inside = c.types.inside_option(ty)
+    if inside != types.ANY {
+        return inside
+    }
+    return c.types.inside_result(ty)
+}
+
+// Whether `?` can pass on what is missing from this `Option` or `Result`.
+fn passes_on(c: checker.Checker, f: scope.Scope, ty: int) -> bool {
+    let failure = c.types.failure(ty)
+    if failure != types.ANY {
+        return c.types.failure(f.result) == failure
+    }
+    return c.types.inside_option(f.result) != types.ANY
+}
+
+// The variant of an enum that holds just a value of this type, or an empty text: `json.Value.Text` for a `str`.
+fn wrapper(mut c: checker.Checker, f: scope.Scope, want: int, inner: int) -> str {
+    let id = c.types.def(want)
+    if id < 0 or not c.types.defs[id].is_enum {
+        return ""
+    }
+    var only = -1
+    for i in 0..c.types.defs[id].variants.len() {
+        let fields = c.types.fields(want, i)
+        if fields.len() == 1 and fields[0] == inner {
+            if only >= 0 {
+                return ""
+            }
+            only = i
+        }
+    }
+    if only < 0 {
+        return ""
+    }
+    return matches.variant_text(c, f.module, id, only)
+}
+
+fn first_variant(c: checker.Checker, f: scope.Scope, ty: int) -> str {
+    let id = c.types.def(ty)
+    if id < 0 or c.types.defs[id].variants.len() == 0 {
+        return ""
+    }
+    return matches.variant_text(c, f.module, id, 0)
+}
+
+// What turns one error into another when that is clear, or an empty text: `.map_err(...)`.
+pub fn conversion(mut c: checker.Checker, f: scope.Scope, found: int, want: int) -> str {
+    let around = wrapper(mut c, f, want, found)
+    if around != "" {
+        return ".map_err({around})"
+    }
+    if want != types.STR or not interfaces.satisfies(mut c, found, c.prelude_interface("Show"), f.generics) {
+        return ""
+    }
+    for name in ["e", "error", "e2"] {
+        if f.find(name) < 0 {
+            return ".map_err(fn(own {name}: {c.written(f.module, found)}) -> str {{ return \"{{{name}}}\" }})"
+        }
+    }
+    return ""
+}
+
+// Adds the line with `use` that a fix needs when it names this type.
+pub fn with_use(c: checker.Checker, f: scope.Scope, own message: report.Message, ty: int) -> report.Message {
+    let module = c.unused_module(f.module, ty)
+    if module == "" {
+        return message
+    }
+    let top = source.Span(file: message.span.file, start: 0, end: 0)
+    return message.edit(top, "use std.{module}\n")
+}
+
+// How a function has to be declared so that it fits where it is passed to, or an empty text.
+fn fitting_signature(c: checker.Checker, f: scope.Scope, value: program.Value, want: int) -> str {
+    let id = match value.kind {
+        program.ValueKind.Function(id, _) => id
+        _ => return ""
+    }
+    let function = c.program.functions[id]
+    match c.types.kinds[want] {
+        types.Kind.Function(wanted) => {
+            if function.module != f.module or wanted.external {
+                return ""
+            }
+            var params = List[str]()
+            for i in 0..wanted.params.len() {
+                let ty = wanted.params[i]
+                if c.types.has_error(ty) {
+                    return ""
+                }
+                var name = "value{i + 1}"
+                if i < function.params.len() {
+                    name = function.params[i].name.clone()
+                } else if c.types.def(ty) >= 0 {
+                    name = c.types.defs[c.types.def(ty)].name.to_lower()
+                }
+                params.push("{types.mode_word(wanted.modes[i])}{name}: {c.written(f.module, ty)}")
+            }
+            var result = ""
+            if wanted.result != types.UNIT {
+                result = " -> {c.written(f.module, wanted.result)}"
+            }
+            return "fn {function.name}({params.join(", ")}){result}"
+        }
+        _ => return ""
+    }
+}
+
+// The message for a member that isn't there, when it belongs to what is inside the `Option` or `Result`, or to what
+// comes out of a request after it was sent. Otherwise `none`.
+pub fn inside(c: checker.Checker, f: scope.Scope, value: program.Value, name: ast.Name, wrong: str) -> Option[report.Message] {
+    let held = content(c, value.ty)
+    if held != types.ANY {
+        var own_names = List[str]()
+        for method in interfaces.methods_of(c, value.ty, f.generics) {
+            own_names.push(method.name.clone())
+        }
+        if suggestions.closest(name.text, own_names) != "" or name.text == "unwrap" or not has_member(c, f, held, name.text) {
+            return none
+        }
+        if passes_on(c, f, value.ty) {
+            return some(report.change("unknown-name", name.span, wrong.clone(), value.span.after(), "?"))
+        }
+        return some(report.words("unknown-name", name.span, wrong.clone(), "take the value out first: with `match`, `.unwrap_or(...)` or `.expect(...)`"))
+    }
+    let id = c.types.def(value.ty)
+    if id < 0 or not c.types.defs[id].library or c.types.defs[id].name != "Request" {
+        return none
+    }
+    if not ["expect", "unwrap", "unwrap_or", "map_err", "?"].contains(name.text) {
+        return none
+    }
+    return some(report.change("unknown-name", name.span, wrong.clone(), value.span.after(), ".send()"))
+}
+
+// Whether the code here can use something with about this name of a type.
+fn has_member(c: checker.Checker, f: scope.Scope, ty: int, name: str) -> bool {
+    var known = List[str]()
+    for method in interfaces.visible_methods(c, f, ty) {
+        known.push(method.name.clone())
+    }
+    let id = c.types.def(ty)
+    if id >= 0 {
+        for field in c.types.defs[id].fields {
+            if field.public or c.same_module(f.module, c.types.defs[id].module) {
+                known.push(field.name.clone())
+            }
+        }
+    }
+    return suggestions.closest(name, known) != ""
+}

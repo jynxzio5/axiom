@@ -436,7 +436,7 @@ impl FunctionChecker<'_, '_> {
                 Diagnostic::new("unknown-name", span, "a closure can't use itself, it is only finished after its `}`", format!("declare `fn {name}(...)` outside of this function, with what it needs as parameters"))
             }
             "self" => Diagnostic::new("unknown-name", span, wrong, "only functions inside a type with `self` as their first parameter have it"),
-            _ if crate::library::module(name).is_some() => {
+            _ if crate::library::public_modules().any(|m| m == name) => {
                 let top = Span { start: 0, end: 0, ..span };
                 Diagnostic::with_edit("unknown-name", span, wrong, top, format!("use std.{name}\n"))
             }

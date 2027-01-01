@@ -1,0 +1,112 @@
+// Writes the functions of a program, and small functions around others.
+
+use check.program
+use check.types
+use codegen.builtins
+use codegen.calls
+use codegen.cleanup
+use codegen.generator
+use codegen.statements
+use codegen.writer
+use syntax.ast
+
+// Writes a function of the program.
+pub fn instance(mut g: generator.Generator, id: int, args: List[int], body: program.Body, symbol: str) {
+    var f = writer.new_writer(args.clone(), g.types.replace(g.functions[id].result, args))
+    prepare(mut g, mut f, body)
+    if g.in_library(id) {
+        f.hidden = "%place"
+    }
+    let params = g.fill(g.functions[id].params.clone(), args)
+    whole(mut g, mut f, symbol, params, body.block)
+}
+
+// Makes the variables of a body known.
+pub fn prepare(mut g: generator.Generator, mut f: writer.Writer, body: program.Body) {
+    for local in body.locals {
+        let ty = f.ty(mut g, local.ty)
+        f.places.push(writer.Place(at: "", flag: "", ty: ty, kind: local.kind, moved: local.moved))
+    }
+}
+
+// Writes a function from its parameters to its end. The parameters are its first variables.
+pub fn whole(mut g: generator.Generator, mut f: writer.Writer, symbol: str, params: List[generator.Param], block: List[program.Statement]) {
+    for i in 0..params.len() {
+        let value = "%p{i}"
+        if params[i].mode == ast.Mode.Mut or not g.is_scalar(params[i].ty) {
+            f.places[i].at = value
+        } else {
+            let slot = f.slot(mut g, params[i].ty)
+            f.store(mut g, params[i].ty, value, slot)
+            f.places[i].at = slot
+        }
+        if params[i].mode == ast.Mode.Own {
+            cleanup.own_local(mut g, mut f, i)
+        }
+    }
+    statements.all(mut g, mut f, block)
+    if f.result == types.UNIT {
+        cleanup.leave(mut g, mut f, 0)
+        f.end("ret void")
+    } else {
+        f.end("unreachable")
+    }
+    f.finish(mut g, symbol, params)
+}
+
+// A function that builds an enum value, such as `AppError.NotFound` used as a value.
+pub fn constructor(mut g: generator.Generator, ty: int, variant: int, symbol: str) {
+    var f = writer.new_writer(List[int](), ty)
+    f.hidden = "%env"
+    let parts = g.parts_of(ty, variant)
+    var params = List[generator.Param]()
+    for part in parts {
+        params.push(generator.Param(mode: ast.Mode.Own, ty: part.ty))
+    }
+    if g.is_nullable(ty) {
+        f.end("ret ptr %p0")
+    } else {
+        f.line("store i32 {variant}, ptr %out")
+        for i in 0..parts.len() {
+            let at = f.offset("%out", parts[i].offset)
+            f.store(mut g, parts[i].ty, "%p{i}", at)
+        }
+        f.end("ret void")
+    }
+    f.finish(mut g, symbol, params)
+}
+
+// A function with a name as it is called through a value. Library functions also get the place of the call.
+pub fn plain(mut g: generator.Generator, id: int, args: List[int], symbol: str) {
+    let params = g.fill(g.functions[id].params.clone(), args)
+    let result = g.types.replace(g.functions[id].result, args)
+    let name = g.functions[id].name.clone()
+    var f = writer.new_writer(args.clone(), result)
+    f.hidden = "%env"
+    var values = List[str]()
+    for i in 0..params.len() {
+        values.push("%p{i}")
+    }
+    var place = g.message("a call of `{name}` through a variable")
+    let scalar = g.scalar(result)
+    var out = ""
+    if scalar == "" {
+        out = "%out"
+    }
+    var value = ""
+    if g.functions[id].kind == program.FunctionKind.Builtin {
+        value = builtins.call(mut g, mut f, name, args, params, values, result, out, place)
+    } else {
+        let function = g.instance(id, args)
+        if not g.in_library(id) {
+            place = ""
+        }
+        value = calls.symbol(mut g, mut f, function, params, values, result, out, place)
+    }
+    if scalar != "" and result != types.UNIT {
+        f.end("ret {scalar} {value}")
+    } else {
+        f.end("ret void")
+    }
+    f.finish(mut g, symbol, params)
+}

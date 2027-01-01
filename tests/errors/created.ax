@@ -1,0 +1,108 @@
+// Values that are created or used wrong.
+use std.fs
+
+struct User {
+    name: str
+    age: int
+}
+
+struct Pair[A, B] {
+    first: Option[A]
+    second: Option[B]
+}
+
+enum Shape {
+    Circle(float)
+    Rect(float, float)
+    Empty
+}
+
+enum Tree[T] {
+    Leaf
+    Branch(List[T])
+}
+
+enum Wrapped {
+    Number(int)
+    Failed(fs.Error)
+}
+
+fn take(shape: Shape) {
+}
+
+fn wrapped(value: Wrapped) {
+}
+
+fn read(path: str) -> Result[str, str] {
+    let text = fs.read_text(path)?
+    return fs.read_text(text)
+}
+
+fn read_wrapped(path: str) -> Result[str, Wrapped] {
+    return ok(fs.read_text(path)?)
+}
+
+fn read_other(path: str) -> Result[str, int] {
+    return ok(fs.read_text(path)?)
+}
+
+fn first(list: List[int]) -> Option[int] {
+    return list.get(0)
+}
+
+fn main() {
+    let user = User(name: "Ada", name: "Bob", age: 3)
+    let empty = User()
+    let order = User("Ada", 3)
+    let one = User("Ada")
+    let wrong = User(nam: "Ada", age: "3", size: 1)
+    let pair = Pair(first: none, second: some(1))
+    let circle = Shape.Circle
+    let rect = Shape.Rect(1.0)
+    let shape = Shape(1)
+    let named = Shape.Circle(radius: 1.0)
+    let nothing = Shape.Empty(1)
+    let leaf = Tree.Leaf
+    take(Shape.Circle)
+    take(Circle(1.0))
+    take(Shape.Triangle)
+    take(Shape.Unrelated)
+    take(1.5)
+    wrapped(5)
+    wrapped("text")
+    let list = []
+    let lists = [[1], [2.5]]
+    let letter = "text"[0]
+    let part = 5[0..1]
+    let item = user[0]
+    let two = [1, 2][0, 1]
+    let kind = List[int]
+    let held = List(1)
+    let pool = Pool()
+    let map = Map()
+    let map2 = Map[str, int](1)
+    let list2 = List[int](1)
+    let id = Id[int]()
+    let word = str(5)
+    let nothing2 = str()
+    let yes = int(true)
+    let number = int("5")
+    let number2 = float("5")
+    let number3 = int(user)
+    let number4 = int(1, 2)
+    let type_name = User
+    let field = User.name
+    let text = int.parse("5")
+    let weird = List[5]()
+    let maybe = some
+    let none_given = some()
+    let too_many = ok(1, 2)
+    let index = [1, 2][1.5]
+    let big = u8(1) + 300
+    let low = -129 + i8(1)
+    let unsigned = -u8(5)
+    let minus = -"text"
+    let not_bool = not 5
+    let lone = first([1]) + 1
+    print("{user} {main} {first([1])}")
+}

@@ -1,0 +1,66 @@
+error[constant] constants.ax:2:15-2:24
+const FIRST = SECOND + 1
+              ^^^^^^^^^^
+wrong: the value of `FIRST` depends on itself
+fix: give it a value that doesn't use it
+
+error[constant] constants.ax:4:16-4:24
+const CALLED = compute()
+               ^^^^^^^^^
+wrong: a constant's value must be known before the program runs
+fix: use numbers, texts without `{ }`, `true`, `false`, other constants and operators; for everything else write a function
+
+error[constant] constants.ax:5:14-5:24
+const NAME = "a {FIRST}"
+             ^^^^^^^^^^^
+wrong: a constant's value must be known before the program runs
+fix: use numbers, texts without `{ }`, `true`, `false`, other constants and operators; for everything else write a function
+
+error[number] constants.ax:8:17-8:19
+const BYTE = u8(300)
+                ^^^
+wrong: 300 doesn't fit into `u8`, which goes from 0 to 255
+fix: use a smaller number or a larger type
+
+error[type-mismatch] constants.ax:11:15-11:19
+const WRONG = -true
+              ^^^^^
+wrong: a `bool` can't be negative
+fix: use a number here
+
+error[naming] constants.ax:12:7-12:11
+const small = 1
+      ^^^^^
+wrong: a constant's name is written in capitals
+fix: replace 12:7-12:11 with `SMALL`
+
+error[pattern] constants.ax:20:9-20:12
+        HALF => print("half")
+        ^^^^
+wrong: the value of `HALF` can't be a pattern
+fix: compare with `==` and `if` instead
+
+error[pattern] constants.ax:26:9-26:15
+        DIVIDED => print("?")
+        ^^^^^^^
+wrong: the value of `DIVIDED` can't be a pattern
+fix: compare with `==` and `if` instead
+
+error[type-mismatch] constants.ax:28:9-28:12
+        HALF => print("half")
+        ^^^^
+wrong: this is the constant `HALF`, a `float`, but the value is an `int`
+fix: write a pattern that fits the value, or `_`
+
+error[unknown-name] constants.ax:29:9-29:12
+        TENN => print("?")
+        ^^^^
+wrong: there is no constant `TENN` here
+fix: replace 29:9-29:12 with `TEN`
+
+error[unknown-name] constants.ax:30:9-30:17
+        UNRELATED => print("?")
+        ^^^^^^^^^
+wrong: there is no constant `UNRELATED` here
+fix: declare it at the top of the file: `const UNRELATED = ...`
+

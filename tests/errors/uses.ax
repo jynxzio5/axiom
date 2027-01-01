@@ -1,0 +1,29 @@
+// Modules of the program, and what they keep to themselves.
+use parts.shapes
+use parts.inner.shapes
+use parts.shapes
+use parts.shapes as figures
+use std.fs as files
+use std.zzz
+use std.net.tls
+use json
+use nowhere.at_all
+
+fn main() {
+    let shape = shapes.circle(2.0)
+    print("{shape.color} {shape.area()} {shape.radious} {shape.volume}")
+    let other = shapes.Circle(radius: 1.0, color: "blue")
+    print("{shapes.hidden()} {shapes.SMALL} {shapes.Large} {shapes.nothing_like_it}")
+    let kind = shapes.Round(3)
+    match kind {
+        shapes.Kind.Round(size) => print("{size}")
+        shapes.Kind.Oval => print("oval")
+    }
+    match 10 {
+        shapes.LARGE => print("large")
+        shapes.SMALL => print("small")
+        LARGE => print("?")
+        _ => print("other")
+    }
+    print("{other.radius}")
+}

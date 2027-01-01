@@ -84,8 +84,7 @@ impl Open {
             let inside = shown(file.strip_prefix(root).unwrap_or(file));
             let Some(module) = axiom_check::library_module_at(&inside) else { continue };
             if inside == path || root.join(axiom_check::PRELUDE_PATH).is_file() {
-                // The parts of a package are reached through the package.
-                let public = module.split('.').next().unwrap_or(module);
+                let public = axiom_check::way_to_library_module(module);
                 let used_as = if inside == axiom_check::PRELUDE_PATH { String::new() } else { format!("std.{public}") };
                 return Open { root: root.to_path_buf(), path: inside, used_as: Some(used_as), library: true, files };
             }

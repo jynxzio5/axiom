@@ -1,0 +1,152 @@
+// Pools: values with an id that stays valid until they are removed.
+
+use codegen.generator
+use codegen.helpers
+use codegen.layout
+use codegen.writer
+use diagnostics.source
+
+// Where a pool counts its values.
+const COUNT = 24
+
+// A loop over the values of a pool, see `each`.
+pub struct Slots {
+    pub generation: str
+    // The address of the value.
+    pub value: str
+    pub counting: writer.Counting
+    after: str
+}
+
+// What follows is done for every value in a pool, until `each_on`.
+pub fn each(mut g: generator.Generator, mut f: writer.Writer, pool: str, item: int) -> Slots {
+    let slot = g.slot(item)
+    let slots = f.load_pointer(pool)
+    let len = f.load_i64(pool, layout.LEN)
+    let counting = f.count("0", len)
+    let at = f.item(slots, counting.i, slot.size)
+    let generation = f.value("load i32, ptr {at}")
+    // The slots in use have odd numbers.
+    let odd = f.value("trunc i32 {generation} to i1")
+    let after = f.when(odd)
+    let value = f.offset(at, slot.offset)
+    return Slots(generation: generation, value: value, counting: counting, after: after)
+}
+
+pub fn each_on(mut f: writer.Writer, slots: Slots) {
+    f.start(slots.after)
+    f.count_on(slots.counting)
+}
+
+fn make_id(mut f: writer.Writer, index: str, generation: str) -> str {
+    let wide = f.value("zext i32 {generation} to i64")
+    let high = f.value("shl i64 {wide}, 32")
+    return f.value("or i64 {high}, {index}")
+}
+
+fn has(mut g: generator.Generator, mut f: writer.Writer, pool: str, size: int, id: str) -> str {
+    g.declare("ax_pool_contains", "zeroext i1", "ptr, i64, i64")
+    return f.value("call zeroext i1 @ax_pool_contains(ptr {pool}, i64 {size}, i64 {id})")
+}
+
+pub fn write_copy(mut g: generator.Generator, mut f: writer.Writer, ty: int, item: int) {
+    f.store(mut g, ty, "%p1", "%p0")
+    let slots = f.load_pointer("%p1")
+    let cap = f.load_i64("%p1", layout.CAP)
+    let slot = g.slot(item)
+    let some_slots = f.value("icmp ne i64 {cap}, 0")
+    let after = f.when(some_slots)
+    let bytes = f.value("mul i64 {cap}, {slot.size}")
+    let new = f.allocate(mut g, bytes)
+    f.line("store ptr {new}, ptr %p0")
+    f.copy_bytes(mut g, new, slots, bytes)
+    if g.owns_memory(item) {
+        // Ids keep working in the copy, every value gets its own memory.
+        let old = each(mut g, mut f, "%p1", item)
+        let at = f.item(new, old.counting.i, slot.size)
+        let to = f.offset(at, slot.offset)
+        helpers.copy(mut g, mut f, item, old.value, to)
+        each_on(mut f, old)
+    }
+    f.start(after)
+}
+
+// Two pools are equal when they have the same ids with the same values: as many, and each one is in the other pool too.
+pub fn write_equal(mut g: generator.Generator, mut f: writer.Writer, item: int) {
+    let a = f.load_i64("%p0", COUNT)
+    let b = f.load_i64("%p1", COUNT)
+    let different = f.value("icmp ne i64 {a}, {b}")
+    helpers.differ_if(mut f, different)
+    let slot = g.slot(item)
+    let first = each(mut g, mut f, "%p0", item)
+    let id = make_id(mut f, first.counting.i, first.generation)
+    let there = has(mut g, mut f, "%p1", slot.size, id)
+    let missing = f.value("xor i1 {there}, true")
+    helpers.differ_if(mut f, missing)
+    let slots = f.load_pointer("%p1")
+    let at = f.item(slots, first.counting.i, slot.size)
+    let other = f.offset(at, slot.offset)
+    helpers.equal_at(mut g, mut f, item, first.value, other)
+    each_on(mut f, first)
+}
+
+// The address of the value an id stands for; stops the program if it was removed.
+fn value_at(mut g: generator.Generator, mut f: writer.Writer, pool: str, id: str, item: int, place: str) -> str {
+    let slot = g.slot(item)
+    let there = has(mut g, mut f, pool, slot.size, id)
+    let missing = f.value("xor i1 {there}, true")
+    let message = g.message("this id is outdated, its value was removed from the pool")
+    f.stop_if_at(mut g, missing, message, place)
+    return slot_of(mut f, pool, id, slot)
+}
+
+fn slot_of(mut f: writer.Writer, pool: str, id: str, slot: layout.Slot) -> str {
+    let index = f.value("and i64 {id}, 4294967295")
+    let slots = f.load_pointer(pool)
+    let at = f.item(slots, index, slot.size)
+    return f.offset(at, slot.offset)
+}
+
+// The address behind `pool[id]`.
+pub fn item(mut g: generator.Generator, mut f: writer.Writer, pool: str, id: str, item_ty: int, span: source.Span) -> str {
+    let place = f.place_of(mut g, span)
+    return value_at(mut g, mut f, pool, id, item_ty, place)
+}
+
+pub fn method(mut g: generator.Generator, mut f: writer.Writer, name: str, item_ty: int, values: List[str], out: str, place: str) -> str {
+    let pool = values[0].clone()
+    let slot = g.slot(item_ty)
+    match name {
+        "len" => return f.load_i64(pool, COUNT)
+        "contains" => return has(mut g, mut f, pool, slot.size, values[1])
+        "add" => {
+            g.declare("ax_pool_add", "i64", "ptr, i64")
+            let id = f.value("call i64 @ax_pool_add(ptr {pool}, i64 {slot.size})")
+            let at = slot_of(mut f, pool, id, slot)
+            f.store(mut g, item_ty, values[1], at)
+            return id
+        }
+        "remove" => {
+            let at = value_at(mut g, mut f, pool, values[1], item_ty, place)
+            let removed = hand_over(mut g, mut f, item_ty, at, out)
+            g.declare("ax_pool_remove", "void", "ptr, i64, i64")
+            f.line("call void @ax_pool_remove(ptr {pool}, i64 {slot.size}, i64 {values[1]})")
+            return removed
+        }
+        "ids" => {
+            g.declare("ax_pool_ids", "void", "ptr, ptr, i64")
+            f.line("call void @ax_pool_ids(ptr {out}, ptr {pool}, i64 {slot.size})")
+            return ""
+        }
+        _ => panic("the compiler doesn't know Pool.{name}")
+    }
+}
+
+// Hands a value in memory to the caller: in a register, or copied to `out`.
+pub fn hand_over(mut g: generator.Generator, mut f: writer.Writer, ty: int, at: str, out: str) -> str {
+    let value = f.load(g, ty, at)
+    if out != "" and not g.is_scalar(ty) {
+        f.store(mut g, ty, value, out)
+    }
+    return value
+}

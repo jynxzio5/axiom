@@ -1,0 +1,79 @@
+// More values, names and results in the wrong place.
+enum Color {
+    Red
+    Mixed(int)
+}
+
+struct Point {
+    x: int
+}
+
+fn free(n: int) {
+    print("{self} {n}")
+}
+
+fn empty() -> int {
+    return
+}
+
+fn by_cases(color: Color) -> int {
+    match color {
+        Color.Red => 1
+        Color.Mixed(n) => n
+    }
+}
+
+fn give(list: List[int]) -> List[int] {
+    return list
+}
+
+fn silent() {
+}
+
+fn main() {
+    let free = 5
+    free(1)
+    let BigName = 6
+    let nothing = silent()
+    let point = Point(x: 1)
+    let twice = point * point
+    print("{twice} {BigName} {nothing}")
+}
+
+fn second() {
+    let point = Point(x: 1)
+    print("{point * point} {point - point}")
+    let maybe = [1, 2].get(0)
+    let sum = 1 + maybe
+    take(maybe)
+    for p in own [point] {
+        print("{p.x}")
+    }
+    let color = Color.Red
+    match color {
+        Red => print("red")
+        _ => print("other")
+    }
+    match color {
+        red => print("red")
+    }
+    let double = fn(n: int) -> int { return n * 2 }
+    double.run(1)
+    match 5 {
+        Color.Red => print("red")
+        _ => print("other")
+    }
+    5.double()
+    for p in [point] {
+        p = Point(x: 2)
+        p.x = 3
+    }
+    for n in [1] {
+        n = 2
+    }
+    [int]
+    let kind = [int]
+}
+
+fn take(n: int) {
+}

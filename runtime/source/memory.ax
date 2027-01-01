@@ -1,0 +1,427 @@
+// Memory.
+//
+// Whoever frees a block says how large it is, so nothing stands in front of it. Small blocks come in 44 sizes. Every
+// thread keeps the free ones of each size in a list of its own and needs no lock for them. When it has collected too many,
+// it gives a whole batch to all threads, so that memory also finds its way back when one thread only creates and another
+// one only frees. Large blocks are left to Windows.
+//
+// With `AXIOM_CHECK_MEMORY=1` the program reports what was never freed, freed twice or used after it was freed; the tests
+// run every program like that.
+
+use local
+use panics
+use raw
+use system
+use utf8
+
+// Every block starts at a multiple of this.
+const STEP = u64(16)
+// Up to here there is a size for every step, and from there on four sizes until it has doubled.
+const FINE = u64(256)
+// 32 KB and `EXTRA`.
+const LARGEST = u64(32832)
+// Blocks from 1 KB on are this much larger than a round number. At distances of exactly 4096 bytes, the same positions of
+// many blocks would push each other out of the processor's cache.
+const EXTRA = u64(64)
+const WITH_EXTRA = u64(896)
+const SIZES = u64(44)
+// A batch has about this many bytes ...
+const BATCH = u64(16384)
+// ... but never more blocks than this, and never fewer than two.
+const MOST_IN_BATCH = u64(256)
+const SMALLEST_REGION = u64(65536)
+const LARGEST_REGION = u64(4194304)
+
+// A thread's free blocks of one size. A free block starts with the address of the next one, and the first block of a batch
+// for all threads has the address of the next batch behind it.
+struct Bin {
+    free: u64
+    // A whole batch, or 0.
+    spare: u64
+    // At least as many as there are in `free`.
+    count: u32
+    // How many make a batch.
+    batch: u32
+}
+
+const BIN = u64(24)
+// What the bins of a thread need, and what all threads share: for each size the first batch and a lock.
+pub const FOR_A_THREAD = SIZES * BIN
+pub const FOR_ALL_THREADS = SIZES * 16
+
+struct Shared {
+    batches: u64
+    // How much memory Windows gave for small blocks.
+    taken: u64
+}
+
+fn bin_at(here: u64, bin: u64) -> List[Bin] {
+    return raw.view(here + bin * BIN, 1)
+}
+
+fn bin_of(size: u64) -> u64 {
+    if size <= FINE {
+        // A block of 0 bytes gets the smallest size, too.
+        if size == 0 {
+            return 0
+        }
+        return (size - 1) / STEP
+    }
+    var last = size - 1 - EXTRA
+    if size <= WITH_EXTRA {
+        last = size - 1
+    } else if size <= WITH_EXTRA + EXTRA {
+        last = WITH_EXTRA
+    }
+    let power = 63 - raw.zeros_before(last)
+    return FINE / STEP + (power - 8) * 4 + ((last >> (power - 2)) & 3)
+}
+
+fn size_of_bin(bin: u64) -> u64 {
+    if bin < FINE / STEP {
+        return (bin + 1) * STEP
+    }
+    let rest = bin - FINE / STEP
+    let size = (5 + rest % 4) << (rest / 4 + 6)
+    if size <= WITH_EXTRA {
+        return size
+    }
+    return size + EXTRA
+}
+
+// How many bytes fit into the block that a program gets for this size. Asking for all of them costs nothing.
+pub fn room(size: u64) -> u64 {
+    if size > LARGEST {
+        return size
+    }
+    return size_of_bin(bin_of(size))
+}
+
+// The size of the next block for something that outgrows one of `old` bytes and needs at least `needed`.
+pub fn next_size(old: u64, needed: u64) -> u64 {
+    var wanted = old * 2
+    if old > WITH_EXTRA {
+        wanted -= EXTRA
+    }
+    if needed > wanted {
+        wanted = needed
+    }
+    return room(wanted)
+}
+
+// ---- what all threads share
+
+fn all_shared() -> List[Shared] {
+    return raw.kept()
+}
+
+pub fn share_from(address: u64) {
+    var shared = all_shared()
+    shared[0].batches = address
+}
+
+fn batches(bin: u64) -> u64 {
+    let shared = all_shared()
+    return shared[0].batches + bin * 16
+}
+
+fn give_batch(bin: u64, batch: u64) {
+    let first = batches(bin)
+    system.lock(first + 8)
+    raw.set(batch + 8, raw.word(first))
+    raw.store_shared(first, batch)
+    system.unlock(first + 8)
+}
+
+fn take_batch(bin: u64) -> u64 {
+    let first = batches(bin)
+    // To look without the lock whether there is something.
+    let seen = raw.shared_word(first)
+    if seen == 0 {
+        return 0
+    }
+    system.lock(first + 8)
+    let batch = raw.word(first)
+    if batch != 0 {
+        raw.store_shared(first, raw.word(batch + 8))
+    }
+    system.unlock(first + 8)
+    return batch
+}
+
+// ---- what a thread has
+
+// Prepares the block of a new thread, which is full of zeros.
+pub fn prepare(here: u64) {
+    for i in 0..int(SIZES) {
+        var bin = bin_at(here, u64(i))
+        var count = BATCH / size_of_bin(u64(i))
+        if count > MOST_IN_BATCH {
+            count = MOST_IN_BATCH
+        } else if count < 2 {
+            count = 2
+        }
+        bin[0].batch = u32(count)
+    }
+}
+
+fn put(here: u64, number: u64, block: u64) {
+    var bin = bin_at(here, number)
+    raw.set(block, bin[0].free)
+    bin[0].free = block
+    bin[0].count += 1
+    if raw.rarely(bin[0].count >= bin[0].batch) {
+        set_aside(here, number)
+    }
+}
+
+fn set_aside(here: u64, number: u64) {
+    var bin = bin_at(here, number)
+    if bin[0].spare != 0 {
+        give_batch(number, bin[0].spare)
+    }
+    bin[0].spare = bin[0].free
+    bin[0].free = 0
+    bin[0].count = 0
+}
+
+fn get(here: u64, number: u64) -> u64 {
+    var bin = bin_at(here, number)
+    let block = bin[0].free
+    if raw.rarely(block == 0) {
+        return find(here, number)
+    }
+    bin[0].free = raw.word(block)
+    bin[0].count -= 1
+    return block
+}
+
+// A block when the thread's list is empty, or 0 without memory.
+fn find(here: u64, number: u64) -> u64 {
+    var bin = bin_at(here, number)
+    var batch = bin[0].spare
+    bin[0].spare = 0
+    if batch == 0 {
+        batch = take_batch(number)
+    }
+    if batch != 0 {
+        bin[0].free = raw.word(batch)
+        bin[0].count = bin[0].batch
+        return batch
+    }
+    let size = size_of_bin(number)
+    var me = local.facts(here)
+    if me[0].left < size and not add_region(here) {
+        return 0
+    }
+    let block = me[0].fresh
+    me[0].fresh += size
+    me[0].left -= size
+    return block
+}
+
+// The more memory a program uses, the more it gets at once.
+fn add_region(here: u64) -> bool {
+    var shared = all_shared()
+    let taken = raw.address_of(mut shared[0].taken)
+    let known = raw.shared_word(taken)
+    var size = (known / 4 + SMALLEST_REGION - 1) / SMALLEST_REGION * SMALLEST_REGION
+    if size < SMALLEST_REGION {
+        size = SMALLEST_REGION
+    } else if size > LARGEST_REGION {
+        size = LARGEST_REGION
+    }
+    let region = system.new_region(size)
+    if region == 0 {
+        return false
+    }
+    raw.add_shared(taken, size)
+    use_up(here)
+    var me = local.facts(here)
+    me[0].fresh = region
+    me[0].left = size
+    return true
+}
+
+// Puts what is left of the fresh memory into the lists, in blocks as large as possible.
+fn use_up(here: u64) {
+    var me = local.facts(here)
+    while me[0].left >= STEP {
+        var most = me[0].left
+        if most > LARGEST {
+            most = LARGEST
+        }
+        var number = bin_of(most)
+        if size_of_bin(number) > me[0].left {
+            number -= 1
+        }
+        let block = me[0].fresh
+        me[0].fresh += size_of_bin(number)
+        me[0].left -= size_of_bin(number)
+        put(here, number, block)
+    }
+}
+
+// Gives everything to the other threads.
+pub fn give_back(here: u64) {
+    use_up(here)
+    for i in 0..int(SIZES) {
+        let bin = bin_at(here, u64(i))
+        for batch in [bin[0].free, bin[0].spare] {
+            if batch != 0 {
+                give_batch(u64(i), batch)
+            }
+        }
+    }
+}
+
+// ---- for everybody
+
+// A block for this many bytes, or 0.
+fn take(size: u64) -> u64 {
+    if raw.rarely(size > LARGEST) {
+        return system.new_block(size)
+    }
+    return get(local.here(), bin_of(size))
+}
+
+fn give(block: u64, size: u64) {
+    if raw.rarely(size > LARGEST) {
+        system.free_block(block)
+        return
+    }
+    put(local.here(), bin_of(size), block)
+}
+
+fn out_of_memory(size: u64) -> Never {
+    panics.stop("there is no memory for {size} more bytes", 0)
+}
+
+pub fn ax_alloc(size: int) -> Ptr[u8] {
+    return raw.at(new(u64(size)))
+}
+
+pub fn ax_free(memory: Ptr[u8], size: int) {
+    free(memory.address(), u64(size))
+}
+
+pub fn new(size: u64) -> u64 {
+    if raw.rarely(checks()[0].wanted) {
+        return checked_new(size)
+    }
+    let block = take(size)
+    if raw.rarely(block == 0) {
+        out_of_memory(size)
+    }
+    return block
+}
+
+pub fn free(block: u64, size: u64) {
+    if raw.rarely(checks()[0].wanted) {
+        checked_free(block, size)
+        return
+    }
+    give(block, size)
+}
+
+// Makes a block larger and keeps its content.
+pub fn grow(block: u64, old: u64, size: u64) -> u64 {
+    if old > LARGEST and not checks()[0].wanted {
+        let larger = system.resize_block(block, size)
+        if larger == 0 {
+            out_of_memory(size)
+        }
+        return larger
+    }
+    let larger = new(size)
+    raw.copy(larger, block, int(old))
+    free(block, old)
+    return larger
+}
+
+// ---- checks
+
+struct Checks {
+    wanted: bool
+    // How many blocks are in use, and how many bytes they have.
+    blocks: int
+    bytes: int
+}
+
+fn checks() -> List[Checks] {
+    return raw.kept()
+}
+
+// In front of every block while the program checks itself: its state and its size. Freed blocks keep it, because nobody
+// gets them again.
+const HEAD = u64(16)
+const USED = u64(6148334076082472260)
+const FREED = u64(5067188694580086085)
+const NEW_BYTE = u8(204)
+const FREED_BYTE = u8(221)
+
+const LOST = 102
+const WRONG = 103
+const USED_AFTERWARDS = 104
+
+pub fn start_checks() {
+    // Before this nothing is checked, so nothing may be left from here on.
+    let wanted = system.is_checking()
+    var all = checks()
+    all[0].wanted = wanted
+}
+
+fn count(blocks: int, bytes: int) {
+    var all = checks()
+    raw.add_shared(raw.address_of(mut all[0].blocks), blocks)
+    raw.add_shared(raw.address_of(mut all[0].bytes), bytes)
+}
+
+fn checked_new(size: u64) -> u64 {
+    let block = take(size + HEAD)
+    if block == 0 {
+        out_of_memory(size)
+    }
+    count(1, int(size))
+    raw.set(block, USED)
+    raw.set(block + 8, size)
+    // Nobody may rely on what is in new memory.
+    raw.fill_with(block + HEAD, NEW_BYTE, int(size))
+    return block + HEAD
+}
+
+fn checked_free(memory: u64, size: u64) {
+    let block = memory - HEAD
+    let state = raw.word(block)
+    if state == FREED {
+        panics.report(WRONG, "memory: a block was freed twice")
+    }
+    if state != USED {
+        panics.report(WRONG, "memory: something was freed that is no block")
+    }
+    let real = raw.word(block + 8)
+    if real != size {
+        panics.report(WRONG, "memory: a block of {real} bytes was freed as one of {size}")
+    }
+    count(-1, -int(size))
+    raw.set(block, FREED)
+    // Makes a later use visible: these bytes are no text and no address, and nobody gets them again.
+    raw.fill_with(memory, FREED_BYTE, int(size))
+}
+
+// Reports blocks that were never freed.
+pub fn finish_checks() {
+    var all = checks()
+    let blocks = raw.shared_whole(raw.address_of(mut all[0].blocks))
+    let bytes = raw.shared_whole(raw.address_of(mut all[0].bytes))
+    if all[0].wanted and blocks != 0 {
+        panics.report(LOST, "memory: {blocks} blocks with {bytes} bytes were never freed")
+    }
+}
+
+// Stops if a text is made of freed memory.
+pub fn check_text(items: u64, len: int) {
+    if checks()[0].wanted and not utf8.is_valid(items, len) {
+        panics.report(USED_AFTERWARDS, "memory: a text was used after it was freed")
+    }
+}

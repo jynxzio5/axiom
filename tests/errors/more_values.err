@@ -1,0 +1,156 @@
+error[unknown-name] more_values.ax:12:13-12:16
+    print("{self} {n}")
+            ^^^^
+wrong: there is no `self` here
+fix: only functions inside a type with `self` as their first parameter have it
+
+error[type-mismatch] more_values.ax:16:5-16:10
+    return
+    ^^^^^^
+wrong: this function returns an `int`, but there is no value here
+fix: write the value after `return`
+
+error[missing-return] more_values.ax:20:5-23:5
+    match color {
+    ^^^^^^^^^^^^^
+wrong: this function can reach its end without returning an `int`
+fix: write `return` in front of this `match` if its cases are values, or `return` in every case
+
+error[unused-value] more_values.ax:21:22
+        Color.Red => 1
+                     ^
+wrong: this value is not used
+fix: delete it, or use it, such as in `let x = ...` or `return ...`
+
+error[unused-value] more_values.ax:22:27
+        Color.Mixed(n) => n
+                          ^
+wrong: this value is not used
+fix: delete it, or use it, such as in `let x = ...` or `return ...`
+
+error[borrow] more_values.ax:27:12-27:15
+    return list
+           ^^^^
+wrong: `list` is only borrowed here and can't be given away
+fix: insert `.clone()` at 27:16
+
+error[duplicate-name] more_values.ax:35:5-35:8
+    free(1)
+    ^^^^
+wrong: `free` is a variable here and hides the function with the same name
+fix: rename the variable declared at 34:9
+
+error[naming] more_values.ax:36:9-36:15
+    let BigName = 6
+        ^^^^^^^
+wrong: a variable's name is written in small letters
+fix: replace 36:9-36:15 with `big_name`
+
+error[type-mismatch] more_values.ax:37:19-37:26
+    let nothing = silent()
+                  ^^^^^^^^
+wrong: this call returns nothing that a variable could hold
+fix: delete 37:5-37:18
+
+error[type-mismatch] more_values.ax:39:17-39:29
+    let twice = point * point
+                ^^^^^^^^^^^^^
+wrong: `*` needs numbers, but this is a `Point`
+fix: use numbers here, such as a field of the value
+
+error[interface] more_values.ax:40:31-40:37
+    print("{twice} {BigName} {nothing}")
+                              ^^^^^^^
+wrong: a `Unit` can't stand in a text, it doesn't support `Show`
+fix: use a type that supports `Show`
+
+error[type-mismatch] more_values.ax:45:13-45:25
+    print("{point * point} {point - point}")
+            ^^^^^^^^^^^^^
+wrong: `*` needs numbers, but this is a `Point`
+fix: use numbers here, such as a field of the value
+
+error[type-mismatch] more_values.ax:45:29-45:41
+    print("{point * point} {point - point}")
+                            ^^^^^^^^^^^^^
+wrong: `-` needs numbers, but this is a `Point`
+fix: use numbers here, such as a field of the value
+
+error[type-mismatch] more_values.ax:47:15-47:23
+    let sum = 1 + maybe
+              ^^^^^^^^^
+wrong: `+` needs two values of the same type, but `1` is int and `maybe` is Option[int]
+fix: take the value out first with `match`, `?` or `.unwrap_or(...)`
+
+error[type-mismatch] more_values.ax:48:10-48:14
+    take(maybe)
+         ^^^^^
+wrong: expected an `int`, found an `Option[int]`
+fix: take the value out with `match`, or give a fallback with `.unwrap_or(...)`
+
+error[one-form] more_values.ax:49:14-49:16
+    for p in own [point] {
+             ^^^
+wrong: this is a new value, its parts already belong to you
+fix: delete 49:14-49:16
+
+error[pattern] more_values.ax:54:9-54:11
+        Red => print("red")
+        ^^^
+wrong: the variant is written `Color.Red`
+fix: replace 54:9-54:11 with `Color.Red`
+
+error[pattern] more_values.ax:58:9-58:11
+        red => print("red")
+        ^^^
+wrong: `red` is a new name here and matches everything; the variant is written `Color.Red`
+fix: replace 58:9-58:11 with `Color.Red`
+
+error[unknown-name] more_values.ax:61:12-61:14
+    double.run(1)
+           ^^^
+wrong: a `fn(int) -> int` has no method `run`
+fix: write a function that takes the value as an argument
+
+error[type-mismatch] more_values.ax:63:9-63:17
+        Color.Red => print("red")
+        ^^^^^^^^^
+wrong: this is the variant `Color.Red`, but the value is an `int`
+fix: write a pattern that fits the value, or `_`
+
+error[unknown-name] more_values.ax:66:7-66:12
+    5.double()
+      ^^^^^^
+wrong: an `int` has no method `double`
+fix: use one of its methods: abs, min, max, pow
+
+error[not-changeable] more_values.ax:68:9
+        p = Point(x: 2)
+        ^
+wrong: `p` can't be changed, it only borrows its value
+fix: make a copy with `var new_p = p.clone()`, or change the original by index, such as `xs[i]`
+
+error[not-changeable] more_values.ax:69:9-69:11
+        p.x = 3
+        ^^^
+wrong: `p` can't be changed, it only borrows its value
+fix: make a copy with `var new_p = p.clone()`, or change the original by index, such as `xs[i]`
+
+error[not-changeable] more_values.ax:72:9
+        n = 2
+        ^
+wrong: `n` can't be changed, it only borrows its value
+fix: make a copy with `var new_n = n.clone()`, or change the original by index, such as `xs[i]`
+
+error[unknown-name] more_values.ax:74:6-74:8
+    [int]
+     ^^^
+wrong: there is no `int` here
+fix: replace 74:6-74:8 with `int`
+
+error[unknown-name] more_values.ax:75:17-75:19
+    let kind = [int]
+                ^^^
+wrong: there is no `int` here
+fix: replace 75:17-75:19 with `int`
+

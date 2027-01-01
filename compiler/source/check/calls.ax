@@ -1,0 +1,425 @@
+// Checks calls of functions and methods.
+
+use check.checker
+use check.closures
+use check.creation
+use check.expressions
+use check.fields
+use check.hints
+use check.interfaces
+use check.lookup
+use check.methods
+use check.mismatch
+use check.names
+use check.places
+use check.program
+use check.scope
+use check.suggestions
+use check.types
+use check.written
+use diagnostics.source
+use syntax.ast
+
+// A call of a function whose name is known.
+pub struct Target {
+    pub function: int
+    // The type arguments as far as they are known.
+    pub slots: List[int]
+    // The value in front of the point. One or none.
+    pub receiver: List[program.Value]
+    // All of the call, and only its name.
+    pub span: source.Span
+    pub name_span: source.Span
+}
+
+pub fn check(mut c: checker.Checker, mut f: scope.Scope, callee: ast.Expr, args: List[ast.Arg], want: int, span: source.Span) -> program.Value {
+    match callee.kind {
+        ast.ExprKind.Member(inner, name) => return member(mut c, mut f, callee, inner[0], name, args, want, span)
+        ast.ExprKind.Name(word) => {
+            let id = f.find(word)
+            if id < 0 {
+                if not lookup.names_type(c, f, callee) or c.at_cursor(word) or c.type_named(f.module, word) >= 0 {
+                    return named(mut c, mut f, callee, word, args, want, span)
+                }
+            } else if hides_function(c, f, word, id) {
+                let wrong = "`{word}` is a variable here and hides the function with the same name"
+                c.words("duplicate-name", callee.span, wrong, "rename the variable declared at {c.files.start_of(f.locals[id].span)}")
+                return skip(mut c, mut f, args, span)
+            }
+        }
+        _ => {}
+    }
+    if lookup.names_type(c, f, callee) {
+        return creation.check(mut c, mut f, callee, args, want, span)
+    }
+    let function = expressions.check(mut c, mut f, callee, types.ANY)
+    return value(mut c, mut f, function, args, span)
+}
+
+fn hides_function(c: checker.Checker, f: scope.Scope, word: str, id: int) -> bool {
+    match c.types.kinds[f.locals[id].ty] {
+        types.Kind.Function(_) => return false
+        _ => {}
+    }
+    return match c.lookup(f.module, word) {
+        some(checker.Definition.Function(_)) => f.locals[id].ty != types.ERROR
+        _ => false
+    }
+}
+
+// `module.function(...)`, `Enum.Variant(...)` or `value.method(...)`.
+fn member(mut c: checker.Checker, mut f: scope.Scope, callee: ast.Expr, of: ast.Expr, name: ast.Name, args: List[ast.Arg], want: int, span: source.Span) -> program.Value {
+    match of.kind {
+        ast.ExprKind.Name(word) => {
+            let target = lookup.module_named(c, f, word)
+            if target >= 0 {
+                c.note(of.span, names.Meaning.Module(target))
+                return match c.lookup_in(f.module, target, name) {
+                    some(found) => definition(mut c, mut f, found, callee, args, want, span)
+                    none => skip(mut c, mut f, args, span)
+                }
+            }
+        }
+        _ => {}
+    }
+    if lookup.names_type(c, f, of) {
+        return creation.variant_of(mut c, mut f, of, name, args, true, want, span)
+    }
+    if fields.reports_hidden_module(mut c, f, of, name) {
+        return skip(mut c, mut f, args, span)
+    }
+    return methods.check(mut c, mut f, of, name, args, want, span)
+}
+
+// A call of a name that is no variable.
+fn named(mut c: checker.Checker, mut f: scope.Scope, callee: ast.Expr, word: str, args: List[ast.Arg], want: int, span: source.Span) -> program.Value {
+    if c.at_cursor(word) {
+        names.fit_scope(mut c, f, want)
+        return skip(mut c, mut f, args, span)
+    }
+    let short = lookup.short_variant(word)
+    if short >= 0 {
+        let owner = lookup.enum_of_short(c, short)
+        c.note(callee.span, names.Meaning.Variant(owner, short % 2))
+        return creation.variant(mut c, mut f, lookup.no_type(owner), short % 2, args, want, span)
+    }
+    match c.lookup(f.module, word) {
+        some(found) => {
+            c.note(callee.span, names.of(found))
+            return definition(mut c, mut f, found, callee, args, want, span)
+        }
+        none => {}
+    }
+    let close = suggestions.closest(word, types.BUILTIN.split(" "))
+    if close != "" and close != "List" and close != "Ptr" {
+        c.change("unknown-name", callee.span, "there is no `{word}` here", callee.span, close)
+    } else if not lookup.reports_short_variant(mut c, f, word, want, callee.span) {
+        lookup.unknown(mut c, f, word, callee.span)
+    }
+    return skip(mut c, mut f, args, span)
+}
+
+// Checks the arguments of a call that can't be checked itself.
+pub fn skip(mut c: checker.Checker, mut f: scope.Scope, args: List[ast.Arg], span: source.Span) -> program.Value {
+    for arg in args {
+        expressions.check(mut c, mut f, arg.value, types.ANY)
+    }
+    return c.failed(span)
+}
+
+fn definition(mut c: checker.Checker, mut f: scope.Scope, found: checker.Definition, callee: ast.Expr, args: List[ast.Arg], want: int, span: source.Span) -> program.Value {
+    match found {
+        checker.Definition.Function(id) => {
+            let slots = types.open_slots(c.program.functions[id].generics.len())
+            return function(mut c, mut f, Target(function: id, slots: slots, receiver: List[program.Value](), span: span, name_span: callee.span), args, want)
+        }
+        checker.Definition.Type(_) => return creation.check(mut c, mut f, callee, args, want, span)
+        _ => {
+            c.words("type-mismatch", callee.span, "`{c.text(callee.span)}` can't be called", "call a function here, or remove the parentheses")
+            return skip(mut c, mut f, args, span)
+        }
+    }
+}
+
+// Calls a function that is stored in a variable or field.
+pub fn value(mut c: checker.Checker, mut f: scope.Scope, own callee: program.Value, args: List[ast.Arg], span: source.Span) -> program.Value {
+    match c.types.kinds[callee.ty].clone() {
+        types.Kind.Function(ty) => {
+            check_mark(mut c, mut f, ty.external, span, "a C function")
+            var params = List[program.Param]()
+            for i in 0..ty.params.len() {
+                params.push(program.Param(name: "value{i + 1}", mode: ty.modes[i], ty: ty.params[i], span: span))
+            }
+            if not count(mut c, f, params, 0, args, span, "this function", "") {
+                return skip(mut c, mut f, args, span)
+            }
+            var slots = List[int]()
+            var parts = [callee]
+            for i in 0..args.len() {
+                parts.push(argument(mut c, mut f, params[i], args[i], mut slots))
+            }
+            let kind = program.ValueKind.Call(program.Call(function: -1, types: List[int](), modes: ty.modes.clone()))
+            return program.value(kind, parts, ty.result, span)
+        }
+        _ => {
+            if not c.types.has_error(callee.ty) {
+                c.words("type-mismatch", callee.span, "{c.a(f.module, callee.ty)} can't be called", "call a function here, or remove the parentheses")
+            }
+            return skip(mut c, mut f, args, span)
+        }
+    }
+}
+
+// Reports a call that needs `unsafe` and has none.
+fn check_mark(mut c: checker.Checker, mut f: scope.Scope, needed: bool, span: source.Span, what: str) {
+    if not needed {
+        return
+    }
+    if f.marked.contains(span) {
+        f.mark_used = true
+        return
+    }
+    c.change("unsafe", span, "the compiler can't check {what}, so this call has to be marked", span.before(), "unsafe ")
+}
+
+// Reports a wrong number of arguments. Parameters before `first` were given already.
+fn count(mut c: checker.Checker, f: scope.Scope, params: List[program.Param], first: int, args: List[ast.Arg], span: source.Span, name: str, advice: str) -> bool {
+    let wanted = params.len() - first
+    if wanted == args.len() {
+        return true
+    }
+    var list = List[str]()
+    for i in first..params.len() {
+        if params[i].name != "self" {
+            list.push("{types.mode_word(params[i].mode)}{params[i].name}: {c.written(f.module, params[i].ty)}")
+        }
+    }
+    var fix = "call it as `{name}({list.join(", ")})`"
+    if advice != "" {
+        fix = "{fix}; {advice}"
+    }
+    c.words("arguments", span, "`{name}` takes {written.counted(wanted, "argument")}, found {args.len()}", fix)
+    return false
+}
+
+// Checks one argument and fits it to its parameter.
+fn argument(mut c: checker.Checker, mut f: scope.Scope, param: program.Param, arg: ast.Arg, mut slots: List[int]) -> program.Value {
+    let span = arg.value.span
+    match arg.name {
+        some(name) => {
+            let word = source.Span(file: span.file, start: name.span.start, end: span.start)
+            c.change("one-form", name.span, "arguments of a function have no names, only the fields of a struct do", word, "")
+        }
+        none => {}
+    }
+    var want = c.types.fill(param.ty, slots)
+    match arg.value.kind {
+        // A closure also uses what is known so far: a function with unknown parts.
+        ast.ExprKind.Closure(_) => want = fill_known(mut c, f, param.ty, slots)
+        _ => {}
+    }
+    var value = expressions.check(mut c, mut f, arg.value, want)
+    if param.mode == ast.Mode.Mut and arg.mode != ast.Mode.Mut and not c.types.has_error(value.ty) {
+        c.change("mut", span, "the function changes `{param.name}`, so the call has to say `mut`", span.before(), "mut ")
+    } else if param.mode != ast.Mode.Mut and arg.mode == ast.Mode.Mut {
+        let word = source.Span(file: span.file, start: span.start - 4, end: span.start)
+        c.change("mut", span, "the function doesn't change `{param.name}`", word, "")
+    }
+    fit(mut c, f, mut value, param.ty, mut slots)
+    match param.mode {
+        ast.Mode.Read => {}
+        ast.Mode.Own => places.take(mut c, mut f, mut value)
+        ast.Mode.Mut => places.changeable(mut c, f, value, "changing it")
+    }
+    return value
+}
+
+// A type with `ERROR` where a type parameter isn't known yet.
+fn fill_known(mut c: checker.Checker, f: scope.Scope, ty: int, slots: List[int]) -> int {
+    var known = List[int]()
+    for i in 0..slots.len().max(f.generics.len()) {
+        if i < slots.len() and slots[i] != types.ANY {
+            known.push(slots[i])
+        } else {
+            known.push(types.ERROR)
+        }
+    }
+    return c.types.replace(ty, known)
+}
+
+// Compares a value with a type that may still have open type parameters.
+pub fn fit(mut c: checker.Checker, f: scope.Scope, mut value: program.Value, pattern: int, mut slots: List[int]) {
+    if c.types.unify(pattern, mut slots, value.ty) {
+        return
+    }
+    var want = pattern
+    if slots.len() > 0 {
+        var known = List[int]()
+        for i in 0..slots.len() {
+            if slots[i] == types.ANY {
+                known.push(c.types.add(types.Kind.Param(i, "_")))
+            } else {
+                known.push(slots[i])
+            }
+        }
+        want = c.types.replace(pattern, known)
+    }
+    mismatch.report_it(mut c, f, value, want)
+    value = c.failed(value.span)
+}
+
+fn has_errors_in(c: checker.Checker, span: source.Span) -> bool {
+    for error in c.errors {
+        if error.span.file == span.file and error.span.start >= span.start and error.span.end <= span.end {
+            return true
+        }
+    }
+    return false
+}
+
+// Checks that all type arguments are known, and that they support what the parameters ask for.
+pub fn finish(mut c: checker.Checker, f: scope.Scope, slots: List[int], generics: List[types.Generic], span: source.Span, name: str, fix: str) -> bool {
+    for i in 0..slots.len() {
+        if slots[i] == types.ANY {
+            if not has_errors_in(c, span) {
+                c.words("type-mismatch", span, "nothing here says what the type `{generics[i].name}` of `{name}` is", fix.clone())
+            }
+            return false
+        }
+        written.check_bounds(mut c, slots[i], generics[i], f.generics, span)
+    }
+    return true
+}
+
+// How a function is called in messages.
+fn shown_name(c: checker.Checker, id: int) -> str {
+    let owner = c.types.def(c.program.functions[id].result)
+    // What the program wrote is the name of the type.
+    if owner >= 0 and c.types.defs[owner].library and c.program.functions[id].name.starts_with("new_") {
+        return c.types.defs[owner].name.clone()
+    }
+    return c.program.functions[id].short_name()
+}
+
+// Whether the function starts threads with the closures it gets.
+fn starts_threads(c: checker.Checker, id: int) -> bool {
+    let name = c.program.functions[id].name
+    return match c.modules[c.program.functions[id].module].name {
+        "std.thread" => name == "map" or name == "start"
+        "std.http" => name == "serve"
+        _ => false
+    }
+}
+
+pub fn function(mut c: checker.Checker, mut f: scope.Scope, own target: Target, args: List[ast.Arg], want: int) -> program.Value {
+    let id = target.function
+    let span = target.span
+    let name = c.program.functions[id].name.clone()
+    let raw = name == "Ptr.read" or name == "Ptr.write"
+    check_kind(mut c, mut f, target, name, raw)
+    let params = c.program.functions[id].params.clone()
+    let generics = c.program.functions[id].generics.clone()
+    let result = c.program.functions[id].result
+    let first = target.receiver.len()
+    // A method without `self` was reported where it is declared.
+    if params.len() < first {
+        return skip(mut c, mut f, args, span)
+    }
+    let short = shown_name(c, id)
+    let home = c.program.functions[id].module
+    var advice = ""
+    if c.modules[home].library and args.len() > params.len() - first {
+        let owner = match name.find(".") {
+            some(at) => name[0..at].clone()
+            none => c.modules[home].name.clone()
+        }
+        advice = hints.advice(owner, "{short}()", "")
+    }
+    if not count(mut c, f, params, first, args, span, short, advice) {
+        return skip(mut c, mut f, args, span)
+    }
+    var slots = target.slots.clone()
+    var misfit = false
+    if want != types.ANY {
+        var trial = slots.clone()
+        if c.types.unify(result, mut trial, want) {
+            slots = trial
+        } else {
+            misfit = true
+        }
+    }
+    var modes = List[ast.Mode]()
+    for p in params {
+        modes.push(p.mode)
+    }
+    var parts = target.receiver.clone()
+    let to_threads = f.to_threads
+    f.to_threads = starts_threads(c, id)
+    for i in 0..args.len() {
+        parts.push(argument(mut c, mut f, params[first + i], args[i], mut slots))
+    }
+    f.to_threads = to_threads
+    if misfit and slots.contains(types.ANY) and not has_errors_in(c, span) {
+        // The type is open because the result doesn't belong here, and that is what has to change.
+        let found = program.leaf(program.ValueKind.Error, fill_known(mut c, f, result, slots), span)
+        mismatch.report_it(mut c, f, found, want)
+        return c.failed(span)
+    }
+    if not finish(mut c, f, slots, generics, span, short, "give it an argument or a place that has a known type") {
+        return c.failed(span)
+    }
+    check_items(mut c, f, name, short, slots, raw, span)
+    let ty = c.types.replace(result, slots)
+    let is_owned = c.program.functions[id].source < 0
+    let kind = program.ValueKind.Call(program.Call(function: id, types: slots, modes: modes))
+    return program.Value(kind: kind, parts: parts, arms: List[program.Arm](), ty: ty, span: span, owned: is_owned)
+}
+
+// Reports functions that can't be called like others.
+fn check_kind(mut c: checker.Checker, mut f: scope.Scope, target: Target, name: str, raw: bool) {
+    match c.program.functions[target.function].kind {
+        program.FunctionKind.C(_) => check_mark(mut c, mut f, true, target.span, "a C function")
+        program.FunctionKind.Builtin => check_mark(mut c, mut f, raw, target.span, "what a `Ptr` points to")
+        program.FunctionKind.Callback => {
+            let fix = "pass its name to a C function, or move the shared code into a plain `fn`"
+            c.words("c-type", target.name_span, "`{name}` is meant to be called by C", fix)
+        }
+        _ => {}
+    }
+}
+
+// Reports methods that ask for more of their items than their signature says.
+fn check_items(mut c: checker.Checker, f: scope.Scope, name: str, short: str, slots: List[int], raw: bool, span: source.Span) {
+    let needed = interfaces.needed_of_items(name)
+    if needed != "" and not c.modules[f.module].library and not interfaces.satisfies(mut c, slots[0], c.prelude_interface(needed), f.generics) {
+        let item = c.written(f.module, slots[0])
+        var fix = "sort by a number or text of each item, such as `xs.sort_by(fn(x: {item}) -> int {{ return ... }})`"
+        if needed != "Order" {
+            fix = interfaces.how_to_support(c, slots[0], needed)
+        }
+        c.words("interface", span, "`{short}` needs items that support `{needed}`, but `{item}` doesn't", fix)
+    }
+    if name == "List.contains" and not interfaces.is_comparable(c, slots[0]) {
+        let advice = interfaces.why_not_comparable(c, slots[0], "`contains`")
+        c.words("interface", span, advice.wrong.clone(), "go through the list with `for` and {advice.fix}")
+    }
+    if raw and not c.types.is_copy(slots[0]) and not c.types.has_error(slots[0]) {
+        let wrong = "`{short}` copies memory, and {c.a(f.module, slots[0])} can't be copied like that"
+        c.words("c-type", span, wrong, "use a pointer to numbers or to an `extern struct`")
+    }
+}
+
+// The calls one after the other in `f(x).g().h`, which one `unsafe` in front covers. Their arguments are not part of it.
+pub fn chain(tree: ast.Expr) -> List[source.Span] {
+    match tree.kind {
+        ast.ExprKind.Call(callee, _) => {
+            var calls = chain(callee[0])
+            calls.push(tree.span)
+            return calls
+        }
+        ast.ExprKind.Member(of, _) => return chain(of[0])
+        ast.ExprKind.Index(of, _) => return chain(of[0])
+        ast.ExprKind.Try(of) => return chain(of[0])
+        _ => return List[source.Span]()
+    }
+}

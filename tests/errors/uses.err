@@ -1,0 +1,114 @@
+error[duplicate-name] uses.ax:3:1-3:22
+use parts.inner.shapes
+^^^^^^^^^^^^^^^^^^^^^^
+wrong: another module is already called `shapes` here
+fix: insert ` as parts_inner_shapes` at 3:23
+
+error[duplicate-name] uses.ax:4:1-4:16
+use parts.shapes
+^^^^^^^^^^^^^^^^
+wrong: `parts.shapes` is already used above
+fix: delete 4:1-4:16
+
+error[one-form] uses.ax:6:15-6:19
+use std.fs as files
+              ^^^^^
+wrong: `as` is only for two modules with the same name
+fix: delete 6:11-6:19
+
+error[unknown-module] uses.ax:7:1-7:11
+use std.zzz
+^^^^^^^^^^^
+wrong: the standard library has no module `zzz`
+fix: use one of these: std.env, std.fs, std.io, std.json, std.process, std.thread, std.unicode, std.http, std.net, std.ui
+
+error[unknown-module] uses.ax:8:1-8:15
+use std.net.tls
+^^^^^^^^^^^^^^^
+wrong: the standard library has no module `net.tls`
+fix: use one of these: std.env, std.fs, std.io, std.json, std.process, std.thread, std.unicode, std.http, std.net, std.ui
+
+error[unknown-module] uses.ax:9:1-9:8
+use json
+^^^^^^^^
+wrong: there is no file json.ax
+fix: write `use std.json` for the standard library's module
+
+error[unknown-module] uses.ax:10:1-10:18
+use nowhere.at_all
+^^^^^^^^^^^^^^^^^^
+wrong: there is no file nowhere/at_all.ax
+fix: create the file; its path starts in the folder of the program's main file
+
+error[private] uses.ax:14:19-14:23
+    print("{shape.color} {shape.area()} {shape.radious} {shape.volume}")
+                  ^^^^^
+wrong: the field `color` of `Circle` is private to its module
+fix: insert `pub ` at 3:5
+
+error[private] uses.ax:14:33-14:36
+    print("{shape.color} {shape.area()} {shape.radious} {shape.volume}")
+                                ^^^^
+wrong: the method `area` is private to its module
+fix: write `pub` in front of it in parts/shapes.ax, or use a public method
+
+error[unknown-name] uses.ax:14:48-14:54
+    print("{shape.color} {shape.area()} {shape.radious} {shape.volume}")
+                                               ^^^^^^^
+wrong: a `shapes.Circle` has no field `radious`
+fix: replace 14:48-14:54 with `radius`
+
+error[unknown-name] uses.ax:14:64-14:69
+    print("{shape.color} {shape.area()} {shape.radious} {shape.volume}")
+                                                               ^^^^^^
+wrong: a `shapes.Circle` has no field `volume`
+fix: use one of its fields: radius
+
+error[private] uses.ax:15:17-15:57
+    let other = shapes.Circle(radius: 1.0, color: "blue")
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: `Circle` has the private field `color`, so only its own module can create one
+fix: call a public function of the module that returns a `Circle`, or write `pub` before the field
+
+error[private] uses.ax:16:20-16:25
+    print("{shapes.hidden()} {shapes.SMALL} {shapes.Large} {shapes.nothing_like_it}")
+                   ^^^^^^
+wrong: `hidden` is private to the module `parts.shapes`
+fix: write `pub` before its declaration in parts/shapes.ax
+
+error[private] uses.ax:16:38-16:42
+    print("{shapes.hidden()} {shapes.SMALL} {shapes.Large} {shapes.nothing_like_it}")
+                                     ^^^^^
+wrong: `SMALL` is private to the module `parts.shapes`
+fix: write `pub` before its declaration in parts/shapes.ax
+
+error[unknown-name] uses.ax:16:53-16:57
+    print("{shapes.hidden()} {shapes.SMALL} {shapes.Large} {shapes.nothing_like_it}")
+                                                    ^^^^^
+wrong: the module `parts.shapes` has no `Large`
+fix: replace 16:53-16:57 with `LARGE`
+
+error[unknown-name] uses.ax:16:68-16:82
+    print("{shapes.hidden()} {shapes.SMALL} {shapes.Large} {shapes.nothing_like_it}")
+                                                                   ^^^^^^^^^^^^^^^
+wrong: the module `parts.shapes` has no `nothing_like_it`
+fix: use one of its public names: Circle, Kind, LARGE, circle
+
+error[unknown-name] uses.ax:17:23-17:27
+    let kind = shapes.Round(3)
+                      ^^^^^
+wrong: the module `parts.shapes` has no `Round`
+fix: replace 17:23-17:27 with `Kind.Round`
+
+error[unknown-name] uses.ax:24:16-24:20
+        shapes.SMALL => print("small")
+               ^^^^^
+wrong: there is no constant `SMALL` here
+fix: declare it at the top of the file: `const SMALL = ...`
+
+error[unknown-name] uses.ax:25:9-25:13
+        LARGE => print("?")
+        ^^^^^
+wrong: there is no constant `LARGE` here
+fix: declare it at the top of the file: `const LARGE = ...`
+

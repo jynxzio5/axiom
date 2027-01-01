@@ -1,0 +1,149 @@
+// Checks what stands after a point, when it isn't called.
+
+use check.checker
+use check.creation
+use check.expressions
+use check.interfaces
+use check.lookup
+use check.mismatch
+use check.names
+use check.program
+use check.scope
+use check.suggestions
+use check.types
+use diagnostics.source
+use syntax.ast
+
+// `value.name`, `module.name` or `Enum.Variant`.
+pub fn member(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, name: ast.Name, want: int, span: source.Span) -> program.Value {
+    match of.kind {
+        ast.ExprKind.Name(word) => {
+            let target = lookup.module_named(c, f, word)
+            if target >= 0 {
+                c.note(of.span, names.Meaning.Module(target))
+                return match c.lookup_in(f.module, target, name) {
+                    some(found) => lookup.definition(mut c, f, found, name.text, want, span)
+                    none => c.failed(span)
+                }
+            }
+        }
+        _ => {}
+    }
+    if lookup.names_type(c, f, of) {
+        return creation.variant_of(mut c, mut f, of, name, List[ast.Arg](), false, want, span)
+    }
+    if reports_hidden_module(mut c, f, of, name) {
+        return c.failed(span)
+    }
+    let value = expressions.check(mut c, mut f, of, types.ANY)
+    return field(mut c, f, value, name, span)
+}
+
+// A variable with the name of a module hides it. Reports that when only the module has what is asked for.
+pub fn reports_hidden_module(mut c: checker.Checker, f: scope.Scope, of: ast.Expr, name: ast.Name) -> bool {
+    match of.kind {
+        ast.ExprKind.Name(word) => {
+            let id = f.find(word)
+            let target = c.module_used(f.module, word)
+            if id < 0 or target < 0 or not c.modules[target].names.contains(name.text) {
+                return false
+            }
+            let ty = f.locals[id].ty
+            if c.types.has_error(ty) or has_field(c, ty, name.text) {
+                return false
+            }
+            for method in interfaces.methods_of(c, ty, f.generics) {
+                if method.name == name.text {
+                    return false
+                }
+            }
+            let wrong = "`{word}` is a variable here and hides the module with the same name"
+            c.words("duplicate-name", of.span, wrong, "rename the variable declared at {c.files.start_of(f.locals[id].span)}")
+            return true
+        }
+        _ => return false
+    }
+}
+
+pub fn has_field(c: checker.Checker, ty: int, name: str) -> bool {
+    let id = c.types.def(ty)
+    return id >= 0 and c.types.defs[id].field(name) >= 0
+}
+
+// A field of a value.
+pub fn field(mut c: checker.Checker, f: scope.Scope, own value: program.Value, name: ast.Name, span: source.Span) -> program.Value {
+    let ty = value.ty
+    if c.at_cursor(name.text) {
+        names.fit_members(mut c, f, ty)
+        return c.failed(span)
+    }
+    if c.types.has_error(ty) {
+        return c.failed(span)
+    }
+    let id = c.types.def(ty)
+    if id >= 0 {
+        let i = c.types.defs[id].field(name.text)
+        if i >= 0 {
+            c.note(name.span, names.Meaning.Field(id, i))
+            if not c.types.defs[id].fields[i].public and not c.same_module(f.module, c.types.defs[id].module) {
+                let wrong = "the field `{name.text}` of `{c.types.defs[id].name}` is private to its module"
+                if c.types.defs[id].library {
+                    c.words("private", name.span, wrong, interfaces.public_members(c, f, ty))
+                    return c.failed(span)
+                }
+                c.change("private", name.span, wrong, c.types.defs[id].fields[i].span.before(), "pub ")
+            }
+            let args = c.types.arguments(ty)
+            let part = c.types.replace(c.types.defs[id].fields[i].ty, args)
+            return program.borrowed(program.ValueKind.Field(i), [value], part, span)
+        }
+    }
+    no_field(mut c, f, value, name)
+    return c.failed(span)
+}
+
+fn no_field(mut c: checker.Checker, f: scope.Scope, value: program.Value, name: ast.Name) {
+    let ty = value.ty
+    let wrong = "{c.a(f.module, ty)} has no field `{name.text}`"
+    let advice = mismatch.advice(c, ty, name.text, c.text(value.span))
+    if advice != "" {
+        c.words("unknown-name", name.span, wrong, advice)
+        return
+    }
+    match mismatch.inside(c, f, value, name, wrong) {
+        some(message) => {
+            c.error(message.clone())
+            return
+        }
+        none => {}
+    }
+    var methods = List[str]()
+    for method in interfaces.methods_of(c, ty, f.generics) {
+        methods.push(method.name.clone())
+    }
+    if methods.contains(name.text) {
+        c.change("unknown-name", name.span, "`{name.text}` is a method and has to be called", name.span.after(), "()")
+        return
+    }
+    var known = List[str]()
+    let id = c.types.def(ty)
+    if id >= 0 {
+        for one in c.types.defs[id].fields {
+            if one.public or c.same_module(f.module, c.types.defs[id].module) {
+                known.push(one.name.clone())
+            }
+        }
+    }
+    var found = suggestions.closest(name.text, known)
+    if found == "" {
+        found = suggestions.closest(name.text, methods)
+        if found != "" {
+            found = "{found}()"
+        }
+    }
+    var fix = "use one of its methods, or a value of another type"
+    if known.len() > 0 {
+        fix = "use one of its fields: {known.join(", ")}"
+    }
+    c.unknown(name.span, wrong, found, fix)
+}

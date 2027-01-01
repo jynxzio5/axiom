@@ -19,6 +19,7 @@ pub fn read(mut p: parser.Parser) -> List[ast.Item] {
             return items
         }
         let before = p.here()
+        p.level = 0
         match  read_item(mut p) {
             ok(item) => items.push(item)
             err(_) => {

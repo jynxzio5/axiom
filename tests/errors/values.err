@@ -1,0 +1,108 @@
+error[borrow] values.ax:8:12-8:18
+    return own_one
+           ^^^^^^^
+wrong: this looks into a value that is freed when the function returns
+fix: return a part of `text`, or remove `from text` from the signature and return the value itself
+
+error[borrow] values.ax:12:12-12:20
+    return "{text}!"
+           ^^^^^^^^^
+wrong: this is a new value, but the signature promises a borrow `from text`
+fix: return a part of `text`, or remove `from text` from the signature and return values of your own
+
+error[type-mismatch] values.ax:16:28
+    let first = list.get(0)?
+                           ^
+wrong: `?` passes a missing value up, but this function returns `Result[int, str]`
+fix: handle `none` here with `match` or `.unwrap_or(...)`, or turn it into an error with `.ok_or(...)`
+
+error[type-mismatch] values.ax:21:23
+    return list.get(0)?
+                      ^
+wrong: `?` passes a missing value up, but this function returns `int`
+fix: handle `none` here with `match` or `.unwrap_or(...)`, or turn it into an error with `.ok_or(...)`
+
+error[naming] values.ax:25:9
+    let _ = 5
+        ^
+wrong: `_` can't hold a value
+fix: give the variable a name; to leave out a case, write `_` in a `match`
+
+error[naming] values.ax:26:9
+    var _ = 6
+        ^
+wrong: `_` can't hold a value
+fix: give the variable a name; to leave out a case, write `_` in a `match`
+
+error[naming] values.ax:27:9
+    let _ = missing([1])
+        ^
+wrong: `_` can't hold a value
+fix: give the variable a name; to leave out a case, write `_` in a `match`
+
+error[type-mismatch] values.ax:29:5-29:8
+    list += 3
+    ^^^^
+wrong: `+=` needs numbers, but this is a `List[int]`
+fix: add one item with `list.push(item)`
+
+error[type-mismatch] values.ax:29:13
+    list += 3
+            ^
+wrong: expected a `List[int]`, found an `int`
+fix: replace 29:13 with `[3]`
+
+error[type-mismatch] values.ax:31:5-31:8
+    name += 1
+    ^^^^
+wrong: `+=` needs numbers, but this is a `Name`
+fix: assign the new value with `=`
+
+error[type-mismatch] values.ax:31:13
+    name += 1
+            ^
+wrong: expected a `Name`, found an `int`
+fix: use a value of type `Name` here
+
+error[type-mismatch] values.ax:33:5-33:15
+    text += "b"
+    ^^^^^^^^^^^
+wrong: `+=` needs numbers, but this is a `str`
+fix: replace 33:5-33:15 with `text = "{text}b"`
+
+error[unknown-name] values.ax:34:10-34:13
+    text.push("c")
+         ^^^^
+wrong: a `str` has no method `push`
+fix: use one of its methods: len, contains, starts_with, ends_with, trim, to_upper, to_lower, replace, repeat, split, lines, chars, bytes, to_c, to_c16, find, parse_int, parse_float
+
+error[unknown-name] values.ax:35:10-35:15
+    text.append("c")
+         ^^^^^^
+wrong: a `str` has no method `append`
+fix: build a new text: `text = "{text}..."`
+
+error[type-mismatch] values.ax:36:14-36:21
+    for i in "a".."b" {
+             ^^^^^^^^
+wrong: a loop counts with whole numbers, not with `str`
+fix: convert both ends with `int(...)`
+
+error[type-mismatch] values.ax:39:14-39:23
+    for i in name..name {
+             ^^^^^^^^^^
+wrong: a loop counts with whole numbers, not with `Name`
+fix: convert both ends with `int(...)`
+
+error[interface] values.ax:40:17
+        print("{i}")
+                ^
+wrong: a `Name` can't stand in a text, it doesn't support `Show`
+fix: declare `Name: Show` and give it `fn show(self) -> str { ... }`
+
+error[c-type] values.ax:43:24-43:41
+    let first = unsafe names.ptr().read()
+                       ^^^^^^^^^^^^^^^^^^
+wrong: `read` copies memory, and a `Name` can't be copied like that
+fix: use a pointer to numbers or to an `extern struct`
+

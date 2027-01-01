@@ -45,7 +45,8 @@ fn view(app: App) -> ui.View[Message] {
         ui.divider(),
         ui.card([ui.scroll(lines).gap(4.0)]).background(ui.rgb(20, 30, 40).faded(0.5)),
         ui.button("Ask", Message.Ask).primary().align(ui.Align.Center),
-        ui.button("Never", Message.Never).disabled(true),
+        // `@main` looks like a name inside the compiler, which splits large programs such as this one.
+        ui.button("@main", Message.Never).disabled(true),
         ui.text("The answer is {app.answer}").size(18.0).bold().color(ui.rgb(255, 0, 0)),
     ]).padding(10.0)
 }
@@ -75,7 +76,7 @@ fn update(mut app: App, message: Message, window: ui.Window[Message]) {
             })
         }
         Message.Answer(answer) => app.answer = answer
-        Message.Never => panic("a disabled button was pressed")
+        Message.Never => panic("the button @main was pressed although it is disabled")
     }
 }
 

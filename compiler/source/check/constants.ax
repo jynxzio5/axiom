@@ -1,0 +1,65 @@
+// The values of constants.
+
+use check.checker
+use check.expressions
+use check.program
+use check.scope
+use check.types
+use diagnostics.source
+
+pub fn check(mut c: checker.Checker) {
+    for i in 0..c.constants.len() {
+        let span = c.constants[i].tree.span
+        value(mut c, i, span)
+    }
+}
+
+// The value of a constant that is used here. It is checked on first use.
+pub fn value(mut c: checker.Checker, index: int, here: source.Span) -> program.Value {
+    if c.constants[index].value.len() == 0 {
+        let span = c.constants[index].tree.span
+        let failed = program.leaf(program.ValueKind.Error, types.ERROR, span)
+        if c.constants[index].running {
+            c.words("constant", span, "the value of `{c.constants[index].name}` depends on itself", "give it a value that doesn't use it")
+            return failed
+        }
+        c.constants[index].running = true
+        let tree = c.constants[index].tree.clone()
+        var f = scope.new_scope(c.constants[index].module, List[types.Generic](), types.UNIT, span)
+        var found = expressions.check(mut c, mut f, tree, types.ANY)
+        if not is_fixed(found) {
+            let fix = "use numbers, texts without `{{ }}`, `true`, `false`, other constants and operators; for everything else write a function"
+            c.words("constant", span, "a constant's value must be known before the program runs", fix)
+            found = failed
+        }
+        c.constants[index].value.push(found)
+        c.constants[index].running = false
+    }
+    var found = c.constants[index].value[0].clone()
+    found.span = here
+    return found
+}
+
+fn is_fixed(value: program.Value) -> bool {
+    let good = match value.kind {
+        program.ValueKind.Int(_) => true
+        program.ValueKind.Float(_) => true
+        program.ValueKind.Bool(_) => true
+        program.ValueKind.Text(_) => true
+        program.ValueKind.Error => true
+        program.ValueKind.Not => true
+        program.ValueKind.Negate => true
+        program.ValueKind.Convert => true
+        program.ValueKind.Binary(_) => true
+        _ => false
+    }
+    if not good {
+        return false
+    }
+    for part in value.parts {
+        if not is_fixed(part) {
+            return false
+        }
+    }
+    return true
+}

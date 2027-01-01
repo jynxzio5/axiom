@@ -2,7 +2,7 @@ error[unknown-module] names.ax:1:1-1:11
 use std.evn
 ^^^^^^^^^^^
 wrong: the standard library has no module `evn`
-fix: use one of these: std.env, std.fs, std.io, std.json, std.thread, std.unicode, std.http, std.net, std.ui
+fix: use one of these: std.env, std.fs, std.io, std.json, std.process, std.thread, std.unicode, std.http, std.net, std.ui
 
 error[unknown-module] names.ax:3:1-3:10
 use helper
@@ -86,7 +86,7 @@ error[unknown-name] names.ax:30:16-30:19
     let p = fs.read("x")
                ^^^^
 wrong: the module `std.fs` has no `read`
-fix: use one of its public names: Error, append_text, exists, read_bytes, read_text, write_bytes, write_text
+fix: use one of its public names: Error, append_text, copy, create_folder, exists, full_path, is_folder, list, move, read_bytes, read_text, remove, write_bytes, write_text
 
 error[unused-result] names.ax:31:5-31:21
     fs.read_text("x")

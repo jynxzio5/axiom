@@ -1,0 +1,6 @@
+error[comment] open_comment.ax:5:1-5:40
+/* für später: ein Kommentar ohne Ende ä
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: Axiom has no `/* */` comments
+fix: start every comment line with `//`
+

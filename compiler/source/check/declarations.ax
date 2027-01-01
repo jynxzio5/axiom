@@ -200,19 +200,19 @@ fn declare_type_generics(mut c: checker.Checker, module: int, name: ast.Name, ge
     }
     c.types.defs[id].generics = signatures.generics(mut c, module, generics)
     for tree in interfaces_here {
-        let interface = written.interface(mut c, module, tree)
-        if interface < 0 {
+        let bound = written.interface_named(mut c, module, tree)
+        if bound < 0 {
             continue
         }
-        if interface == c.interface("Order") {
+        if bound == c.prelude_interface("Order") {
             c.words("interface", tree.span, "only numbers and texts have an order", "remove `Order`, and sort with `xs.sort_by(key)`, where `key` is a function that returns a number or text")
             continue
         }
-        if interface == c.interface("Hash") {
+        if bound == c.prelude_interface("Hash") {
             c.words("interface", tree.span, "`Hash` is never written for a type: everything made of whole numbers, `bool` and texts has it", "remove `Hash` here")
             continue
         }
-        c.types.defs[id].interfaces.push(types.Supported(interface: interface, span: tree.span))
+        c.types.defs[id].interfaces.push(types.Supported(bound: bound, span: tree.span))
     }
 }
 
@@ -337,8 +337,8 @@ fn declare_builtin(mut c: checker.Checker, module: int, at: int, tree: ast.Built
         none => {}
     }
     var found = List[int]()
-    for interface in tree.interfaces {
-        let id = written.interface(mut c, module, interface)
+    for bound in tree.interfaces {
+        let id = written.interface_named(mut c, module, bound)
         if id >= 0 {
             found.push(id)
         }
@@ -355,7 +355,7 @@ fn check_interfaces(mut c: checker.Checker) {
         let ty = c.types.named_itself(id)
         for i in 0..c.types.defs[id].interfaces.len() {
             let supported = c.types.defs[id].interfaces[i]
-            for function in c.program.interfaces[supported.interface].methods.clone() {
+            for function in c.program.interfaces[supported.bound].methods.clone() {
                 check_method(mut c, id, ty, supported, function)
             }
         }
@@ -386,11 +386,11 @@ fn check_method(mut c: checker.Checker, id: int, ty: int, supported: types.Suppo
     if wanted.source >= 0 {
         text = "{text} from {wanted.params[wanted.source].name}"
     }
-    let interface = c.program.interfaces[supported.interface].name.clone()
+    let bound = c.program.interfaces[supported.bound].name.clone()
     let name = c.types.defs[id].name.clone()
     let found = c.types.defs[id].method(short)
     if found < 0 {
-        c.words("interface", supported.span, "`{name}` names `{interface}` but has no method `{short}`", "add `{text} {{ ... }}` to `{name}`")
+        c.words("interface", supported.span, "`{name}` names `{bound}` but has no method `{short}`", "add `{text} {{ ... }}` to `{name}`")
         return
     }
     let f = c.program.functions[found].clone()
@@ -401,7 +401,7 @@ fn check_method(mut c: checker.Checker, id: int, ty: int, supported: types.Suppo
         }
     }
     if not same {
-        c.words("interface", f.span, "`{short}` is not written as `{interface}` asks for", "write its signature as `{text}`")
+        c.words("interface", f.span, "`{short}` is not written as `{bound}` asks for", "write its signature as `{text}`")
     }
 }
 
@@ -497,7 +497,7 @@ fn find_main(mut c: checker.Checker) {
         }
         none => {}
     }
-    if c.syntax_errors.len() == 0 {
+    if c.syntax_errors.len() == 0 and not c.runtime {
         let size = c.files.files[0].text.len()
         let end = source.Span(file: 0, start: size, end: size)
         c.change("main", end, "the program has no `main` function to start with", end, "fn main() {{\n}}\n")

@@ -7,7 +7,10 @@ use syntax.token
 
 pub fn read(mut p: parser.Parser) -> Result[ast.Pattern, parser.Failed] {
     let start = p.span()
+    let level = p.level
+    p.deeper()?
     let kind = read_kind(mut p)?
+    p.level = level
     let condition = match p.peek() {
         token.Kind.Pipe => true
         token.Kind.Or => true

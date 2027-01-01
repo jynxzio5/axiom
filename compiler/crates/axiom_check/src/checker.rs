@@ -108,14 +108,14 @@ impl<'a> Checker<'a> {
         if !other.library || from == module || from == PRELUDE || self.modules[module].uses.values().any(|m| m.0 == from) {
             return None;
         }
-        other.name.strip_prefix("std.").filter(|name| !name.contains('.'))
+        other.name.strip_prefix("std.").filter(|name| crate::library::is_public(name))
     }
 
     /// A type as it has to be written in this module: `ui.Window[Message]`.
     pub fn written(&self, module: usize, ty: &Ty) -> String {
         self.program.show_named(ty, &|id| {
             let (def, ty) = (self.program.type_def(id), Ty::Named(id, [].into()));
-            let used = self.modules[module].uses.iter().find(|(_, m)| m.0 == def.module && def.module != module).map(|(n, _)| n.as_str());
+            let used = self.modules[module].uses.iter().filter(|(_, m)| m.0 == def.module && def.module != module).min_by_key(|(_, m)| m.1.start).map(|(n, _)| n.as_str());
             match used.or(self.unused_module(module, &ty)) {
                 Some(name) => format!("{name}.{}", def.name),
                 None => def.name.clone(),

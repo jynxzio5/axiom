@@ -535,7 +535,7 @@ impl Checker<'_> {
         let wrong = format!("there is no module `{}` here", name.text);
         let error = match suggestions::closest(&name.text, used) {
             Some(found) => Diagnostic::with_edit("unknown-name", name.span, wrong, name.span, found),
-            None if crate::library::module(&name.text).is_some() => {
+            None if crate::library::public_modules().any(|m| m == name.text) => {
                 let top = Span { start: 0, end: 0, ..name.span };
                 Diagnostic::with_edit("unknown-name", name.span, wrong, top, format!("use std.{}\n", name.text))
             }

@@ -1,18 +1,183 @@
-use diagnostics.source
+// The `axiom` command.
+
+use codegen.emit
+use command.build
+use command.inspect
 use diagnostics.render
-use syntax.items
-use syntax.parser
-use syntax.lexer
 use std.env
-use std.fs
+use std.io
+use std.process
+
+const VERSION = "0.1.0-alpha"
+
+const HELP = "The Axiom compiler (alpha)\n\n  axiom check <file.ax>             find mistakes\n  axiom build <file.ax>             write build/<file>.exe next to the program\n  axiom run <file.ax> [arguments]   build the program and start it\n\n  axiom source <std.module>         show a module of the standard library\n  axiom inspect <file.ax> [line:column]\n                                    for editors: messages, names and outline as JSON, or what\n                                    fits at the place. Files that are open in the editor come\n                                    through the standard input: for each one a line with the\n                                    path, a line with the number of bytes, and the text\n\n  --json                            write the messages as JSON, before the file name\n  --version                         show the version\n"
+
+const MISTAKE = 1
+const WRONG_USE = 2
+
+// `inspect` works in a second process, which gets this word. When the compiler stops because of a fault of its own, the
+// editor still gets an answer.
+const INSPECT_HERE = "inspect-here"
 
 fn main() {
-    var files = source.no_files()
-    for path in env.args() {
-        let file = files.add(path, fs.read_text(path).expect("a file").replace("\r\n", "\n"))
-        var p = parser.start(lexer.read(files, file), path.contains("std/") or path.contains("packages/") or path.contains("std_"))
-        let tree = items.read(mut p)
-        print("{path} {tree.len()}")
-        print(render.text(files, parser.messages(p)))
+    let args = env.args()
+    if args.len() == 0 {
+        io.write(HELP)
+        return
+    }
+    let rest = args[1..args.len()]
+    match args[0] {
+        "check" => compile(args[0], rest)
+        "build" => compile(args[0], rest)
+        "run" => compile(args[0], rest)
+        "source" => show_source(rest)
+        "runtime" => build_runtime(rest)
+        "inspect" => answer_editor(rest)
+        INSPECT_HERE => answer_here(rest)
+        "--version" => print("axiom {VERSION}")
+        "help" => io.write(HELP)
+        "--help" => io.write(HELP)
+        _ => wrong_use("there is no command `{args[0]}`")
+    }
+}
+
+fn wrong_use(problem: str) -> Never {
+    eprint("error: {problem}\n\n{HELP}".trim())
+    env.exit(WRONG_USE)
+}
+
+fn stop(problem: str) -> Never {
+    eprint("error: {problem}")
+    env.exit(MISTAKE)
+}
+
+fn compile(command: str, given: List[str]) {
+    var args = given.clone()
+    let json = args.len() > 0 and args[0] == "--json"
+    if json {
+        args.remove(0)
+    }
+    if args.len() == 0 or command != "run" and args.len() > 1 {
+        wrong_use("write `axiom {command} <file.ax>`")
+    }
+    let file = args.remove(0)
+    var program = ""
+    if command == "check" {
+        match build.check(file) {
+            ok(_) => {}
+            err(problem) => tell(problem, json)
+        }
+    } else {
+        match build.build(file) {
+            ok(path) => program = path.clone()
+            err(problem) => tell(problem, json)
+        }
+    }
+    if json {
+        print("[]")
+    }
+    if command == "run" {
+        match process.command(program, args).run() {
+            ok(code) => env.exit(code)
+            err(error) => stop("{error}")
+        }
+    }
+}
+
+fn tell(problem: build.Problem, json: bool) -> Never {
+    match problem {
+        build.Problem.Messages(files, messages) => {
+            if json {
+                print(render.json(files, messages, fn(path: str) -> str { return path.clone() }))
+            } else {
+                let text = render.text(files, messages)
+                eprint(text[0..text.len() - 1])
+            }
+            env.exit(MISTAKE)
+        }
+        build.Problem.Other(text) => stop(text)
+    }
+}
+
+// For people who work on Axiom itself.
+fn build_runtime(args: List[str]) {
+    if args.len() != 1 {
+        wrong_use("write `axiom runtime runtime/source/axiom_runtime.ax`")
+    }
+    match build.build_runtime(args[0]) {
+        ok(path) => print(path)
+        err(problem) => tell(problem, false)
+    }
+}
+
+fn show_source(args: List[str]) {
+    if args.len() != 1 {
+        wrong_use("write `axiom source std.json`")
+    }
+    match inspect.module_source(args[0]) {
+        ok(text) => io.write(text)
+        err(problem) => stop(problem)
+    }
+}
+
+fn check_place(args: List[str]) {
+    if args.len() == 0 or args.len() > 2 or args.len() == 2 and inspect.place(args[1]) == none {
+        wrong_use("write `axiom inspect <file.ax>` or `axiom inspect <file.ax> 12:5`")
+    }
+}
+
+fn answer_editor(args: List[str]) {
+    check_place(args)
+    let sent = match inspect.files(io.read_bytes()) {
+        ok(files) => files.clone()
+        err(problem) => stop(problem)
+    }
+    var words = [INSPECT_HERE]
+    for arg in args {
+        words.push(arg.clone())
+    }
+    match process.command(env.program(), words).with_input(inspect.sent_again(sent)).output() {
+        ok(found) => {
+            if found.code == MISTAKE {
+                eprint(found.errors.trim())
+                env.exit(MISTAKE)
+            }
+            if found.code == 0 {
+                io.write(found.text)
+                return
+            }
+            eprint(found.errors.trim())
+        }
+        err(error) => eprint("{error}")
+    }
+    if args.len() == 2 {
+        io.write(inspect.NOTHING_FITS)
+        return
+    }
+    show(inspect.only_syntax(args[0], sent))
+}
+
+fn answer_here(args: List[str]) {
+    check_place(args)
+    match inspect.files(io.read_bytes()) {
+        ok(files) => {
+            var place = no_place()
+            if args.len() == 2 {
+                place = inspect.place(args[1])
+            }
+            show(inspect.inspect(args[0], files, place))
+        }
+        err(problem) => stop(problem)
+    }
+}
+
+fn no_place() -> Option[inspect.Place] {
+    return none
+}
+
+fn show(answer: Result[str, str]) {
+    match answer {
+        ok(text) => io.write(text)
+        err(problem) => stop(problem)
     }
 }

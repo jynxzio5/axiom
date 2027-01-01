@@ -1,0 +1,123 @@
+// The building blocks below the language itself: addresses, memory that always exists, and steps that no other thread can
+// divide. The compiler writes them in place, see its `codegen/raw.ax`.
+//
+// In the runtime an address is a `u64`, and `+`, `-`, `*`, `<<`, `>>` and conversions of whole numbers wrap around
+// instead of stopping the program.
+
+// A text or a list as it lies in memory. `cap` is 0 when the memory belongs to something else: a fixed text or a borrowed
+// part. The compiler's `codegen/layout.ax` relies on exactly this.
+pub extern struct Row {
+    pub items: u64
+    pub len: int
+    pub cap: int
+}
+
+pub builtin fn at[T](address: u64) -> Ptr[T]
+pub builtin fn address_of[T](mut value: T) -> u64
+// A single value that exists as long as the program, at first all zeros. There is one for each type.
+pub builtin fn kept[T]() -> List[T]
+// The number that every hash starts with.
+pub builtin fn seed() -> u64
+// Memory as a list that doesn't own it, to read and change what is there.
+pub builtin fn view[T](address: u64, count: int) -> List[T]
+// How a text or a list lies in memory.
+pub builtin fn row[T](value: T) -> Row
+// A number at any address; the functions below say which type it has.
+builtin fn get[T](address: u64) -> T
+pub builtin fn set[T](address: u64, value: T)
+// Any value at an address: takes it out, or puts one into memory that has none.
+pub builtin fn take_at[T](address: u64) -> T
+pub builtin fn put_at[T](address: u64, own value: T)
+pub builtin fn copy(to: u64, from: u64, count: int)
+pub builtin fn fill_with(address: u64, byte: u8, count: int)
+// Negative, 0 or positive, like `memcmp` in C.
+pub builtin fn compare(a: u64, b: u64, count: int) -> i32
+// Which of the 16 bytes at `a` are `first` while the one at the same distance from `b` is `last`: a bit for each.
+pub builtin fn both_fit(a: u64, first: u8, b: u64, last: u8) -> u64
+// The upper half of a product with 128 bits.
+pub builtin fn multiply_high(a: u64, b: u64) -> u64
+// How many zeros stand before the first 1, and behind the last one.
+pub builtin fn zeros_before(number: u64) -> u64
+pub builtin fn zeros_behind(number: u64) -> u64
+pub builtin fn bits_of(number: float) -> u64
+pub builtin fn float_of(bits: u64) -> float
+// A function with a name as a number, and a call of it.
+pub builtin fn code_of(function: fn()) -> u64
+pub builtin fn call_code(code: u64)
+pub builtin fn function_at[F](address: Ptr[u8]) -> F
+// One of the 64 numbers that Windows keeps for each thread.
+pub builtin fn own_slot(offset: u64) -> u64
+pub builtin fn set_own_slot(offset: u64, value: u64)
+// The same condition, for one that hardly ever holds. What is done then stays out of the way of everything else.
+pub builtin fn rarely(condition: bool) -> bool
+// A short moment for a thread that looks again and again.
+pub builtin fn relax()
+
+// Numbers that several threads use. Everything before such a step has happened when another thread sees its result.
+builtin fn load_shared[T](address: u64) -> T
+pub builtin fn store_shared[T](address: u64, value: T)
+// These two return what was there before.
+pub builtin fn add_shared[T](address: u64, value: T) -> T
+pub builtin fn swap_shared[T](address: u64, value: T) -> T
+// Whether `old` was there, which is then replaced.
+pub builtin fn change_shared[T](address: u64, old: T, new: T) -> bool
+
+pub fn byte(address: u64) -> u8 {
+    return get(address)
+}
+
+pub fn unit(address: u64) -> u16 {
+    return get(address)
+}
+
+pub fn half(address: u64) -> u32 {
+    return get(address)
+}
+
+pub fn word(address: u64) -> u64 {
+    return get(address)
+}
+
+pub fn signed8(address: u64) -> i8 {
+    return get(address)
+}
+
+pub fn signed16(address: u64) -> i16 {
+    return get(address)
+}
+
+pub fn signed32(address: u64) -> i32 {
+    return get(address)
+}
+
+pub fn single(address: u64) -> f32 {
+    return get(address)
+}
+
+pub fn shared_half(address: u64) -> u32 {
+    return load_shared(address)
+}
+
+pub fn shared_word(address: u64) -> u64 {
+    return load_shared(address)
+}
+
+pub fn shared_whole(address: u64) -> int {
+    return load_shared(address)
+}
+
+// The text at an address, borrowed.
+pub fn text(address: u64, len: int) -> str {
+    return text_from(Row(items: address, len: len, cap: 0))
+}
+
+// A text from the compiler, which ends with a zero.
+pub fn fixed(address: u64) -> str {
+    var len = 0
+    while byte(address + u64(len)) != 0 {
+        len += 1
+    }
+    return text(address, len)
+}
+
+builtin fn text_from(row: Row) -> str

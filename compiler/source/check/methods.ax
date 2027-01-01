@@ -1,0 +1,178 @@
+// Checks calls of methods.
+
+use check.calls
+use check.checker
+use check.expressions
+use check.fields
+use check.interfaces
+use check.mismatch
+use check.names
+use check.places
+use check.program
+use check.scope
+use check.suggestions
+use check.types
+use diagnostics.source
+use syntax.ast
+
+// `of.name(args)`
+pub fn check(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, name: ast.Name, args: List[ast.Arg], want: int, span: source.Span) -> program.Value {
+    var hint = types.ANY
+    if want != types.ANY and keeps_type(mut c, f, want, name.text) {
+        hint = want
+    }
+    var receiver = expressions.check(mut c, mut f, of, hint)
+    let ty = receiver.ty
+    if c.at_cursor(name.text) {
+        names.fit_members(mut c, f, ty)
+        return calls.skip(mut c, mut f, args, span)
+    }
+    if c.types.has_error(ty) {
+        return calls.skip(mut c, mut f, args, span)
+    }
+    if name.text == "clone" {
+        c.note(name.span, names.Meaning.Clone)
+        if args.len() > 0 {
+            c.words("arguments", span, "`clone` takes no arguments", "write `.clone()`")
+        }
+        return program.value(program.ValueKind.Clone, [receiver], ty, span)
+    }
+    let id = interfaces.find_method(c, ty, name.text, f.generics)
+    if id < 0 {
+        if fields.has_field(c, ty, name.text) {
+            let function = fields.field(mut c, f, receiver, name, of.span.to(name.span))
+            return calls.value(mut c, mut f, function, args, span)
+        }
+        no_method(mut c, f, receiver, name, span)
+        return calls.skip(mut c, mut f, args, span)
+    }
+    c.note(name.span, names.Meaning.Function(id))
+    let home = c.program.functions[id].module
+    if not c.program.functions[id].public and not c.same_module(f.module, home) {
+        var fix = "write `pub` in front of it in {c.files.files[c.program.functions[id].span.file].path}, or use a public method"
+        if c.modules[home].library {
+            fix = interfaces.public_members(c, f, ty)
+        }
+        c.words("private", name.span, "the method `{name.text}` is private to its module", fix)
+    }
+    var mode = ast.Mode.Read
+    if c.program.functions[id].params.len() > 0 {
+        mode = c.program.functions[id].params[0].mode
+    }
+    match mode {
+        ast.Mode.Read => {}
+        ast.Mode.Own => places.take(mut c, mut f, mut receiver)
+        ast.Mode.Mut => places.changeable(mut c, f, receiver, "`{name.text}`")
+    }
+    var slots = interfaces.method_arguments(c, ty)
+    while slots.len() < c.program.functions[id].generics.len() {
+        slots.push(types.ANY)
+    }
+    return calls.function(mut c, mut f, calls.Target(function: id, slots: slots, receiver: [receiver], span: span, name_span: name.span), args, want)
+}
+
+// Whether a method gives back the type it is called on, as in `column(...).gap(8.0)`. Then the type that is wanted here
+// is also wanted in front of the point, where it may be the only hint.
+fn keeps_type(mut c: checker.Checker, f: scope.Scope, ty: int, method: str) -> bool {
+    if method == "clone" {
+        return true
+    }
+    let id = c.types.def(ty)
+    if id < 0 {
+        return false
+    }
+    let function = interfaces.find_method(c, ty, method, f.generics)
+    if function < 0 or c.program.functions[function].generics.len() != c.types.arguments(ty).len() {
+        return false
+    }
+    return c.program.functions[function].result == c.types.named_itself(id)
+}
+
+fn no_method(mut c: checker.Checker, f: scope.Scope, receiver: program.Value, name: ast.Name, span: source.Span) {
+    let ty = receiver.ty
+    let text = c.text(receiver.span).clone()
+    let wrong = "{c.a(f.module, ty)} has no method `{name.text}`"
+    let advice = mismatch.advice(c, ty, name.text, text)
+    if advice != "" {
+        c.words("unknown-name", name.span, wrong, advice)
+        return
+    }
+    match mismatch.inside(c, f, receiver, name, wrong) {
+        some(message) => {
+            c.error(message.clone())
+            return
+        }
+        none => {}
+    }
+    var known = List[str]()
+    for method in interfaces.visible_methods(c, f, ty) {
+        known.push(method.name.clone())
+    }
+    let plain = suggestions.plain(name.text)
+    if exact_fix(mut c, receiver, name, plain, known, wrong, span) {
+        return
+    }
+    let fix = habit(c, f, ty, plain, known, text)
+    if fix != "" {
+        c.words("unknown-name", name.span, wrong, fix)
+        return
+    }
+    let found = suggestions.closest(name.text, known)
+    if known.len() == 0 {
+        c.words("unknown-name", name.span, wrong, "write a function that takes the value as an argument")
+        return
+    }
+    c.unknown(name.span, wrong, found, interfaces.public_members(c, f, ty))
+}
+
+// Reports methods of other languages that can be replaced exactly. Returns whether this is one.
+fn exact_fix(mut c: checker.Checker, receiver: program.Value, name: ast.Name, plain: str, known: List[str], wrong: str, span: source.Span) -> bool {
+    let code = "unknown-name"
+    if plain == "isempty" and known.contains("len") {
+        c.change(code, name.span, wrong.clone(), span, "{c.text(receiver.span)}.len() == 0")
+        return true
+    }
+    if ["tostring", "tostr", "str"].contains(plain) {
+        c.change(code, name.span, wrong.clone(), span, "\"{mismatch.piece(c, receiver)}\"")
+        return true
+    }
+    if plain == "unwrap" and known.contains("expect") {
+        c.change(code, name.span, wrong.clone(), name.span.to(span.after()), "expect(\"why this can't fail\")")
+        return true
+    }
+    if plain == "iter" and known.contains("push") or plain == "intoiter" and known.contains("push") {
+        c.change(code, name.span, wrong.clone(), receiver.span.after().to(span.after()), "")
+        return true
+    }
+    if c.types.is_map(receiver.ty) and ["add", "push", "append", "put"].contains(plain) {
+        c.change(code, name.span, wrong.clone(), name.span, "set")
+        return true
+    }
+    return false
+}
+
+// What to write instead of a method that other languages have, or an empty text.
+fn habit(c: checker.Checker, f: scope.Scope, ty: int, plain: str, known: List[str], text: str) -> str {
+    let is_map = c.types.is_map(ty)
+    if ["isnone", "issome", "isok", "iserr"].contains(plain) and known.contains("expect") {
+        return "use `match`, or compare: `x == none`"
+    }
+    if ty == types.STR and ["pushstr", "append", "concat"].contains(plain) {
+        return "build a new text: `{text} = \"{{{text}}}...\"`"
+    }
+    if is_map and ["items", "entries", "iter", "values"].contains(plain) {
+        return "go over the map itself: `for entry in {text} {{ ... }}` with `entry.key` and `entry.value`"
+    }
+    let changes = ["set", "update", "modify", "with", "lock", "write", "store", "add", "fetchadd", "swap", "replace"]
+    if known.contains("change") and known.contains("get") and changes.contains(plain) {
+        let value = c.written(f.module, c.types.arguments(ty)[0])
+        return "change the value with `{text}.change(fn(mut value: {value}) {{ ... }})`, and get a copy with `{text}.get()`"
+    }
+    if is_map and ["getordefault", "setdefault", "entry"].contains(plain) {
+        return "write `{text}.get(key).unwrap_or(...)`, and store a new value with `{text}.set(key, value)`"
+    }
+    if ["map", "filter", "foreach", "fold", "reduce", "any", "all"].contains(plain) {
+        return "write a `for` loop, the one way to go over many values; collect results with `push`"
+    }
+    return ""
+}

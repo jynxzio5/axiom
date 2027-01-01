@@ -1,0 +1,366 @@
+error[type-mismatch] created.ax:37:34
+    let text = fs.read_text(path)?
+                                 ^
+wrong: this fails with `fs.Error`, but the function returns errors as `str`
+fix: insert `.map_err(fn(own e: fs.Error) -> str { return "{e}" })` at 37:34
+
+error[type-mismatch] created.ax:38:12-38:29
+    return fs.read_text(text)
+           ^^^^^^^^^^^^^^^^^^
+wrong: expected a `Result[str, str]`, found a `Result[str, fs.Error]`
+fix: insert `.map_err(fn(own e: fs.Error) -> str { return "{e}" })` at 38:30
+
+error[type-mismatch] created.ax:42:33
+    return ok(fs.read_text(path)?)
+                                ^
+wrong: this fails with `fs.Error`, but the function returns errors as `Wrapped`
+fix: insert `.map_err(Wrapped.Failed)` at 42:33
+
+error[type-mismatch] created.ax:46:33
+    return ok(fs.read_text(path)?)
+                                ^
+wrong: this fails with `fs.Error`, but the function returns errors as `int`
+fix: turn the error into an `int` before the `?` with `.map_err(f)`, where `f` is a function or an enum variant that takes a `fs.Error`
+
+error[duplicate-name] created.ax:54:34-54:37
+    let user = User(name: "Ada", name: "Bob", age: 3)
+                                 ^^^^
+wrong: the field `name` is given twice
+fix: delete one of the two
+
+error[arguments] created.ax:55:17-55:22
+    let empty = User()
+                ^^^^^^
+wrong: `User` is missing fields
+fix: add `name: str, age: int` with a value
+
+error[arguments] created.ax:56:22-56:26
+    let order = User("Ada", 3)
+                     ^^^^^
+wrong: the fields of a struct are written with their names
+fix: insert `name: ` at 56:22
+
+error[arguments] created.ax:56:29
+    let order = User("Ada", 3)
+                            ^
+wrong: the fields of a struct are written with their names
+fix: insert `age: ` at 56:29
+
+error[arguments] created.ax:57:20-57:24
+    let one = User("Ada")
+                   ^^^^^
+wrong: the fields of a struct are written with their names
+fix: write `User(name: str, age: int)`
+
+error[unknown-name] created.ax:58:22-58:24
+    let wrong = User(nam: "Ada", age: "3", size: 1)
+                     ^^^
+wrong: `User` has no field `nam`
+fix: replace 58:22-58:24 with `name`
+
+error[type-mismatch] created.ax:58:39-58:41
+    let wrong = User(nam: "Ada", age: "3", size: 1)
+                                      ^^^
+wrong: expected an `int`, found a `str`
+fix: use a value of type `int` here
+
+error[unknown-name] created.ax:58:44-58:47
+    let wrong = User(nam: "Ada", age: "3", size: 1)
+                                           ^^^^
+wrong: `User` has no field `size`
+fix: its fields are `name: str, age: int`
+
+error[type-mismatch] created.ax:59:28-59:31
+    let pair = Pair(first: none, second: some(1))
+                           ^^^^
+wrong: nothing here says what the type `T` of `none` is
+fix: write the types, such as `Option[int].none`
+
+error[arguments] created.ax:61:16-61:30
+    let rect = Shape.Rect(1.0)
+               ^^^^^^^^^^^^^^^
+wrong: `Shape.Rect` holds 2 values, found 1
+fix: write `Shape.Rect(float, float)` with a value for each type
+
+error[type-mismatch] created.ax:62:17-62:21
+    let shape = Shape(1)
+                ^^^^^
+wrong: `Shape` is an enum; a value of it is one of its variants
+fix: write one of these: `Shape.Circle`, `Shape.Rect`, `Shape.Empty`
+
+error[one-form] created.ax:63:30-63:35
+    let named = Shape.Circle(radius: 1.0)
+                             ^^^^^^
+wrong: the values of a variant have no names
+fix: delete 63:30-63:37
+
+error[arguments] created.ax:64:19-64:32
+    let nothing = Shape.Empty(1)
+                  ^^^^^^^^^^^^^^
+wrong: `Shape.Empty` holds 0 values, found 1
+fix: write `Shape.Empty`
+
+error[type-mismatch] created.ax:65:16-65:24
+    let leaf = Tree.Leaf
+               ^^^^^^^^^
+wrong: nothing here says what the type `T` of `Tree.Leaf` is
+fix: write the types, such as `Tree[int].Leaf`
+
+error[arguments] created.ax:66:10-66:21
+    take(Shape.Circle)
+         ^^^^^^^^^^^^
+wrong: `Shape.Circle` holds 1 value
+fix: write the value in parentheses: `Shape.Circle(float)`
+
+error[unknown-name] created.ax:67:10-67:15
+    take(Circle(1.0))
+         ^^^^^^
+wrong: there is no `Circle` here; the variant is written `Shape.Circle`
+fix: replace 67:10-67:15 with `Shape.Circle`
+
+error[unknown-name] created.ax:68:16-68:23
+    take(Shape.Triangle)
+               ^^^^^^^^
+wrong: the enum `Shape` has no variant `Triangle`
+fix: use one of its variants: Circle, Rect, Empty
+
+error[unknown-name] created.ax:69:16-69:24
+    take(Shape.Unrelated)
+               ^^^^^^^^^
+wrong: the enum `Shape` has no variant `Unrelated`
+fix: use one of its variants: Circle, Rect, Empty
+
+error[type-mismatch] created.ax:70:10-70:12
+    take(1.5)
+         ^^^
+wrong: expected a `Shape`, found a `float`
+fix: replace 70:10-70:12 with `Shape.Circle(1.5)`
+
+error[type-mismatch] created.ax:71:13
+    wrapped(5)
+            ^
+wrong: expected a `Wrapped`, found an `int`
+fix: replace 71:13 with `Wrapped.Number(5)`
+
+error[type-mismatch] created.ax:72:13-72:18
+    wrapped("text")
+            ^^^^^^
+wrong: expected a `Wrapped`, found a `str`
+fix: use a value of type `Wrapped` here
+
+error[one-form] created.ax:73:16-73:17
+    let list = []
+               ^^
+wrong: an empty list is written with its type
+fix: replace 73:16-73:17 with `List[int]()`
+
+error[type-mismatch] created.ax:74:24-74:26
+    let lists = [[1], [2.5]]
+                       ^^^
+wrong: expected an `int`, found a `float`
+fix: replace 74:24-74:26 with `int(2.5)`
+
+error[type-mismatch] created.ax:75:18-75:26
+    let letter = "text"[0]
+                 ^^^^^^^^^
+wrong: a `str` has no items to pick with `[ ]`
+fix: write `"text"[0..0 + 1]` for one byte, or go through `"text".chars()`
+
+error[type-mismatch] created.ax:76:16-76:22
+    let part = 5[0..1]
+               ^^^^^^^
+wrong: only a `List` or a `str` has parts, not an `int`
+fix: use a list or a text here
+
+error[type-mismatch] created.ax:77:16-77:22
+    let item = user[0]
+               ^^^^^^^
+wrong: a `User` has no items to pick with `[ ]`
+fix: use a `List`, a `Map` or a `Pool` here
+
+error[type-mismatch] created.ax:78:15-78:26
+    let two = [1, 2][0, 1]
+              ^^^^^^^^^^^^
+wrong: a list has one index
+fix: for a list of lists write `grid[y][x]`
+
+error[type-mismatch] created.ax:79:16-79:24
+    let kind = List[int]
+               ^^^^^^^^^
+wrong: `List[int]` is a type, not a value
+fix: insert `()` at 79:25
+
+error[type-mismatch] created.ax:80:16-80:19
+    let held = List(1)
+               ^^^^
+wrong: nothing here says what the `List` holds
+fix: replace 80:16-80:19 with `List[int]`
+
+error[type-mismatch] created.ax:81:16-81:19
+    let pool = Pool()
+               ^^^^
+wrong: nothing here says what the `Pool` holds
+fix: replace 81:16-81:19 with `Pool[int]`
+
+error[type-mismatch] created.ax:82:15-82:17
+    let map = Map()
+              ^^^
+wrong: nothing here says what the `Map` holds
+fix: replace 82:15-82:17 with `Map[str, int]`
+
+error[arguments] created.ax:83:16-83:31
+    let map2 = Map[str, int](1)
+               ^^^^^^^^^^^^^^^^
+wrong: `Map[str, int]()` creates an empty one and takes no arguments
+fix: add each value with `.set(key, value)`
+
+error[arguments] created.ax:84:17-84:28
+    let list2 = List[int](1)
+                ^^^^^^^^^^^^
+wrong: `List[int]()` creates an empty one and takes no arguments
+fix: write a list with items as `[a, b]`, or add them with `push`
+
+error[type-mismatch] created.ax:85:14-85:22
+    let id = Id[int]()
+             ^^^^^^^^^
+wrong: an `Id[int]` can't be created like this
+fix: use a value that already has this type
+
+error[one-form] created.ax:86:16-86:21
+    let word = str(5)
+               ^^^^^^
+wrong: a value becomes a text by standing in one
+fix: replace 86:16-86:21 with `"{5}"`
+
+error[one-form] created.ax:87:20-87:24
+    let nothing2 = str()
+                   ^^^^^
+wrong: a value becomes a text by standing in one
+fix: replace 87:20-87:24 with `""`
+
+error[type-mismatch] created.ax:88:15-88:23
+    let yes = int(true)
+              ^^^^^^^^^
+wrong: `int(...)` converts numbers, but this is a `bool`
+fix: use `match x { true => 1 ...` and `false => 0 }`
+
+error[type-mismatch] created.ax:89:18-89:25
+    let number = int("5")
+                 ^^^^^^^^
+wrong: `int(...)` converts numbers, but this is a `str`
+fix: write `"5".parse_int()`, which gives a `Result` because the text may not be a number
+
+error[type-mismatch] created.ax:90:19-90:28
+    let number2 = float("5")
+                  ^^^^^^^^^^
+wrong: `float(...)` converts numbers, but this is a `str`
+fix: write `"5".parse_float()`, which gives a `Result` because the text may not be a number
+
+error[type-mismatch] created.ax:91:19-91:27
+    let number3 = int(user)
+                  ^^^^^^^^^
+wrong: `int(...)` converts numbers, but this is a `User`
+fix: use a number here
+
+error[arguments] created.ax:92:19-92:27
+    let number4 = int(1, 2)
+                  ^^^^^^^^^
+wrong: `int(...)` converts exactly one number
+fix: write `int(x)`
+
+error[type-mismatch] created.ax:93:21-93:24
+    let type_name = User
+                    ^^^^
+wrong: `User` is a type, not a value
+fix: create a value of it, such as `User(...)`
+
+error[unknown-name] created.ax:94:22-94:25
+    let field = User.name
+                     ^^^^
+wrong: `User` is a struct; `name` can't be taken from the type itself
+fix: create a value with `User(...)` and use `.name` on it; functions without `self` stand outside the type
+
+error[unknown-name] created.ax:95:20-95:24
+    let text = int.parse("5")
+                   ^^^^^
+wrong: `int` has nothing called `parse`
+fix: call methods on a value of the type, not on the type itself
+
+error[type-mismatch] created.ax:96:17-96:23
+    let weird = List[5]()
+                ^^^^^^^
+wrong: `List[5]` is not a type
+fix: write a type with names and brackets, such as `List[List[int]]()`
+
+error[type-mismatch] created.ax:97:17-97:20
+    let maybe = some
+                ^^^^
+wrong: nothing here says what the type `T` of `some` is
+fix: call it with a value
+
+error[arguments] created.ax:99:20-99:27
+    let too_many = ok(1, 2)
+                   ^^^^^^^^
+wrong: `ok` holds 1 value, found 2
+fix: write `ok(T)` with a value for each type
+
+error[type-mismatch] created.ax:100:24-100:26
+    let index = [1, 2][1.5]
+                       ^^^
+wrong: expected an `int`, found a `float`
+fix: replace 100:24-100:26 with `int(1.5)`
+
+error[number] created.ax:101:23-101:25
+    let big = u8(1) + 300
+                      ^^^
+wrong: 300 doesn't fit into `u8`, which goes from 0 to 255
+fix: use a smaller number or a larger type
+
+error[number] created.ax:102:15-102:18
+    let low = -129 + i8(1)
+              ^^^^
+wrong: -129 doesn't fit into `i8`, which goes from -128 to 127
+fix: use a smaller number or a larger type
+
+error[type-mismatch] created.ax:103:20-103:25
+    let unsigned = -u8(5)
+                   ^^^^^^
+wrong: a `u8` can't be negative
+fix: convert it first: `-int(...)`
+
+error[type-mismatch] created.ax:104:17-104:23
+    let minus = -"text"
+                ^^^^^^^
+wrong: a `str` can't be negative
+fix: use a number here
+
+error[type-mismatch] created.ax:105:24
+    let not_bool = not 5
+                       ^
+wrong: expected a `bool`, found an `int`
+fix: replace 105:24 with `5 != 0`
+
+error[type-mismatch] created.ax:106:16-106:29
+    let lone = first([1]) + 1
+               ^^^^^^^^^^^^^^
+wrong: `+` needs two values of the same type, but `first([1])` is Option[int] and `1` is int
+fix: take the value out first with `match`, `?` or `.unwrap_or(...)`
+
+error[interface] created.ax:107:13-107:16
+    print("{user} {main} {first([1])}")
+            ^^^^
+wrong: a `User` can't stand in a text, it doesn't support `Show`
+fix: declare `User: Show` and give it `fn show(self) -> str { ... }`
+
+error[interface] created.ax:107:20-107:23
+    print("{user} {main} {first([1])}")
+                   ^^^^
+wrong: a `fn()` can't stand in a text, it doesn't support `Show`
+fix: call it, such as `f(...)`, and show the result
+
+error[interface] created.ax:107:27-107:36
+    print("{user} {main} {first([1])}")
+                          ^^^^^^^^^^
+wrong: an `Option[int]` can't stand in a text, it doesn't support `Show`
+fix: take the value out first with `match`, `?` or `.unwrap_or(...)`
+

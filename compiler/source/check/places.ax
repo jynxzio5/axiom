@@ -1,0 +1,174 @@
+// Decides for every use of a value whether it is moved, copied or only borrowed.
+
+use check.checker
+use check.program
+use check.scope
+use check.types
+use diagnostics.report
+use diagnostics.source
+
+// The variable that a place belongs to, or -1: `user` for `user.names[0]`.
+pub fn root(value: program.Value) -> int {
+    return match value.kind {
+        program.ValueKind.Local(id) => id
+        program.ValueKind.Move(id) => id
+        program.ValueKind.Field(_) => root(value.parts[0])
+        program.ValueKind.Index => root(value.parts[0])
+        _ => -1
+    }
+}
+
+fn is_place(value: program.Value) -> bool {
+    return match value.kind {
+        program.ValueKind.Local(_) => true
+        program.ValueKind.Field(_) => is_place(value.parts[0])
+        program.ValueKind.Index => is_place(value.parts[0])
+        _ => false
+    }
+}
+
+// The number of the variable that a value is, if that owns its value. Otherwise -1.
+pub fn own_variable(f: scope.Scope, value: program.Value) -> int {
+    match value.kind {
+        program.ValueKind.Local(id) => {
+            if f.locals[id].kind == program.LocalKind.Owned {
+                return id
+            }
+        }
+        _ => {}
+    }
+    return -1
+}
+
+// Makes the receiver own the value: moves a variable, keeps a new value, and reports a borrowed one.
+pub fn take(mut c: checker.Checker, mut f: scope.Scope, mut value: program.Value) {
+    if value.owned or c.types.has_error(value.ty) or value.ty == types.NEVER or c.types.is_copy(value.ty) {
+        return
+    }
+    let id = own_variable(f, value)
+    if id >= 0 {
+        f.locals[id].moved = true
+        value.kind = program.ValueKind.Move(id)
+        value.owned = true
+        return
+    }
+    match value.kind {
+        program.ValueKind.Variant(_) => {
+            for i in 0..value.parts.len() {
+                take(mut c, mut f, mut value.parts[i])
+            }
+        }
+        program.ValueKind.Match(_) => {
+            for i in 0..value.arms.len() {
+                for j in 0..value.arms[i].value.len() {
+                    take(mut c, mut f, mut value.arms[i].value[j])
+                }
+            }
+        }
+        program.ValueKind.Closure(_) => keep_closure(mut c, f, value)
+        _ => {
+            let text = c.text(value.span)
+            var what = "`{text}`"
+            if text.len() > 40 or text.contains("\n") {
+                what = "this value"
+            }
+            c.change("borrow", value.span, "{what} is only borrowed here and can't be given away", value.span.after(), ".clone()")
+            value.parts = [value.clone()]
+            value.kind = program.ValueKind.Clone
+        }
+    }
+    value.owned = true
+}
+
+// Reports a closure that only looks at what it uses, but has to be kept.
+fn keep_closure(mut c: checker.Checker, f: scope.Scope, value: program.Value) {
+    var used = List[str]()
+    // What is only borrowed can't be taken over, so the closure needs a copy of it.
+    var borrowed = -1
+    for part in value.parts {
+        used.push("`{c.text(part.span)}`")
+        let id = root(part)
+        if borrowed < 0 and id >= 0 and f.locals[id].kind != program.LocalKind.Owned and not c.types.is_copy(f.locals[id].ty) {
+            borrowed = id
+        }
+    }
+    let wrong = "this closure only looks at {used.join(", ")}, so it can't be kept"
+    if borrowed >= 0 {
+        let name = f.locals[borrowed].name
+        let fix = "write `let {name}2 = {name}.clone()` before the closure, use `{name}2` inside it, and start it with `own fn`"
+        c.words("borrow", value.span, wrong, fix)
+        return
+    }
+    c.error(report.words("borrow", value.span, wrong, "let it take over what it uses").edit(value.span.before(), "own "))
+}
+
+// For `let`: a variable is moved, a borrow stays a borrow.
+pub fn take_or_borrow(mut c: checker.Checker, mut f: scope.Scope, mut value: program.Value) {
+    var takes = own_variable(f, value) >= 0
+    match value.kind {
+        program.ValueKind.Match(_) => {
+            for arm in value.arms {
+                for result in arm.value {
+                    takes = takes or result.owned or own_variable(f, result) >= 0
+                }
+            }
+        }
+        _ => {}
+    }
+    if takes {
+        take(mut c, mut f, mut value)
+    }
+}
+
+// Requires a place that may be changed, and explains how to make it one.
+pub fn changeable(mut c: checker.Checker, f: scope.Scope, place: program.Value, what: str) -> bool {
+    if c.types.has_error(place.ty) {
+        return true
+    }
+    let id = root(place)
+    let span = place.span
+    if id < 0 or not is_place(place) {
+        let wrong = "`{c.text(span)}` is not a variable, so {what} has no effect that lasts"
+        c.words("not-changeable", span, wrong, "put the value into a `var` first and use that")
+        return false
+    }
+    let local = f.locals[id]
+    if local.mutable or local.kind == program.LocalKind.Changed {
+        return true
+    }
+    let name = local.name
+    let wrong = "`{name}` can't be changed"
+    if f.is_outside(id) {
+        let wrong_here = "{wrong} in here, a closure only looks at the variables around it"
+        if f.on_thread {
+            let fix = "`return` what this closure finds out and put it into `{name}` afterwards, or make it a `thread.Shared({name})` and use its `.change(...)`"
+            c.words("not-changeable", span, wrong_here, fix)
+            return false
+        }
+        let ty = c.written(f.module, local.ty)
+        let fix = "give the closure a parameter `mut {name}2: {ty}` and pass the variable to it, or use a `for` loop instead of a closure"
+        c.words("not-changeable", span, wrong_here, fix)
+        return false
+    }
+    let copied = c.types.is_copy(local.ty)
+    let is_owned = local.kind == program.LocalKind.Owned
+    if is_owned or copied {
+        match local.word {
+            some(word) => {
+                c.change("not-changeable", span, "{wrong}, it is declared with `let`", word, "var")
+                return false
+            }
+            none => {}
+        }
+    }
+    if id >= f.parameters {
+        let fix = "make a copy with `var new_{name} = {name}.clone()`, or change the original by index, such as `xs[i]`"
+        c.words("not-changeable", span, "{wrong}, it only borrows its value", fix)
+    } else if is_owned and not copied {
+        let fix = "start the function with `var new_{name} = {name}` and change that"
+        c.words("not-changeable", span, "{wrong}, parameters stay as they are", fix)
+    } else {
+        c.change("not-changeable", span, "{wrong}, this parameter is only read", local.span.before(), "mut ")
+    }
+    return false
+}

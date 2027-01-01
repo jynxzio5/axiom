@@ -1,0 +1,166 @@
+// Checks `match`.
+
+use check.checker
+use check.coverage
+use check.expressions
+use check.loops
+use check.patterns
+use check.places
+use check.program
+use check.scope
+use check.statements
+use check.suggestions
+use check.types
+use diagnostics.source
+use syntax.ast
+
+// Checks a `match`. With `used`, its cases must give a value. `ends` is set to whether no case reaches its end.
+pub fn check(mut c: checker.Checker, mut f: scope.Scope, tree: ast.Match, want: int, span: source.Span, used: bool, mut ends: bool) -> program.Value {
+    var subject = expressions.check(mut c, mut f, tree.subject, types.ANY)
+    loops.take_apart(mut c, mut f, mut subject, tree.own_word)
+    let ty = subject.ty
+    let taken = subject.owned
+    var wanted = want
+    var arms = List[program.Arm]()
+    var good_patterns = true
+    ends = true
+    for arm in tree.arms {
+        f.open()
+        let errors = c.errors.len()
+        let pattern = patterns.check(mut c, mut f, arm.pattern, ty, taken)
+        good_patterns = good_patterns and c.errors.len() == errors
+        var body = List[program.Statement]()
+        var result = List[program.Value]()
+        match arm.body {
+            ast.ArmBody.Block(block) => {
+                let block_ends = statements.block(mut c, mut f, block, mut body)
+                if used and not block_ends {
+                    let fix = "write the value directly after `=>`; a block is only possible here when it ends in `return`, `break`, `continue` or a call that never returns"
+                    c.words("type-mismatch", block.span, "this case gives no value, but the `match` is used as one", fix)
+                }
+                ends = ends and block_ends
+            }
+            ast.ArmBody.Value(value_tree) => {
+                let value = arm_value(mut c, mut f, value_tree, wanted, used, mut ends)
+                if value.ty == types.NEVER or not used {
+                    body.push(program.Statement.Value(value))
+                } else {
+                    ends = false
+                    if wanted == types.ANY and value.ty != types.ERROR {
+                        wanted = value.ty
+                    }
+                    result.push(value)
+                }
+            }
+        }
+        f.close()
+        arms.push(program.Arm(pattern: pattern, body: body, value: result))
+    }
+    if good_patterns and not c.types.has_error(ty) {
+        coverage.check(mut c, f.module, tree, ty, arms)
+    }
+    var result_type = wanted
+    if ends and (used or arms.len() > 0) {
+        result_type = types.NEVER
+    } else if not used {
+        result_type = types.UNIT
+    } else if wanted == types.ANY {
+        result_type = types.ERROR
+    }
+    // Either every case gives a new value, or the whole `match` counts as borrowed until someone owns it.
+    let is_owned = used and all_owned(arms)
+    var value = program.Value(kind: program.ValueKind.Match(taken), parts: [subject], arms: arms, ty: result_type, span: span, owned: is_owned)
+    if used and not is_owned and has_to_own(mut c, f, value) {
+        places.take(mut c, mut f, mut value)
+    }
+    return value
+}
+
+// The value of a case. One that isn't used belongs to a statement.
+fn arm_value(mut c: checker.Checker, mut f: scope.Scope, tree: ast.Expr, want: int, used: bool, mut ends: bool) -> program.Value {
+    if used {
+        if want == types.ANY {
+            return expressions.check(mut c, mut f, tree, types.ANY)
+        }
+        return expressions.expect(mut c, mut f, tree, want)
+    }
+    match tree.kind {
+        ast.ExprKind.Match(inner) => {
+            var inner_ends = false
+            let value = check(mut c, mut f, inner[0], types.ANY, tree.span, false, mut inner_ends)
+            ends = ends and inner_ends
+            return value
+        }
+        _ => {}
+    }
+    let value = expressions.check(mut c, mut f, tree, types.ANY)
+    if value.ty != types.NEVER {
+        ends = false
+        statements.unused(mut c, f, value)
+    }
+    return value
+}
+
+fn all_owned(arms: List[program.Arm]) -> bool {
+    for arm in arms {
+        for value in arm.value {
+            if not value.owned {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+// When some cases give new values and others borrowed ones, all of them have to be owned.
+fn has_to_own(mut c: checker.Checker, f: scope.Scope, value: program.Value) -> bool {
+    for arm in value.arms {
+        for result in arm.value {
+            if result.owned {
+                let is_text = match result.kind {
+                    program.ValueKind.Text(_) => true
+                    _ => false
+                }
+                if not is_text {
+                    return true
+                }
+            } else if not c.types.is_copy(result.ty) {
+                // What a case took out of the subject would be freed with the case.
+                let id = places.root(result)
+                if id >= 0 and f.locals[id].kind == program.LocalKind.Owned and patterns.binds(arm.pattern, id) {
+                    return true
+                }
+            }
+        }
+    }
+    return false
+}
+
+// Finds a variant of an enum by its name alone. Returns its place, or -1.
+pub fn find_variant(c: checker.Checker, ty: int, name: str) -> int {
+    let id = c.types.def(ty)
+    if id < 0 {
+        return -1
+    }
+    let plain = suggestions.plain(name)
+    for i in 0..c.types.defs[id].variants.len() {
+        if suggestions.plain(c.types.defs[id].variants[i].name) == plain {
+            return i
+        }
+    }
+    return -1
+}
+
+// A variant as it has to be written in a module.
+pub fn variant_text(c: checker.Checker, module: int, id: int, i: int) -> str {
+    let name = c.types.defs[id].variants[i].name
+    let home = c.types.defs[id].module
+    if home == checker.PRELUDE and ["some", "none", "ok", "err"].contains(name) {
+        return name.clone()
+    }
+    let used = c.name_of_module(module, home)
+    if used != "" {
+        return "{used}.{c.types.defs[id].name}.{name}"
+    }
+    return "{c.types.defs[id].name}.{name}"
+}

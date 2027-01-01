@@ -1,0 +1,119 @@
+// What the compiler says about programs: those in `tests/errors/` must be rejected with exactly the messages in the `.err`
+// file next to them, and the examples in the documents must be right.
+
+use programs
+use setup
+use std.fs
+use std.thread
+
+pub fn errors(s: setup.Setup) -> List[str] {
+    let folder = "{s.root}/tests/errors"
+    var files = List[str]()
+    for name in setup.names(folder) {
+        if name.ends_with(".ax") {
+            files.push(name.clone())
+        }
+    }
+    return setup.all_of(thread.map(files, fn(name: str) -> List[str] {
+        let output = s.axiom(folder, ["check", name.clone()])
+        if output.code != 1 {
+            return ["{name} ended with {output.code}"]
+        }
+        return programs.compare(s, "{folder}/{setup.without_ending(name)}.err", setup.same(output.errors))
+    }))
+}
+
+pub fn documents(s: setup.Setup) -> List[str] {
+    let folder = s.folder("documents")
+    var problems = List[str]()
+    for document in ["README.md", "spec/SPEC.md", "library/UI.md", "library/NET.md"] {
+        let examples = setup.examples_in("{s.root}/docs/{document}")
+        if examples.len() == 0 {
+            problems.push("there are no examples in {document}")
+        }
+        var number = 0
+        for example in examples {
+            number += 1
+            var text = example.clone()
+            // The spec leaves out what its reader knows already.
+            if text.contains("List[User]") {
+                text = "{text}\nstruct User {{\n    name: str\n    age: int\n}}\n"
+            }
+            if not text.contains("fn main()") {
+                text = "{text}\nfn main() {{\n}}\n"
+            }
+            setup.write("{folder}/example.ax", text)
+            let output = s.axiom(folder, ["check", "example.ax"])
+            if output.code != 0 {
+                problems.push("example {number} of {document}\n{output.errors}")
+            }
+        }
+    }
+    return problems
+}
+
+// Programs are nested in one of these ways: the start, what comes before and after the middle on every level, and the end.
+struct Nest {
+    start: str
+    before: str
+    middle: str
+    after: str
+    end: str
+}
+
+fn nests() -> List[Nest] {
+    let value = "fn main() {{\n    let x = 1\n    let y = "
+    let end = "\n}}\n"
+    return [
+        Nest(start: value.clone(), before: "(", middle: "x", after: " + 1)", end: end.clone()),
+        Nest(start: value.clone(), before: "", middle: "x", after: " + x", end: end.clone()),
+        Nest(start: value.clone(), before: "", middle: "x", after: ".max(2)", end: end.clone()),
+        Nest(start: value.clone(), before: "-", middle: "x", after: "", end: end.clone()),
+        Nest(start: value.clone(), before: "not ", middle: "true", after: "", end: end.clone()),
+        Nest(start: value.clone(), before: "some(", middle: "x", after: ")", end: end.clone()),
+        Nest(start: value.clone(), before: "[", middle: "x", after: "]", end: end.clone()),
+        Nest(start: value.clone(), before: "\"a{{", middle: "x", after: "}}\"", end: end.clone()),
+        Nest(start: value.clone(), before: "match x {{\n1 => ", middle: "5", after: "\n_ => 0\n}}", end: end.clone()),
+        Nest(start: value.clone(), before: "fn() -> int {{\nlet z = ", middle: "5", after: "\nreturn 1\n}}", end: end.clone()),
+        Nest(start: "fn main() {{\n", before: "if true {{\n", middle: "print(\"\")\n", after: "}}\n", end: "}}\n"),
+        Nest(start: "fn main() {{\nlet x = 1\nif x == 0 {{\n}}", before: "", middle: "", after: " else if x == 2 {{\n}}", end: end.clone()),
+        Nest(start: "fn main() {{\nlet x = some(1)\nmatch x {{\n", before: "some(", middle: "_", after: ")", end: " => {{}}\n_ => {{}}\n}}\n}}\n"),
+        Nest(start: "fn f(x: ", before: "List[", middle: "int", after: "]", end: ") {{\n}}\n\nfn main() {{\n}}\n"),
+    ]
+}
+
+// However deep a program is nested, the compiler doesn't crash, and it explains the limit once.
+pub fn nesting(s: setup.Setup) -> List[str] {
+    let folder = s.folder("nesting")
+    let all = nests()
+    var numbers = List[int]()
+    for i in 0..all.len() {
+        for depth in [90, 300, 30000] {
+            numbers.push(i * 100000 + depth)
+        }
+    }
+    return setup.all_of(thread.map(numbers, fn(number: int) -> List[str] {
+        let nest = all[number / 100000].clone()
+        let depth = number % 100000
+        let name = "nest{number}.ax"
+        setup.write("{folder}/{name}", "{nest.start}{nest.before.repeat(depth)}{nest.middle}{nest.after.repeat(depth)}{nest.end}")
+        let output = s.axiom(folder, ["check", name.clone()])
+        let found = output.errors.split("error[").len() - 1
+        let limited = output.errors.contains("error[nesting]")
+        if output.code > 1 or depth > 200 and (not limited or found != 1) or depth < 200 and limited {
+            return ["{name} ended with {output.code} and {found} messages\n{output.errors[0..output.errors.len().min(600)]}"]
+        }
+        return List[str]()
+    }))
+}
+
+// The message that the spec shows is what the compiler says.
+pub fn example_message(s: setup.Setup) -> List[str] {
+    let folder = s.folder("message")
+    setup.write("{folder}/main.ax", "fn main() {{\n    let count = 2\n    let price = 1.5\n    let total = count + price\n    print(\"{{total}}\")\n}}\n")
+    let found = setup.same(s.axiom(folder, ["check", "main.ax"]).errors).trim().clone()
+    if setup.read("{s.root}/docs/spec/SPEC.md").contains(found) {
+        return List[str]()
+    }
+    return ["the spec doesn't show this message:\n{found}"]
+}

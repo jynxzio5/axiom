@@ -40,7 +40,7 @@ pub fn link(input: &LinkInput) -> Result<(), String> {
     command.arg(if input.windowed { "/subsystem:windows" } else { "/subsystem:console" });
     command.arg(if input.starts_c { "/entry:mainCRTStartup" } else { "/entry:ax_begin" });
     command.args(HELPERS);
-    command.args(["/nologo", "/opt:ref", "/opt:icf", "/incremental:no", "/errorlimit:20", STACK]);
+    command.args(["/nologo", "/opt:ref", "/opt:icf", "/incremental:no", "/brepro", "/errorlimit:20", STACK]);
     command.arg(format!("/out:{}", input.output.display()));
     command.arg(format!("/libpath:{}", input.own_libraries.display()));
     command.args(input.objects).arg(input.runtime).args(SYSTEM);

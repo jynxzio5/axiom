@@ -18,7 +18,7 @@ mod suggestions;
 pub mod types;
 
 use axiom_diagnostics::{Diagnostic, FileId, SourceMap};
-pub use library::{PRELUDE_PATH, module_at as library_module_at, source as library_source};
+pub use library::{PRELUDE_PATH, module_at as library_module_at, source as library_source, way_to as way_to_library_module};
 use names::Inspection;
 use program::Program;
 

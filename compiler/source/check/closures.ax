@@ -1,0 +1,263 @@
+// Checks closures: functions without a name that may use the variables around them.
+//
+// The body is checked like a function of its own. Every variable around it is there as a local that only looks at the
+// value; those that the body really uses become part of the closure.
+
+use check.checker
+use check.names
+use check.places
+use check.program
+use check.scope
+use check.statements
+use check.types
+use check.written
+use diagnostics.source
+use syntax.ast
+
+// A use of a variable.
+pub fn variable(mut c: checker.Checker, mut f: scope.Scope, id: int, span: source.Span) -> program.Value {
+    if f.is_outside(id) and not f.used.contains(id) {
+        f.used.set(id, span)
+    }
+    c.note(span, names.Meaning.Local(f.locals[id].span))
+    return program.borrowed(program.ValueKind.Local(id), List[program.Value](), f.locals[id].ty, span)
+}
+
+// Whether a parameter can be declared with one mode where the other one is needed. What is copied anyway can be read
+// or taken over, there is no difference.
+pub fn same_mode(mut c: checker.Checker, a: ast.Mode, b: ast.Mode, ty: int) -> bool {
+    return a == b or a != ast.Mode.Mut and b != ast.Mode.Mut and c.types.is_copy(ty)
+}
+
+// Checks a closure. In `want`, the type that is needed or `ANY`, unknown parts are `ERROR`.
+pub fn check(mut c: checker.Checker, mut f: scope.Scope, tree: ast.Closure, want: int, span: source.Span) -> program.Value {
+    var wanted = Option[types.Function].none
+    match c.types.kinds[want] {
+        types.Kind.Function(function) => wanted = some(function.clone())
+        _ => {}
+    }
+    match wanted {
+        some(function) => {
+            if function.external {
+                c.words("c-type", tree.head, "C can't call a closure", "declare an `extern fn` with this body outside of the function, and pass its name")
+                return c.failed(span)
+            }
+        }
+        none => {}
+    }
+    let errors = c.errors.len()
+    var params = List[program.Param]()
+    var result = signature(mut c, f, tree, wanted, mut params)
+    let count = params.len()
+
+    var inner = scope.new_scope(f.module, f.generics.clone(), result, tree.head)
+    for p in params {
+        inner.locals.push(scope.parameter(p))
+    }
+    var around = List[int]()
+    for visible in f.scopes {
+        for one in visible {
+            if one.name != "_" {
+                inner.scopes[0].push(scope.Visible(name: one.name.clone(), id: inner.locals.len()))
+                around.push(one.id)
+                let outer = f.locals[one.id]
+                inner.locals.push(program.Local(name: outer.name.clone(), ty: outer.ty, kind: program.LocalKind.Borrowed, mutable: false, moved: false, span: outer.span, word: none))
+            }
+        }
+    }
+    for i in 0..count {
+        inner.scopes[0].push(scope.Visible(name: params[i].name.clone(), id: i))
+    }
+    inner.parameters = count
+    inner.outside = count
+    inner.outside_end = inner.locals.len()
+    inner.declaring = f.declaring.clone()
+    inner.closure = some(tree.head)
+    inner.on_thread = f.to_threads
+    let block = statements.whole_body(mut c, mut inner, tree.body)
+    if tree.result == none and (inner.result == types.ERROR or any_error(c, params)) {
+        result = types.ERROR
+    }
+    let sound = c.errors.len() == errors
+
+    var captures = inner.used.keys()
+    captures.sort()
+    var values = List[program.Value]()
+    for id in captures {
+        var value = variable(mut c, mut f, around[id - count], inner.used[id])
+        if tree.own_word != none {
+            give(mut c, mut f, mut value)
+        }
+        values.push(value)
+    }
+    match tree.own_word {
+        some(word) => {
+            if captures.len() == 0 and sound {
+                let words = source.Span(file: word.file, start: word.start, end: tree.head.start)
+                c.change("one-form", word, "this closure uses no variables from outside, so there is nothing to take over", words, "")
+            }
+        }
+        none => {}
+    }
+    match wanted {
+        some(function) => {
+            if function.params.len() != count {
+                return c.failed(span)
+            }
+        }
+        none => {}
+    }
+    var modes = List[ast.Mode]()
+    var list = List[int]()
+    for p in params {
+        modes.push(p.mode)
+        list.push(p.ty)
+    }
+    let ty = c.types.add(types.Kind.Function(types.Function(external: false, modes: modes, params: list, result: result)))
+    let is_owned = tree.own_word != none or captures.len() == 0
+    let body = program.Body(sound: sound, locals: inner.locals.clone(), block: block)
+    c.program.closures.push(program.Closure(params: params, result: result, captures: captures, body: body, span: tree.head))
+    let kind = program.ValueKind.Closure(c.program.closures.len() - 1)
+    return program.Value(kind: kind, parts: values, arms: List[program.Arm](), ty: ty, span: span, owned: is_owned)
+}
+
+fn any_error(c: checker.Checker, params: List[program.Param]) -> bool {
+    for p in params {
+        if c.types.has_error(p.ty) {
+            return true
+        }
+    }
+    return false
+}
+
+// Resolves the signature and compares it with what is needed; the needed one is taken if they differ. Returns the type
+// of the result.
+fn signature(mut c: checker.Checker, f: scope.Scope, tree: ast.Closure, wanted: Option[types.Function], mut params: List[program.Param]) -> int {
+    var needed = List[int]()
+    var needed_modes = List[ast.Mode]()
+    var needed_result = types.ANY
+    match wanted {
+        some(function) => {
+            if function.params.len() == tree.params.len() {
+                needed = function.params.clone()
+                needed_modes = function.modes.clone()
+                needed_result = function.result
+            }
+        }
+        none => {}
+    }
+    var wrong = ""
+    for i in 0..tree.params.len() {
+        let p = tree.params[i]
+        let name = p.name.text
+        check_name(mut c, f, p.name, params)
+        var ty = types.ANY
+        match p.ty {
+            some(written_here) => ty = written.resolve(mut c, f.module, f.generics, written_here)
+            none => {}
+        }
+        var mode = p.mode
+        if i < needed.len() and not c.types.has_error(needed[i]) {
+            if ty == types.ANY {
+                wrong = "a closure states its types like every function"
+            } else if wrong == "" and not c.types.has_error(ty) and (ty != needed[i] or not same_mode(mut c, mode, needed_modes[i], ty)) {
+                wrong = "this closure doesn't have the signature that is needed here"
+            }
+            mode = needed_modes[i]
+            ty = needed[i]
+        } else if ty == types.ANY {
+            c.words("syntax", p.name.span, "the parameter `{name}` has no type", "write its type after it, such as `{name}: int`")
+            ty = types.ERROR
+        }
+        names.note_parameter(mut c, f.module, p.name, mode, ty)
+        params.push(program.Param(name: name.clone(), mode: mode, ty: ty, span: p.name.span))
+    }
+    var result = types.UNIT
+    match tree.result {
+        some(written_here) => result = written.resolve(mut c, f.module, f.generics, written_here)
+        none => {}
+    }
+    if needed_result != types.ANY and not c.types.has_error(needed_result) {
+        if wrong == "" and result != needed_result and not c.types.has_error(result) {
+            wrong = "this closure doesn't have the signature that is needed here"
+        }
+        result = needed_result
+    }
+    if wrong != "" {
+        report_signature(mut c, f, tree, params, result, wrong)
+    }
+    match wanted {
+        some(function) => {
+            if function.params.len() != tree.params.len() {
+                report_count(mut c, f, tree, function)
+            }
+        }
+        none => {}
+    }
+    return result
+}
+
+fn check_name(mut c: checker.Checker, f: scope.Scope, name: ast.Name, others: List[program.Param]) {
+    if name.text == "_" {
+        return
+    }
+    var taken = f.find(name.text) >= 0
+    for other in others {
+        taken = taken or other.name == name.text
+    }
+    if taken {
+        let fix = "choose another name, such as `{name.text}2`, here and in the closure"
+        c.words("duplicate-name", name.span, "`{name.text}` is already declared, and one name means one value", fix)
+    }
+}
+
+fn report_signature(mut c: checker.Checker, f: scope.Scope, tree: ast.Closure, params: List[program.Param], result: int, wrong: str) {
+    var list = List[str]()
+    var complete = not c.types.has_error(result)
+    for p in params {
+        complete = complete and not c.types.has_error(p.ty)
+        list.push("{types.mode_word(p.mode)}{p.name}: {c.written(f.module, p.ty)}")
+    }
+    let fixed = head_text(c, f, list, result)
+    if complete {
+        c.change("type-mismatch", tree.head, wrong.clone(), tree.head, fixed)
+    } else {
+        c.words("type-mismatch", tree.head, wrong.clone(), "write all types: `{fixed.replace("?", "...")}`")
+    }
+}
+
+fn report_count(mut c: checker.Checker, f: scope.Scope, tree: ast.Closure, wanted: types.Function) {
+    var list = List[str]()
+    for i in 0..wanted.params.len() {
+        var name = "value{i + 1}"
+        if i < tree.params.len() {
+            name = tree.params[i].name.text.clone()
+        }
+        list.push("{types.mode_word(wanted.modes[i])}{name}: {c.written(f.module, wanted.params[i])}")
+    }
+    let fixed = head_text(c, f, list, wanted.result).replace("?", "...")
+    let wrong = "a closure with {written.counted(wanted.params.len(), "parameter")} is needed here, this one has {tree.params.len()}"
+    c.words("type-mismatch", tree.head, wrong, "start it with `{fixed}`")
+}
+
+// How a signature is written.
+fn head_text(c: checker.Checker, f: scope.Scope, params: List[str], result: int) -> str {
+    if result == types.UNIT {
+        return "fn({params.join(", ")})"
+    }
+    return "fn({params.join(", ")}) -> {c.written(f.module, result)}"
+}
+
+// Moves a variable into a closure, or copies a number.
+fn give(mut c: checker.Checker, mut f: scope.Scope, mut value: program.Value) {
+    let id = places.root(value)
+    if f.locals[id].kind == program.LocalKind.Owned or c.types.is_copy(value.ty) or c.types.has_error(value.ty) {
+        places.take(mut c, mut f, mut value)
+        return
+    }
+    let name = f.locals[id].name
+    let fix = "write `let {name}2 = {name}.clone()` before the closure, and use `{name}2` inside it"
+    c.words("borrow", value.span, "`{name}` is only borrowed here, so the closure can't take it over", fix)
+    value.kind = program.ValueKind.Error
+    value.owned = true
+}

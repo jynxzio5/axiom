@@ -1,0 +1,589 @@
+// What the other modules of this folder need from Windows. Programs can't use it.
+//
+// An error is the number Windows gives it, or `NO_NAME`.
+
+use std.unicode
+
+extern struct Startup {
+    size: u32
+    reserved: u64
+    desktop: u64
+    title: u64
+    x: u32
+    y: u32
+    width: u32
+    height: u32
+    columns: u32
+    rows: u32
+    fill: u32
+    flags: u32
+    show: u16
+    more_size: u16
+    more: u64
+    input: u64
+    output: u64
+    errors: u64
+    attributes: Option[Ptr[u64]]
+}
+
+extern struct Started {
+    process: u64
+    thread: u64
+    process_number: u32
+    thread_number: u32
+}
+
+extern "kernel32" {
+    fn CloseHandle(handle: u64) -> i32
+    fn CopyFileW(from: Ptr[u16], to: Ptr[u16], only_new: i32) -> i32
+    fn CreateDirectoryW(name: Ptr[u16], security: u64) -> i32
+    fn CreateFileW(name: Ptr[u16], rights: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64
+    fn CreatePipe(mut read: u64, mut write: u64, security: u64, size: u32) -> i32
+    fn CreateProcessW(program: Ptr[u16], command: Ptr[u16], process_security: u64, thread_security: u64, inherit: i32, flags: u32, variables: Ptr[u16], folder: Option[Ptr[u16]], mut startup: Startup, mut started: Started) -> i32
+    fn DeleteFileW(name: Ptr[u16]) -> i32
+    fn DeleteProcThreadAttributeList(list: Ptr[u64])
+    fn DuplicateHandle(from: u64, handle: u64, to: u64, mut copy: u64, rights: u32, inherit: i32, options: u32) -> i32
+    fn FindClose(search: u64) -> i32
+    fn FindFirstFileW(pattern: Ptr[u16], found: Ptr[u16]) -> u64
+    fn FindNextFileW(search: u64, found: Ptr[u16]) -> i32
+    fn FormatMessageW(flags: u32, source: u64, message: u32, language: u32, out: Ptr[u16], size: u32, values: u64) -> u32
+    fn FreeEnvironmentStringsW(all: Ptr[u16]) -> i32
+    fn GetCurrentProcess() -> u64
+    fn GetEnvironmentStringsW() -> Ptr[u16]
+    fn GetEnvironmentVariableW(name: Ptr[u16], out: Ptr[u16], size: u32) -> u32
+    fn GetExitCodeProcess(process: u64, mut code: u32) -> i32
+    fn GetFileAttributesW(name: Ptr[u16]) -> u32
+    fn GetFileSizeEx(file: u64, mut size: int) -> i32
+    fn GetFullPathNameW(name: Ptr[u16], size: u32, out: Ptr[u16], part: u64) -> u32
+    fn GetLastError() -> u32
+    fn GetModuleFileNameW(module: u64, out: Ptr[u16], size: u32) -> u32
+    fn GetStdHandle(which: i32) -> u64
+    fn InitializeProcThreadAttributeList(list: Option[Ptr[u64]], count: u32, flags: u32, mut size: u64) -> i32
+    fn MoveFileExW(from: Ptr[u16], to: Ptr[u16], flags: u32) -> i32
+    fn ReadFile(file: u64, out: Ptr[u8], size: u32, mut read: u32, overlapped: u64) -> i32
+    fn RemoveDirectoryW(name: Ptr[u16]) -> i32
+    fn RtlMoveMemory(to: Ptr[u8], from: Ptr[u8], count: u64)
+    fn SearchPathW(folders: Ptr[u16], name: Ptr[u16], ending: Ptr[u16], size: u32, out: Ptr[u16], part: u64) -> u32
+    fn SetHandleInformation(handle: u64, which: u32, value: u32) -> i32
+    fn TerminateProcess(process: u64, code: u32) -> i32
+    fn UpdateProcThreadAttribute(list: Ptr[u64], flags: u32, what: u64, value: Ptr[u64], size: u64, old: u64, old_size: u64) -> i32
+    fn WaitForSingleObject(handle: u64, milliseconds: u32) -> u32
+    fn WriteFile(file: u64, bytes: Ptr[u8], size: u32, mut written: u32, overlapped: u64) -> i32
+}
+
+builtin fn make_room[T](mut list: List[T], count: int)
+builtin fn set_length[T](mut list: List[T], count: int)
+builtin fn flush()
+
+pub const NO_NAME = -1
+pub const NOT_FOUND = 2
+pub const NO_FOLDER = 3
+pub const NOT_ALLOWED = 5
+pub const EXISTS_ALREADY = 183
+// For `MoveFileExW`: replaces an old file, and may go to another drive.
+const REPLACE = u32(3)
+const NO_MORE_FILES = 18
+const IN_USE = 32
+const PIPE_CLOSED = 109
+
+const NO_HANDLE = u64(18446744073709551615)
+// The most that is read or written at once.
+const LARGE = 1073741824
+// Windows only takes longer names when they are whole and say so.
+const LONG = 248
+
+fn last_error() -> int {
+    return int(unsafe GetLastError())
+}
+
+fn room(count: int) -> List[u16] {
+    var units = List[u16]()
+    for _ in 0..count {
+        units.push(0)
+    }
+    return units
+}
+
+// ---- names
+
+// The path as Windows wants it, with a zero at the end.
+pub fn name(path: str) -> Result[List[u16], int] {
+    if path.contains("\0") {
+        return err(NO_NAME)
+    }
+    let units = path.to_c16()
+    if path.starts_with("\\\\") or units.len() < LONG and has_drive(units) {
+        return ok(units)
+    }
+    // What counts is the length from the drive on.
+    let full = full_name(units)
+    if full.len() < LONG {
+        return ok(units)
+    }
+    if full.starts_with("\\\\") {
+        return ok("\\\\?\\UNC{full[1..full.len()]}".to_c16())
+    }
+    return ok("\\\\?\\{full}".to_c16())
+}
+
+// Whether a path starts like `C:\`.
+fn has_drive(units: List[u16]) -> bool {
+    return units.len() > 3 and units[1] == 58 and (units[2] == 92 or units[2] == 47)
+}
+
+fn full_name(units: List[u16]) -> str {
+    let size = int(unsafe GetFullPathNameW(units.ptr(), 0, units.ptr(), 0))
+    let out = room(size)
+    let len = int(unsafe GetFullPathNameW(units.ptr(), u32(size), out.ptr(), 0))
+    return unicode.decode16(out[0..len.min(size)])
+}
+
+pub fn full_path(path: str) -> str {
+    return full_name(path.to_c16())
+}
+
+// What Windows says about an error.
+pub fn explain(problem: int) -> str {
+    if problem == NO_NAME {
+        return "a name can't have the character 0"
+    }
+    let out = room(512)
+    // Windows' own messages, without places for values.
+    let len = int(unsafe FormatMessageW(4608, 0, u32(problem), 0, out.ptr(), 512, 0))
+    return "{unicode.decode16(out[0..len]).trim()} (os error {problem})"
+}
+
+// ---- files
+
+pub enum Access {
+    Read
+    Create
+    Append
+}
+
+pub struct File {
+    handle: u64
+
+    fn free(self) {
+        unsafe CloseHandle(self.handle)
+    }
+
+    pub fn size(self) -> int {
+        var size = 0
+        unsafe GetFileSizeEx(self.handle, mut size)
+        return size
+    }
+
+    // Everything up to the end.
+    pub fn read(self) -> Result[List[u8], int] {
+        // One more byte than there should be, to notice the end without asking for more memory.
+        return read_all(self.handle, self.size() + 1)
+    }
+
+    pub fn write(self, bytes: List[u8]) -> Result[Unit, int] {
+        return write_all(self.handle, bytes)
+    }
+}
+
+pub fn open(path: str, access: Access) -> Result[File, int] {
+    let units = name(path)?
+    var rights = u32(2147483648)
+    var how = u32(3)
+    match access {
+        Access.Read => {}
+        Access.Create => {
+            rights = 1073741824
+            how = 2
+        }
+        Access.Append => {
+            rights = 1179924
+            how = 4
+        }
+    }
+    let handle = unsafe CreateFileW(units.ptr(), rights, 7, 0, how, 128, 0)
+    if handle == NO_HANDLE {
+        return err(last_error())
+    }
+    return ok(File(handle: handle))
+}
+
+// Reads to the end, with room for `expected` bytes at first.
+fn read_all(handle: u64, expected: int) -> Result[List[u8], int] {
+    var bytes = List[u8]()
+    make_room(mut bytes, expected)
+    var size = expected
+    while true {
+        if bytes.len() == size {
+            var larger = List[u8]()
+            size *= 2
+            make_room(mut larger, size)
+            unsafe RtlMoveMemory(larger.ptr(), bytes.ptr(), u64(bytes.len()))
+            set_length(mut larger, bytes.len())
+            bytes = larger
+        }
+        var count = u32(0)
+        let rest = (size - bytes.len()).min(LARGE)
+        if unsafe ReadFile(handle, bytes.ptr().offset(bytes.len()), u32(rest), mut count, 0) == 0 {
+            let problem = last_error()
+            if problem != PIPE_CLOSED {
+                return err(problem)
+            }
+            return ok(bytes)
+        }
+        if count == 0 {
+            return ok(bytes)
+        }
+        set_length(mut bytes, bytes.len() + int(count))
+    }
+}
+
+fn write_all(handle: u64, bytes: List[u8]) -> Result[Unit, int] {
+    var at = 0
+    while at < bytes.len() {
+        var count = u32(0)
+        let rest = (bytes.len() - at).min(LARGE)
+        if unsafe WriteFile(handle, bytes.ptr().offset(at), u32(rest), mut count, 0) == 0 {
+            return err(last_error())
+        }
+        at += int(count)
+    }
+    return ok()
+}
+
+// Whether there is a file or a folder with this name.
+pub fn exists(path: str) -> bool {
+    return match name(path) {
+        ok(units) => is_there(units)
+        err(_) => false
+    }
+}
+
+fn is_there(units: List[u16]) -> bool {
+    // This also works for folders.
+    let handle = unsafe CreateFileW(units.ptr(), 0, 7, 0, 3, 33554432, 0)
+    if handle == NO_HANDLE {
+        // Nobody else may open it, so it is there.
+        return last_error() == IN_USE
+    }
+    unsafe CloseHandle(handle)
+    return true
+}
+
+// ---- folders
+
+pub fn is_folder(path: str) -> bool {
+    match name(path) {
+        ok(units) => {
+            let attributes = unsafe GetFileAttributesW(units.ptr())
+            return attributes != 4294967295 and (attributes & 16) != 0
+        }
+        err(_) => return false
+    }
+}
+
+// Creates one folder. The one above it must be there.
+pub fn create_folder(path: str) -> Result[Unit, int] {
+    let units = name(path)?
+    if unsafe CreateDirectoryW(units.ptr(), 0) == 0 {
+        return err(last_error())
+    }
+    return ok()
+}
+
+// The names of everything in a folder.
+pub fn list(path: str) -> Result[List[str], int] {
+    let pattern = name("{path}/*")?
+    // What Windows tells about a file: 22 units, then room for 260 of its name and 14 of its short one.
+    let found = room(296)
+    let search = unsafe FindFirstFileW(pattern.ptr(), found.ptr())
+    if search == NO_HANDLE {
+        return err(last_error())
+    }
+    var names = List[str]()
+    while true {
+        var end = 22
+        while found[end] != 0 {
+            end += 1
+        }
+        let name_found = unicode.decode16(found[22..end])
+        if name_found != "." and name_found != ".." {
+            names.push(name_found)
+        }
+        if unsafe FindNextFileW(search, found.ptr()) == 0 {
+            break
+        }
+    }
+    let problem = last_error()
+    unsafe FindClose(search)
+    if problem != NO_MORE_FILES {
+        return err(problem)
+    }
+    return ok(names)
+}
+
+pub fn copy_file(from: str, to: str) -> Result[Unit, int] {
+    let old = name(from)?
+    let new = name(to)?
+    if unsafe CopyFileW(old.ptr(), new.ptr(), 0) == 0 {
+        return err(last_error())
+    }
+    return ok()
+}
+
+pub fn move_file(from: str, to: str) -> Result[Unit, int] {
+    let old = name(from)?
+    let new = name(to)?
+    if unsafe MoveFileExW(old.ptr(), new.ptr(), REPLACE) == 0 {
+        return err(last_error())
+    }
+    return ok()
+}
+
+// Removes a file or an empty folder.
+pub fn remove(path: str) -> Result[Unit, int] {
+    let units = name(path)?
+    var done = i32(0)
+    if is_folder(path) {
+        done = unsafe RemoveDirectoryW(units.ptr())
+    } else {
+        done = unsafe DeleteFileW(units.ptr())
+    }
+    if done == 0 {
+        return err(last_error())
+    }
+    return ok()
+}
+
+// ---- surroundings
+
+pub fn variable(name_wanted: str) -> Option[str] {
+    let units = name_wanted.to_c16()
+    var size = int(unsafe GetEnvironmentVariableW(units.ptr(), units.ptr(), 0))
+    while size > 0 {
+        let out = room(size)
+        let len = int(unsafe GetEnvironmentVariableW(units.ptr(), out.ptr(), u32(size)))
+        if len < size {
+            return some(unicode.decode16(out[0..len]))
+        }
+        // It has become longer since.
+        size = len
+    }
+    return none
+}
+
+// The path of the running program.
+pub fn program() -> str {
+    var size = 260
+    while true {
+        let out = room(size)
+        let len = int(unsafe GetModuleFileNameW(0, out.ptr(), u32(size)))
+        if len < size {
+            return unicode.decode16(out[0..len])
+        }
+        size *= 2
+    }
+}
+
+// ---- other programs
+
+const INPUT = i32(-10)
+const OUTPUT = i32(-11)
+const ERRORS = i32(-12)
+const INHERITED = u32(1)
+const FOREVER = u32(4294967295)
+pub const NO_LIMIT = 4294967295
+
+// The file of a program: a path, or a name that is looked for in the folders of `PATH`.
+pub fn find_program(program_name: str) -> Option[str] {
+    if program_name.contains("/") or program_name.contains("\\") or program_name.contains(":") {
+        for path in [program_name.clone(), "{program_name}.exe"] {
+            if exists(path) and not is_folder(path) {
+                return some(full_path(path))
+            }
+        }
+        return none
+    }
+    let folders = variable("PATH")?.to_c16()
+    let wanted = name(program_name).ok()?
+    let ending = ".exe".to_c16()
+    let size = int(unsafe SearchPathW(folders.ptr(), wanted.ptr(), ending.ptr(), 0, wanted.ptr(), 0))
+    if size == 0 {
+        return none
+    }
+    let out = room(size)
+    let len = int(unsafe SearchPathW(folders.ptr(), wanted.ptr(), ending.ptr(), u32(size), out.ptr(), 0))
+    return some(unicode.decode16(out[0..len.min(size)]))
+}
+
+// A handle that is closed with the value.
+pub struct Handle {
+    number: u64
+
+    fn free(self) {
+        if self.number != 0 and self.number != NO_HANDLE {
+            unsafe CloseHandle(self.number)
+        }
+    }
+
+    pub fn read(self) -> List[u8] {
+        return read_all(self.number, 4096).unwrap_or(List[u8]())
+    }
+
+    // What has arrived, at most 4096 bytes; waits for something. Nothing at the end.
+    pub fn read_some(self) -> List[u8] {
+        var bytes = List[u8]()
+        make_room(mut bytes, 4096)
+        var count = u32(0)
+        if unsafe ReadFile(self.number, bytes.ptr(), 4096, mut count, 0) != 0 {
+            set_length(mut bytes, int(count))
+        }
+        return bytes
+    }
+
+    // The other side may be gone, which is no mistake.
+    pub fn write(self, bytes: List[u8]) {
+        match write_all(self.number, bytes) {
+            ok(_) => {}
+            err(_) => {}
+        }
+    }
+}
+
+// Two ends: what is written to the second one comes out of the first.
+pub fn pipe() -> Result[List[Handle], int] {
+    var read = u64(0)
+    var write = u64(0)
+    if unsafe CreatePipe(mut read, mut write, 0, 0) == 0 {
+        return err(last_error())
+    }
+    return ok([Handle(number: read), Handle(number: write)])
+}
+
+// Where nothing comes from, and where what is written disappears.
+pub fn nowhere() -> Result[Handle, int] {
+    let units = "NUL".to_c16()
+    let handle = unsafe CreateFileW(units.ptr(), 3221225472, 7, 0, 3, 128, 0)
+    if handle == NO_HANDLE {
+        return err(last_error())
+    }
+    return ok(Handle(number: handle))
+}
+
+// This program's own input (0), output (1) or error output (2), once more.
+pub fn own_end(which: int) -> Handle {
+    let handle = unsafe GetStdHandle([INPUT, OUTPUT, ERRORS][which])
+    var copy_of = u64(0)
+    if handle != 0 and handle != NO_HANDLE {
+        let here = unsafe GetCurrentProcess()
+        // With the same rights.
+        unsafe DuplicateHandle(here, handle, here, mut copy_of, 0, 0, 2)
+    }
+    return Handle(number: copy_of)
+}
+
+// A running program.
+pub struct Process {
+    handle: Handle
+
+    // Waits for the end and returns the exit code.
+    pub fn wait(self) -> int {
+        unsafe WaitForSingleObject(self.handle.number, FOREVER)
+        var code = u32(0)
+        unsafe GetExitCodeProcess(self.handle.number, mut code)
+        let number = int(code)
+        if number > 2147483647 {
+            return number - 4294967296
+        }
+        return number
+    }
+
+    // Waits for the end, but not longer than this. Returns whether the program has ended.
+    pub fn ends_within(self, milliseconds: int) -> bool {
+        let time = u32(milliseconds.max(0).min(NO_LIMIT))
+        return unsafe WaitForSingleObject(self.handle.number, time) == 0
+    }
+
+    pub fn stop(self) {
+        unsafe TerminateProcess(self.handle.number, 1)
+    }
+}
+
+// Starts a program. `command` is everything behind its name, `ends` are its input, output and error output.
+pub fn start(program_path: str, command: str, variables: List[str], folder: str, ends: List[Handle]) -> Result[Process, int] {
+    flush()
+    let path = name(program_path)?
+    let words = "\"{program_path}\"{command}".to_c16()
+    let block = "{variables.join("\0")}\0".to_c16()
+    let place = name(folder)?
+    var place_given = some(place.ptr())
+    if folder == "" {
+        place_given = none
+    }
+    // Only these handles are passed on, and no others that happen to be open.
+    var passed = List[u64]()
+    for end in ends {
+        if end.number != 0 {
+            unsafe SetHandleInformation(end.number, INHERITED, INHERITED)
+            passed.push(end.number)
+        }
+    }
+    var size = u64(0)
+    unsafe InitializeProcThreadAttributeList(none, 1, 0, mut size)
+    var attributes = List[u64]()
+    for _ in 0..int(size) / 8 + 1 {
+        attributes.push(0)
+    }
+    unsafe InitializeProcThreadAttributeList(some(attributes.ptr()), 1, 0, mut size)
+    if passed.len() > 0 {
+        unsafe UpdateProcThreadAttribute(attributes.ptr(), 0, 131074, passed.ptr(), u64(passed.len() * 8), 0, 0)
+    }
+    var startup = Startup(
+        size: 112,
+        reserved: 0,
+        desktop: 0,
+        title: 0,
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        columns: 0,
+        rows: 0,
+        fill: 0,
+        flags: 256,
+        show: 0,
+        more_size: 0,
+        more: 0,
+        input: ends[0].number,
+        output: ends[1].number,
+        errors: ends[2].number,
+        attributes: some(attributes.ptr()),
+    )
+    var started = Started(process: 0, thread: 0, process_number: 0, thread_number: 0)
+    // The variables are UTF-16, and the startup information has a list of attributes.
+    let done = unsafe CreateProcessW(path.ptr(), words.ptr(), 0, 0, 1, 525312, block.ptr(), place_given, mut startup, mut started)
+    let problem = last_error()
+    unsafe DeleteProcThreadAttributeList(attributes.ptr())
+    if done == 0 {
+        return err(problem)
+    }
+    unsafe CloseHandle(started.thread)
+    return ok(Process(handle: Handle(number: started.process)))
+}
+
+// All variables of this program, as `name=value`.
+pub fn variables() -> List[str] {
+    let all = unsafe GetEnvironmentStringsW()
+    var found = List[str]()
+    var at = 0
+    while unsafe all.offset(at).read() != 0 {
+        var units = List[u16]()
+        while unsafe all.offset(at).read() != 0 {
+            units.push(unsafe all.offset(at).read())
+            at += 1
+        }
+        at += 1
+        found.push(unicode.decode16(units))
+    }
+    unsafe FreeEnvironmentStringsW(all)
+    return found
+}

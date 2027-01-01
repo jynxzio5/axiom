@@ -1,0 +1,263 @@
+// Damages the test programs at random places. The compiler may never crash, every message needs a place and a fix, and a
+// program without messages must be built. Such a program may print anything or stop with a bug, but it never touches freed
+// memory, frees twice or leaves memory behind.
+
+use editors
+use programs
+use setup
+use std.env
+use std.fs
+use std.process
+use std.thread
+use words
+
+// How often each program is damaged.
+const ROUNDS = 60
+const ROUNDS_IN_EDITORS = 40
+// Programs that only print: damaged ones can do no harm.
+const HARMLESS = "memory generics lists structs errors graph plain_data texts numbers closures callbacks maps threads fields arguments constants json_values"
+// So many of them have to be right by chance, or this would test nothing.
+const FEWEST_BUILT = 150
+const FEWEST_RUN = 60
+// A damaged program may run for ever. In milliseconds.
+const LONGEST_RUN = 2000
+
+// The same numbers every time, so that a failure can be repeated.
+struct Random {
+    state: u64
+
+    fn below(mut self, limit: int) -> int {
+        self.state = self.state ^ (self.state << 13)
+        self.state = self.state ^ (self.state >> 7)
+        self.state = self.state ^ (self.state << 17)
+        return int(self.state % u64(limit))
+    }
+}
+
+fn random_for(path: str, round: int) -> Random {
+    var state = u64(7046029254386353131)
+    for byte in path.bytes() {
+        state = ((state << 5) ^ (state >> 59)) ^ u64(byte)
+    }
+    var new = Random(state: state ^ (u64(round + 1) << 32))
+    for _ in 0..3 {
+        new.below(2)
+    }
+    return new
+}
+
+// Splits a text into words, signs and spaces.
+fn pieces(text: str) -> List[str] {
+    var all = List[str]()
+    var last = ""
+    var is_word = false
+    for c in text.chars() {
+        if last != "" and (is_word and words.is_word(c) or c == " " and last.ends_with(" ")) {
+            last = "{last}{c}"
+            continue
+        }
+        if last != "" {
+            all.push(last)
+        }
+        last = c.clone()
+        is_word = words.is_word(c)
+    }
+    all.push(last)
+    return all
+}
+
+// Changes a program in one of two ways: anywhere, or so that it probably stays a program.
+fn damage(text: str, mut random: Random) -> str {
+    if random.below(2) == 0 {
+        return damage_lines(text, mut random)
+    }
+    return damage_pieces(text, mut random)
+}
+
+// Removes, repeats, moves or swaps whole lines, swaps names, and removes `.clone()`, `own` or `mut`.
+fn damage_lines(text: str, mut random: Random) -> str {
+    let removable = [".clone()", "own ", "mut ", "not ", "return ", "some(", "let ", " -> int"]
+    var lines = text.lines()
+    for _ in 0..1 + random.below(2) {
+        if lines.len() < 2 {
+            break
+        }
+        let a = random.below(lines.len())
+        let near = (a + random.below(9) - 4).max(0).min(lines.len() - 1)
+        match random.below(6) {
+            0 => lines.remove(a)
+            1 => lines.insert(near, lines[a].clone())
+            2 => lines.swap(a, near)
+            3 => {
+                let removed = removable[random.below(removable.len())].clone()
+                let parts = lines.join("\n").split(removed)
+                if parts.len() > 1 {
+                    let at = 1 + random.below(parts.len() - 1)
+                    lines = "{parts[0..at].join(removed)}{parts[at..parts.len()].join(removed)}".lines()
+                }
+            }
+            _ => lines[a] = with_other_name(lines[a], lines[near], mut random)
+        }
+    }
+    return "{lines.join("\n")}\n"
+}
+
+// The line with a name from a line close by.
+fn with_other_name(line: str, near: str, mut random: Random) -> str {
+    var here = pieces(line)
+    var places = List[int]()
+    for i in 0..here.len() {
+        if words.is_letter(here[i]) or here[i].len() > 1 and words.is_letter(here[i].chars()[0]) {
+            places.push(i)
+        }
+    }
+    var names = List[str]()
+    for piece in pieces(near) {
+        if piece != "" and words.is_letter(piece.chars()[0]) {
+            names.push(piece.clone())
+        }
+    }
+    if places.len() > 0 and names.len() > 0 {
+        here[places[random.below(places.len())]] = names[random.below(names.len())].clone()
+    }
+    return here.join("")
+}
+
+// Removes, swaps, repeats or adds a few pieces.
+fn damage_pieces(text: str, mut random: Random) -> str {
+    let extra = ["mut", "own", "{{", "}}", "(", ")", "[", "]", "\"", "return", "none", "0", "self", ".clone()", "?", "match", "unsafe", "\n", "=>", "Option", "-1", "1.5", "str", "\\", "é", "..", "let"]
+    var all = pieces(text)
+    for _ in 0..1 + random.below(3) {
+        let a = random.below(all.len())
+        let b = random.below(all.len())
+        match random.below(5) {
+            0 => all.remove(a)
+            1 => all.swap(a, b)
+            2 => all[a] = all[b].clone()
+            3 => all.insert(a, all[b].clone())
+            _ => all.insert(a, extra[random.below(extra.len())].clone())
+        }
+    }
+    return all.join("")
+}
+
+// ---- what is done with them
+
+struct Job {
+    path: str
+    round: int
+}
+
+// Every file in every round, mixed, so that all processor cores have work until the end.
+fn jobs(files: List[str], rounds: int) -> List[Job] {
+    var all = List[Job]()
+    for round in 0..rounds {
+        for path in files {
+            all.push(Job(path: path.clone(), round: round))
+        }
+    }
+    return all
+}
+
+// The compiler only ends with 0 or, when there are messages, with 1.
+pub fn programs_and_runs(s: setup.Setup) -> List[str] {
+    let folder = s.folder("damaged")
+    let harmless = HARMLESS.split(" ")
+    let built = thread.Shared(0)
+    let ran = thread.Shared(0)
+    var problems = setup.all_of(thread.map(jobs(setup.axiom_files("{s.root}/tests"), ROUNDS), fn(job: Job) -> List[str] {
+        let text = setup.read(job.path)
+        var random = random_for(job.path, job.round)
+        let damaged = damage(text, mut random)
+        let parts = setup.without_ending(job.path).split("/")
+        let kind = parts[parts.len() - 2].clone()
+        let name = "{kind}_{parts[parts.len() - 1]}_{job.round}"
+        let file = "{folder}/{name}.ax"
+        setup.write(file, damaged)
+        // Half of them with JSON, so that both forms of the messages are tested.
+        var args = ["build", "{name}.ax"]
+        if job.round % 2 == 0 {
+            args.insert(1, "--json")
+        }
+        let output = s.axiom(folder, args)
+        if output.code != 0 and output.code != 1 {
+            return ["the compiler ended with {output.code} for {file}\n{output.errors}"]
+        }
+        // The names of libraries and of what is in them are only known to the linker.
+        let is_linker = output.errors.starts_with("error: ") and damaged.contains("extern \"")
+        if output.code == 1 and not is_linker {
+            if job.round % 2 == 0 {
+                for message in setup.parsed(output.text).list().expect("messages are a list") {
+                    if setup.text_of(message, "wrong") == "" or setup.text_of(message, "fix") == "" {
+                        return ["a message without a fix for {file}: {message}"]
+                    }
+                }
+            } else if not output.errors.contains("\nwrong: ") or not output.errors.contains("\nfix: ") {
+                return ["{file} isn't built\n{output.errors}"]
+            }
+        }
+        if output.code == 0 and damaged != text {
+            built.change(fn(mut count: int) { count += 1 })
+        }
+        if output.code == 0 and kind == "run" and harmless.contains(parts[parts.len() - 1]) and damaged != text {
+            ran.change(fn(mut count: int) { count += 1 })
+            match process.command("{folder}/build/{name}.exe", List[str]()).with_variable("AXIOM_CHECK_MEMORY", "1").with_time_limit(LONGEST_RUN).output() {
+                ok(result) => {
+                    if result.code != 0 and result.code != programs.BUG {
+                        return ["{file} is accepted, but ended with {result.code}\n{result.errors}"]
+                    }
+                }
+                err(process.Error.TimedOut(_)) => {}
+                err(error) => return ["{error}"]
+            }
+        }
+        clear_away(folder, name)
+        return List[str]()
+    }))
+    if built.get() < FEWEST_BUILT or ran.get() < FEWEST_RUN {
+        problems.push("only {built.get()} damaged programs were built, and {ran.get()} of them ran")
+    }
+    return problems
+}
+
+fn clear_away(folder: str, name: str) {
+    for path in ["{folder}/{name}.ax", "{folder}/build/{name}.exe"] {
+        if fs.exists(path) {
+            // A program that was just stopped may still be there for a moment.
+            match fs.remove(path) {
+                _ => {}
+            }
+        }
+    }
+}
+
+// Programs as they are while somebody types. `inspect-here` is `inspect` without the second process that would hide a
+// crash.
+pub fn unfinished(s: setup.Setup) -> List[str] {
+    var files = List[str]()
+    for folder in ["tests/run", "std"] {
+        for path in setup.axiom_files("{s.root}/{folder}") {
+            // Without its prelude the compiler can't work; `axiom inspect` has an answer for that.
+            if path.split("/").len() == s.root.split("/").len() + folder.split("/").len() + 1 and not path.ends_with("/prelude.ax") {
+                files.push(path.clone())
+            }
+        }
+    }
+    return setup.all_of(thread.map(jobs(files, ROUNDS_IN_EDITORS), fn(job: Job) -> List[str] {
+        var random = random_for(job.path, job.round + ROUNDS)
+        let damaged = damage(setup.read(job.path), mut random)
+        let lines = damaged.split("\n")
+        let line = random.below(lines.len())
+        let place = "{line + 1}:{1 + random.below(lines[line].chars().len() + 1)}"
+        for args in  [["inspect-here", job.path.clone()], ["inspect-here", job.path.clone(), place]] {
+            let input = editors.sent([editors.File(path: job.path.clone(), text: damaged.clone())])
+            let output = setup.finished(process.command(s.command, args.clone()).with_input(input))
+            if output.code != 0 {
+                let kept = "{s.work}/unfinished.ax"
+                setup.write(kept, damaged)
+                return ["{args} ended with {output.code}, the text is in {kept}\n{output.errors}"]
+            }
+        }
+        return List[str]()
+    }))
+}

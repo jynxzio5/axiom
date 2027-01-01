@@ -1,0 +1,223 @@
+// How values look in memory. `runtime/src/values.rs` and `pools.rs` rely on the same layout.
+//
+// | Type | Memory |
+// |---|---|
+// | numbers, `bool` | as in C |
+// | `str`, `List[T]` | address, length, capacity; capacity 0 means the memory belongs to something else |
+// | `Pool[T]` | address of the slots, slots used, capacity, values, first free slot |
+// | `Cell[T]` | address of memory it shares with its copies (see `threads.ax`) |
+// | `Id[T]` | 64 bits: generation and slot number |
+// | struct | its fields in order, aligned as in C |
+// | enum | a 32-bit number for the variant, then the variant's values |
+// | `fn` | address of the code, address of what a closure brings along (see `closures.ax`) |
+// | `extern fn` | address of the code |
+// | `Option` of a pointer or `extern fn` | just the pointer; null is `none` |
+
+use check.types
+
+pub struct Layout {
+    pub size: int
+    pub align: int
+}
+
+// A field of a struct, or a value that a variant holds.
+pub struct Part {
+    pub ty: int
+    pub offset: int
+}
+
+// The slots of a pool.
+pub struct Slot {
+    // Where the value is in its slot.
+    pub offset: int
+    pub size: int
+}
+
+pub struct Placed {
+    pub offsets: List[int]
+    pub end: Layout
+}
+
+// Where the length, the capacity and so on are.
+pub const LEN = 8
+pub const CAP = 16
+// Where the address of the environment is in a function value.
+pub const ENV = 8
+// An environment starts with the address of its table.
+pub const TABLE = 8
+// A pool slot starts with its generation and the next free slot.
+const SLOT_HEAD = 8
+
+fn up_to(size: int, align: int) -> int {
+    return (size + align - 1) / align * align
+}
+
+// Pointers and C functions are single addresses that are never null.
+pub fn is_address(known: types.Types, ty: int) -> bool {
+    return match known.kinds[ty] {
+        types.Kind.Of(holder, _) => holder == types.Holder.Ptr
+        types.Kind.Function(f) => f.external
+        _ => false
+    }
+}
+
+// An `Option` that is stored as a pointer that may be null.
+pub fn is_nullable(known: types.Types, ty: int) -> bool {
+    let inside = known.inside_option(ty)
+    return inside != types.ANY and is_address(known, inside)
+}
+
+// The LLVM type of values that fit into a register, or an empty text. Everything else is handled by its address.
+pub fn scalar(known: types.Types, ty: int) -> str {
+    match known.kinds[ty] {
+        types.Kind.Basic(_) => return basic(ty)
+        types.Kind.Of(holder, _) => {
+            return match holder {
+                types.Holder.Id => "i64"
+                types.Holder.Ptr => "ptr"
+                _ => ""
+            }
+        }
+        types.Kind.Function(f) => {
+            if f.external {
+                return "ptr"
+            }
+        }
+        types.Kind.Named(_, _) => {
+            if is_nullable(known, ty) {
+                return "ptr"
+            }
+        }
+        types.Kind.Param(_, _) => {}
+    }
+    return ""
+}
+
+fn basic(ty: int) -> str {
+    return match ty {
+        types.STR => ""
+        types.BOOL => "i1"
+        types.FLOAT => "double"
+        types.F32 => "float"
+        types.I16 => "i16"
+        types.U16 => "i16"
+        types.I32 => "i32"
+        types.U32 => "i32"
+        types.INT => "i64"
+        types.U64 => "i64"
+        _ => "i8"
+    }
+}
+
+fn scalar_size(word: str) -> int {
+    return match word {
+        "i1" => 1
+        "i8" => 1
+        "i16" => 2
+        "i32" => 4
+        "float" => 4
+        _ => 8
+    }
+}
+
+// The layout of a type. `found` keeps those of structs and enums.
+pub fn of(mut known: types.Types, mut found: Map[int, Layout], ty: int) -> Layout {
+    let word = scalar(known, ty)
+    if word != "" {
+        let size = scalar_size(word)
+        return Layout(size: size, align: size)
+    }
+    let size = match known.kinds[ty] {
+        types.Kind.Of(holder, _) => holder_size(holder)
+        types.Kind.Function(_) => 16
+        types.Kind.Named(_, _) => 0
+        _ => 24
+    }
+    if size > 0 {
+        return Layout(size: size, align: 8)
+    }
+    match found.get(ty) {
+        some(layout) => return layout
+        none => {}
+    }
+    let layout = calculate(mut known, mut found, ty)
+    found.set(ty, layout)
+    return layout
+}
+
+fn holder_size(holder: types.Holder) -> int {
+    return match holder {
+        types.Holder.Pool => 40
+        types.Holder.Cell => 8
+        _ => 24
+    }
+}
+
+fn calculate(mut known: types.Types, mut found: Map[int, Layout], ty: int) -> Layout {
+    let id = known.def(ty)
+    if not known.defs[id].is_enum {
+        let inside = known.fields(ty, 0)
+        let end = place(mut known, mut found, inside, 0).end
+        return Layout(size: up_to(end.size, end.align).max(1), align: end.align)
+    }
+    var whole = Layout(size: 4, align: 4)
+    let start = payload(mut known, mut found, ty)
+    for i in 0..known.defs[id].variants.len() {
+        let inside = known.fields(ty, i)
+        if inside.len() > 0 {
+            let end = place(mut known, mut found, inside, start).end
+            whole = Layout(size: whole.size.max(end.size), align: whole.align.max(end.align))
+        }
+    }
+    return Layout(size: up_to(whole.size, whole.align), align: whole.align)
+}
+
+// Puts values one after the other, starting at `start`.
+pub fn place(mut known: types.Types, mut found: Map[int, Layout], all: List[int], start: int) -> Placed {
+    var end = Layout(size: start, align: 1)
+    var offsets = List[int]()
+    for ty in all {
+        let layout = of(mut known, mut found, ty)
+        let at = up_to(end.size, layout.align)
+        offsets.push(at)
+        end = Layout(size: at + layout.size, align: end.align.max(layout.align))
+    }
+    return Placed(offsets: offsets, end: end)
+}
+
+// Where the values of an enum's variants start.
+fn payload(mut known: types.Types, mut found: Map[int, Layout], ty: int) -> int {
+    var start = 4
+    for part in known.contents(ty) {
+        start = start.max(of(mut known, mut found, part).align)
+    }
+    return start
+}
+
+// The fields of a struct, or the values of an enum's variant.
+pub fn parts(mut known: types.Types, mut found: Map[int, Layout], ty: int, variant: int) -> List[Part] {
+    let all = known.fields(ty, variant)
+    var start = 0
+    if known.defs[known.def(ty)].is_enum {
+        start = payload(mut known, mut found, ty)
+    }
+    let placed = place(mut known, mut found, all, start)
+    var list = List[Part]()
+    for i in 0..all.len() {
+        list.push(Part(ty: all[i], offset: placed.offsets[i]))
+    }
+    return list
+}
+
+// Where a closure keeps the values it uses, and the memory it needs for them.
+pub fn environment(mut known: types.Types, mut found: Map[int, Layout], all: List[int]) -> Placed {
+    var placed = place(mut known, mut found, all, TABLE)
+    placed.end.align = placed.end.align.max(8)
+    return placed
+}
+
+pub fn slot(mut known: types.Types, mut found: Map[int, Layout], item: int) -> Slot {
+    let layout = of(mut known, mut found, item)
+    let offset = up_to(SLOT_HEAD, layout.align)
+    return Slot(offset: offset, size: up_to(offset + layout.size, layout.align.max(4)))
+}

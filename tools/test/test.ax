@@ -1,0 +1,106 @@
+// Runs the tests of Axiom with the command that `tools/release` has built.
+//
+//     axiom run tools/test/test.ax                      all tests
+//     axiom run tools/test/test.ax run stops            only some
+//     axiom run tools/test/test.ax --with <axiom.exe>   another command, before the names of the tests
+//     axiom run tools/test/test.ax --accept errors      writes the messages of today into the `.err` files; read them then
+
+use damage
+use editors
+use fixes
+use itself
+use messages
+use programs
+use setup
+use std.env
+use std.fs
+
+struct Test {
+    name: str
+    job: fn(setup.Setup) -> List[str]
+}
+
+fn tests() -> List[Test] {
+    return [
+        Test(name: "run", job: programs.run_all),
+        Test(name: "stops", job: programs.stop_all),
+        Test(name: "examples", job: programs.examples),
+        Test(name: "server", job: programs.server),
+        Test(name: "sizes", job: programs.sizes),
+        Test(name: "errors", job: messages.errors),
+        Test(name: "documents", job: messages.documents),
+        Test(name: "message", job: messages.example_message),
+        Test(name: "nesting", job: messages.nesting),
+        Test(name: "fixes", job: fixes.all),
+        Test(name: "fitting", job: editors.fitting_names),
+        Test(name: "modules", job: editors.modules),
+        Test(name: "library", job: editors.library),
+        Test(name: "questions", job: editors.questions_and_answers),
+        Test(name: "same_messages", job: editors.same_messages),
+        Test(name: "names", job: editors.every_name),
+        Test(name: "itself", job: itself.same_files),
+        Test(name: "damaged", job: damage.programs_and_runs),
+        Test(name: "unfinished", job: damage.unfinished),
+    ]
+}
+
+extern "kernel32" {
+    fn GetTickCount64() -> int
+}
+
+fn main() {
+    let root = setup.project()
+    var command = "{root}/tools/release/build/axiom/axiom.exe"
+    var accept = false
+    var chosen = env.args()
+    while chosen.len() > 0 and chosen[0].starts_with("--") {
+        let option = chosen.remove(0)
+        if option == "--accept" {
+            accept = true
+        } else if option == "--with" and chosen.len() > 0 {
+            command = fs.full_path(chosen.remove(0)).replace("\\", "/")
+        } else {
+            eprint("there is no option {option}")
+            env.exit(2)
+        }
+    }
+    if not fs.exists(command) {
+        eprint("{command} is missing; run `axiom run tools/release/release.ax` first")
+        env.exit(2)
+    }
+    let all = tests()
+    for name in chosen {
+        var known = false
+        for test in all {
+            known = known or test.name == name
+        }
+        if not known {
+            eprint("there is no test {name}")
+            env.exit(2)
+        }
+    }
+    let s = setup.Setup(root: root.clone(), command: command, work: "{root}/tools/test/build/work", accept: accept)
+    var wrong = 0
+    for test in all {
+        if chosen.len() > 0 and not chosen.contains(test.name) {
+            continue
+        }
+        let start = unsafe GetTickCount64()
+        let job = test.job
+        let problems = job(s)
+        let time = (float(unsafe GetTickCount64() - start) / 1000.0).fixed(1)
+        if problems.len() == 0 {
+            print("ok     {test.name}, {time} s")
+            continue
+        }
+        wrong += 1
+        print("WRONG  {test.name}, {time} s, {problems.len()} problems")
+        for i in 0..problems.len().min(10) {
+            print("\n{problems[i]}")
+        }
+    }
+    if wrong > 0 {
+        print("\n{wrong} tests have failed")
+        env.exit(1)
+    }
+}

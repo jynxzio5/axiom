@@ -1,0 +1,92 @@
+// Finds a part in a text.
+
+use raw
+
+// How many positions are looked at together.
+const STEP = 16
+// Comparing longer parts at every position could take very long when the text repeats itself.
+const LONG = 32
+
+// Where `part` starts for the first time, or -1.
+pub fn find(text: raw.Row, part: raw.Row) -> int {
+    return find_from(text.items, text.len, part)
+}
+
+pub fn find_from(start: u64, len: int, part: raw.Row) -> int {
+    if part.len == 0 {
+        return 0
+    }
+    if part.len > len {
+        return -1
+    }
+    if part.len > LONG {
+        return find_long(start, len, part)
+    }
+    let last = part.len - 1
+    let positions = len - last
+    let first_byte = raw.byte(part.items)
+    let last_byte = raw.byte(part.items + u64(last))
+    var at = 0
+    // First the places where the first and the last byte fit.
+    while at + STEP <= positions {
+        var fits = raw.both_fit(start + u64(at), first_byte, start + u64(at + last), last_byte)
+        while fits != 0 {
+            let found = at + int(raw.zeros_behind(fits))
+            if is_at(start + u64(found), part) {
+                return found
+            }
+            fits = fits & (fits - 1)
+        }
+        at += STEP
+    }
+    while at < positions {
+        if raw.byte(start + u64(at)) == first_byte and is_at(start + u64(at), part) {
+            return at
+        }
+        at += 1
+    }
+    return -1
+}
+
+fn is_at(address: u64, part: raw.Row) -> bool {
+    for i in 1..part.len {
+        if raw.byte(address + u64(i)) != raw.byte(part.items + u64(i)) {
+            return false
+        }
+    }
+    return true
+}
+
+const FACTOR = u64(11400714819323198485)
+
+fn number_of(start: u64, count: int) -> u64 {
+    var all = u64(0)
+    for i in 0..count {
+        all = all * FACTOR + u64(raw.byte(start + u64(i)))
+    }
+    return all
+}
+
+// Keeps a number for the bytes at each position, which changes with every step in a simple way, and only compares where
+// it is the one of the part.
+fn find_long(start: u64, len: int, part: raw.Row) -> int {
+    let wanted = number_of(part.items, part.len)
+    var here = number_of(start, part.len)
+    // What the first byte counts for.
+    var first = u64(1)
+    for _ in 1..part.len {
+        first *= FACTOR
+    }
+    var at = 0
+    while true {
+        let place = start + u64(at)
+        if here == wanted and raw.compare(place, part.items, part.len) == 0 {
+            return at
+        }
+        if at + part.len >= len {
+            return -1
+        }
+        here = (here - u64(raw.byte(place)) * first) * FACTOR + u64(raw.byte(place + u64(part.len)))
+        at += 1
+    }
+}

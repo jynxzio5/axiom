@@ -16,40 +16,40 @@ pub fn needed_of_items(method: str) -> str {
 }
 
 // Whether a type supports an interface. `generics` are the parameters in scope.
-pub fn satisfies(mut c: checker.Checker, ty: int, interface: int, generics: List[types.Generic]) -> bool {
+pub fn satisfies(mut c: checker.Checker, ty: int, bound: int, generics: List[types.Generic]) -> bool {
     if ty == types.ERROR or ty == types.NEVER {
         return true
     }
     match c.types.kinds[ty] {
-        types.Kind.Param(i, _) => return i < generics.len() and generics[i].bounds.contains(interface)
+        types.Kind.Param(i, _) => return i < generics.len() and generics[i].bounds.contains(bound)
         _ => {}
     }
-    if interface == c.interface("Hash") {
+    if bound == c.prelude_interface("Hash") {
         var inside = List[int]()
         return hashable(mut c, ty, generics, mut inside)
     }
     if c.types.is_map(ty) {
         let key = c.types.key(ty)
         let value = c.types.value(ty)
-        if not satisfies(mut c, key, interface, generics) or not satisfies(mut c, value, interface, generics) {
+        if not satisfies(mut c, key, bound, generics) or not satisfies(mut c, value, bound, generics) {
             return false
         }
     }
     let id = c.types.def(ty)
     if id >= 0 {
         for supported in c.types.defs[id].interfaces {
-            if supported.interface == interface {
+            if supported.bound == bound {
                 return true
             }
         }
         return false
     }
     let item = c.types.item(ty)
-    if item != types.ANY and not satisfies(mut c, item, interface, generics) {
+    if item != types.ANY and not satisfies(mut c, item, bound, generics) {
         return false
     }
     return match c.builtins.get(builtin_name(c, ty)) {
-        some(builtin) => builtin.interfaces.contains(interface)
+        some(builtin) => builtin.interfaces.contains(bound)
         none => false
     }
 }
@@ -61,7 +61,7 @@ fn hashable(mut c: checker.Checker, ty: int, generics: List[types.Generic], mut 
         types.Kind.Of(types.Holder.Id, _) => return true
         types.Kind.Of(types.Holder.List, item) => return hashable(mut c, item, generics, mut inside)
         types.Kind.Of(_, _) => return false
-        types.Kind.Param(i, _) => return i < generics.len() and generics[i].bounds.contains(c.interface("Hash"))
+        types.Kind.Param(i, _) => return i < generics.len() and generics[i].bounds.contains(c.prelude_interface("Hash"))
         types.Kind.Function(_) => return false
         types.Kind.Named(id, _) => {
             if c.types.is_map(ty) {
@@ -141,36 +141,36 @@ pub fn why_not_comparable(c: checker.Checker, ty: int, with: str) -> Advice {
 }
 
 // How a type gets an interface it doesn't support.
-pub fn how_to_support(c: checker.Checker, ty: int, interface: str) -> str {
+pub fn how_to_support(c: checker.Checker, ty: int, bound: str) -> str {
     let id = c.types.def(ty)
     match c.types.kinds[ty] {
-        types.Kind.Param(_, name) => return "ask for it where `{name}` is declared: `[{name}: {interface}]`"
+        types.Kind.Param(_, name) => return "ask for it where `{name}` is declared: `[{name}: {bound}]`"
         types.Kind.Function(_) => {
-            if interface == "Show" {
+            if bound == "Show" {
                 return "call it, such as `f(...)`, and show the result"
             }
         }
         _ => {}
     }
-    if interface == "Show" and c.types.is_map(ty) {
+    if bound == "Show" and c.types.is_map(ty) {
         return "go over it with `for entry in ...` and write out what can be shown"
     }
-    if interface == "Hash" {
+    if bound == "Hash" {
         return "use a key made of whole numbers, `bool` and texts; a `float` can be written into a text: `\"{{x}}\"`"
     }
     if c.types.inside_option(ty) != types.ANY or c.types.inside_result(ty) != types.ANY {
         return "take the value out first with `match`, `?` or `.unwrap_or(...)`"
     }
-    if id >= 0 and interface == "Show" {
+    if id >= 0 and bound == "Show" {
         if c.types.defs[id].library {
             return "show a part of it, or what one of its methods returns"
         }
         return "declare `{c.types.show(ty)}: Show` and give it `fn show(self) -> str {{ ... }}`"
     }
-    if id >= 0 and interface != "Order" {
-        return "declare `{c.types.show(ty)}: {interface}` and give it the interface's methods"
+    if id >= 0 and bound != "Order" {
+        return "declare `{c.types.show(ty)}: {bound}` and give it the interface's methods"
     }
-    return "use a type that supports `{interface}`"
+    return "use a type that supports `{bound}`"
 }
 
 // The name under which a built-in type's methods are declared, or an empty text.

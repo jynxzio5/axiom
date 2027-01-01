@@ -1,0 +1,85 @@
+// Looks up names, checks types, ownership and borrows, and turns syntax trees into a checked program.
+
+use check.checker
+use check.constants
+use check.declarations
+use check.inspection
+use check.library
+use check.modules
+use check.ownership
+use check.program
+use check.statements
+use diagnostics.report
+use diagnostics.source
+use syntax.ast
+
+// Checks a program that starts in the file `main`. `load` finds the file of a module. The program is only complete when
+// there are no messages.
+pub fn check(mut c: checker.Checker, main: int, load: fn(str) -> Option[library.Text]) {
+    everything(mut c, main, load)
+    finish(mut c)
+}
+
+// Checks a program for an editor, which also wants to know what every name stands for. `open` is the path of the file it
+// asks about.
+pub fn inspect(mut c: checker.Checker, main: int, open: str, load: fn(str) -> Option[library.Text]) -> inspection.Inspection {
+    c.names.wanted = true
+    let trees = everything(mut c, main, load)
+    let found = inspection.read(mut c, trees, open)
+    finish(mut c)
+    return found
+}
+
+// Returns the syntax trees of all modules.
+fn everything(mut c: checker.Checker, main: int, load: fn(str) -> Option[library.Text]) -> List[List[ast.Item]] {
+    let trees = modules.load(mut c, main, load)
+    for module in c.modules {
+        c.program.modules.push(program.Module(name: module.name.clone(), library: module.library))
+    }
+    declarations.declare(mut c, trees)
+    constants.check(mut c)
+    statements.check_functions(mut c, trees)
+    return trees
+}
+
+fn finish(mut c: checker.Checker) {
+    match c.unexplained {
+        some(span) => {
+            if c.errors.len() == 0 {
+                c.words("internal", span, "the compiler can't make sense of this", "write it in a simpler way, in several steps with `let`")
+            }
+        }
+        none => {}
+    }
+    for message in ownership.check(mut c) {
+        c.errors.push(message.clone())
+    }
+    c.errors.sort_by(fn(message: report.Message) -> int { return message.span.end })
+    c.errors.sort_by(fn(message: report.Message) -> int { return message.span.start })
+    c.errors.sort_by(fn(message: report.Message) -> int { return message.span.file })
+    c.errors = without_repeats(c.errors)
+}
+
+// Every mistake once. One change that solves several mistakes is reported once, at the first of them.
+fn without_repeats(messages: List[report.Message]) -> List[report.Message] {
+    var kept = List[report.Message]()
+    var changes = List[List[report.Edit]]()
+    var code = ""
+    var span = source.no_span()
+    for i in 0..messages.len() {
+        let message = messages[i]
+        if i > 0 and message.code == code and message.span == span {
+            continue
+        }
+        code = message.code.clone()
+        span = message.span
+        if message.edits.len() > 0 {
+            if changes.contains(message.edits) {
+                continue
+            }
+            changes.push(message.edits.clone())
+        }
+        kept.push(message.clone())
+    }
+    return kept
+}

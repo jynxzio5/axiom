@@ -12,8 +12,11 @@ use syntax.token
 
 pub fn block(mut p: parser.Parser, what: str) -> Result[ast.Block, parser.Failed] {
     let start = p.span()
+    let level = p.level
+    p.deeper()?
     var statements = List[ast.Stmt]()
     let end = p.lines(what, mut statements, read_line)?
+    p.level = level
     return ok(ast.Block(statements: statements, span: start.to(end)))
 }
 
@@ -147,6 +150,7 @@ fn read_if(mut p: parser.Parser) -> Result[ast.StmtKind, parser.Failed] {
     var otherwise = ast.Else.Nothing
     if p.accept(token.Kind.Else) {
         if p.peek() == token.Kind.If {
+            p.deeper()?
             otherwise = ast.Else.If([read(mut p)?])
         } else {
             otherwise = ast.Else.Block(block(mut p, "to start the `else` body")?)
@@ -163,12 +167,15 @@ fn read_own(mut p: parser.Parser) -> Option[source.Span] {
 }
 
 pub fn match_cases(mut p: parser.Parser) -> Result[ast.Match, parser.Failed] {
+    let level = p.level
+    p.deeper()?
     let start = p.advance()
     let own_word = read_own(mut p)
     let subject = expressions.read(mut p)?
     let head = start.to(p.last_span())
     var arms = List[ast.Arm]()
     let end = p.lines("to start the cases", mut arms, read_case)?
+    p.level = level
     return ok(ast.Match(own_word: own_word, subject: subject, arms: arms, head: head, end: end))
 }
 

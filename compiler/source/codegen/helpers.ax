@@ -1,0 +1,439 @@
+// Freeing, copying, comparing and showing values, and the functions that the compiler writes for this for each type.
+
+use check.types
+use codegen.calls
+use codegen.closures
+use codegen.generator
+use codegen.layout
+use codegen.maps
+use codegen.pools
+use codegen.threads
+use codegen.writer
+use syntax.ast
+
+// ---- using them
+
+pub fn free(mut g: generator.Generator, mut f: writer.Writer, at: str, ty: int) {
+    if g.owns_memory(ty) {
+        let helper = g.helper(generator.Helper.Free, ty)
+        f.line("call void {helper}(ptr {at})")
+    }
+}
+
+fn free_items(mut g: generator.Generator, mut f: writer.Writer, items: str, from: str, to: str, item: int) {
+    if g.owns_memory(item) {
+        let helper = g.helper(generator.Helper.FreeItems, item)
+        f.line("call void {helper}(ptr {items}, i64 {from}, i64 {to})")
+    }
+}
+
+// Frees the items of a list that were not taken yet, and the list's memory.
+pub fn free_rest(mut g: generator.Generator, mut f: writer.Writer, rest: writer.Rest) {
+    let item = g.types.item(rest.ty)
+    let items = f.load_pointer(rest.list)
+    let from = f.load_i64(rest.next, 0)
+    let len = f.load_i64(rest.list, layout.LEN)
+    let cap = f.load_i64(rest.list, layout.CAP)
+    free_items(mut g, mut f, items, from, len, item)
+    let owned = f.value("icmp ne i64 {cap}, 0")
+    let size = g.size(item)
+    let after = f.when(owned)
+    free_items_memory(mut g, mut f, items, cap, size)
+    f.start(after)
+}
+
+// Frees all items of a list and keeps its memory.
+pub fn clear(mut g: generator.Generator, mut f: writer.Writer, list: str, item: int) {
+    if g.owns_memory(item) {
+        let items = f.load_pointer(list)
+        let len = f.load_i64(list, layout.LEN)
+        free_items(mut g, mut f, items, "0", len, item)
+    }
+    f.store_i64("0", list, layout.LEN)
+}
+
+fn free_items_memory(mut g: generator.Generator, mut f: writer.Writer, items: str, cap: str, size: int) {
+    let bytes = f.value("mul nuw nsw i64 {cap}, {size}")
+    f.free_memory(mut g, items, bytes)
+}
+
+// Writes an independent copy of a value to `out`.
+pub fn copy(mut g: generator.Generator, mut f: writer.Writer, ty: int, value: str, out: str) {
+    if not g.owns_memory(ty) {
+        f.store(mut g, ty, value, out)
+    } else if ty == types.STR {
+        g.declare("ax_str_clone", "void", "ptr, ptr")
+        f.line("call void @ax_str_clone(ptr {out}, ptr {value})")
+    } else {
+        let helper = g.helper(generator.Helper.Copy, ty)
+        f.line("call void {helper}(ptr {out}, ptr {value})")
+    }
+}
+
+// Compares two values by content.
+pub fn equal(mut g: generator.Generator, mut f: writer.Writer, ty: int, a: str, b: str) -> str {
+    let scalar = g.scalar(ty)
+    if types.is_float(ty) {
+        return f.value("fcmp oeq {scalar} {a}, {b}")
+    }
+    if scalar != "" {
+        return f.value("icmp eq {scalar} {a}, {b}")
+    }
+    if ty == types.STR {
+        g.declare("ax_str_equal", "zeroext i1", "ptr, ptr")
+        return f.value("call zeroext i1 @ax_str_equal(ptr {a}, ptr {b})")
+    }
+    let helper = g.helper(generator.Helper.Equal, ty)
+    return f.value("call i1 {helper}(ptr {a}, ptr {b})")
+}
+
+// Adds a value to the text at `out`.
+pub fn show(mut g: generator.Generator, mut f: writer.Writer, out: str, ty: int, value: str) {
+    match ty {
+        types.STR => show_with(mut g, mut f, "ax_show_text", out, "ptr", value)
+        types.BOOL => show_with(mut g, mut f, "ax_show_bool", out, "i1 zeroext", value)
+        types.FLOAT => show_with(mut g, mut f, "ax_show_float", out, "double", value)
+        types.F32 => show_with(mut g, mut f, "ax_show_f32", out, "float", value)
+        types.INT => show_with(mut g, mut f, "ax_show_int", out, "i64", value)
+        types.U64 => show_with(mut g, mut f, "ax_show_u64", out, "i64", value)
+        _ => {
+            if types.is_int(ty) {
+                let wide = f.value("{widening(ty)} {g.scalar(ty)} {value} to i64")
+                show_with(mut g, mut f, "ax_show_int", out, "i64", wide)
+                return
+            }
+            let helper = g.helper(generator.Helper.Show, ty)
+            f.line("call void {helper}(ptr {out}, {g.handed(ty)} {value})")
+        }
+    }
+}
+
+// How a small whole number becomes a larger one.
+pub fn widening(ty: int) -> str {
+    if types.is_signed(ty) {
+        return "sext"
+    }
+    return "zext"
+}
+
+fn show_with(mut g: generator.Generator, mut f: writer.Writer, name: str, out: str, param: str, value: str) {
+    g.declare(name, "void", "ptr, {param}")
+    f.line("call void @{name}(ptr {out}, {param} {value})")
+}
+
+// Adds a fixed text to the text at `out`.
+pub fn show_bytes(mut g: generator.Generator, mut f: writer.Writer, out: str, text: str) {
+    let bytes = g.fixed(text)
+    g.declare("ax_show_bytes", "void", "ptr, ptr, i64")
+    f.line("call void @ax_show_bytes(ptr {out}, ptr {bytes}, i64 {text.len()})")
+}
+
+// ---- writing them
+
+pub fn write(mut g: generator.Generator, helper: generator.Helper, ty: int, symbol: str) {
+    let result = match helper {
+        generator.Helper.Equal => types.BOOL
+        generator.Helper.Hash => types.INT
+        _ => types.UNIT
+    }
+    var f = writer.new_writer(List[int](), result)
+    let pointer = generator.Param(mode: ast.Mode.Mut, ty: types.UNIT)
+    let number = generator.Param(mode: ast.Mode.Own, ty: types.INT)
+    let params = match helper {
+        generator.Helper.Free => [pointer]
+        generator.Helper.FreeItems => [pointer, number, number]
+        generator.Helper.Copy => [pointer, pointer]
+        generator.Helper.Equal => [pointer, pointer]
+        generator.Helper.Show => [pointer, generator.Param(mode: ast.Mode.Read, ty: ty)]
+        generator.Helper.Hash => [number, pointer]
+    }
+    match helper {
+        generator.Helper.Free => write_free(mut g, mut f, ty)
+        generator.Helper.FreeItems => {
+            let size = g.size(ty)
+            let counting = f.count("%p1", "%p2")
+            let item = f.item("%p0", counting.i, size)
+            free(mut g, mut f, item, ty)
+            f.count_on(counting)
+        }
+        generator.Helper.Copy => write_copy(mut g, mut f, ty)
+        generator.Helper.Equal => write_equal(mut g, mut f, ty)
+        generator.Helper.Show => write_show(mut g, mut f, ty)
+        generator.Helper.Hash => maps.write_hash(mut g, mut f, ty)
+    }
+    if helper == generator.Helper.Equal {
+        f.end("ret i1 true")
+    } else {
+        f.end("ret void")
+    }
+    f.finish(mut g, symbol, params)
+}
+
+// Does a helper's work for the fields of a struct, or for what a variant holds. `hash` is where the hash is.
+pub fn for_parts(mut g: generator.Generator, mut f: writer.Writer, helper: generator.Helper, parts: List[layout.Part], hash: str) {
+    for part in parts {
+        match helper {
+            generator.Helper.Free => {
+                if g.owns_memory(part.ty) {
+                    let at = f.offset("%p0", part.offset)
+                    free(mut g, mut f, at, part.ty)
+                }
+            }
+            generator.Helper.Copy => {
+                let from = f.offset("%p1", part.offset)
+                let to = f.offset("%p0", part.offset)
+                let value = f.load(g, part.ty, from)
+                copy(mut g, mut f, part.ty, value, to)
+            }
+            generator.Helper.Equal => {
+                let a = f.offset("%p0", part.offset)
+                let b = f.offset("%p1", part.offset)
+                equal_at(mut g, mut f, part.ty, a, b)
+            }
+            generator.Helper.Hash => {
+                let at = f.offset("%p1", part.offset)
+                let value = f.load(g, part.ty, at)
+                maps.hash_into(mut g, mut f, hash, part.ty, value)
+            }
+            _ => {}
+        }
+    }
+}
+
+// The same for the variant that the enum at `at` has.
+pub fn for_variants(mut g: generator.Generator, mut f: writer.Writer, helper: generator.Helper, ty: int, at: str, hash: str) {
+    if not g.is_enum(ty) {
+        return
+    }
+    let tag = f.value("load i32, ptr {at}")
+    for i in 0..g.types.defs[g.types.def(ty)].variants.len() {
+        let parts = g.parts_of(ty, i)
+        if parts.len() > 0 {
+            let here = f.value("icmp eq i32 {tag}, {i}")
+            let after = f.when(here)
+            for_parts(mut g, mut f, helper, parts, hash)
+            f.start(after)
+        }
+    }
+}
+
+fn write_free(mut g: generator.Generator, mut f: writer.Writer, ty: int) {
+    match g.types.kinds[ty].clone() {
+        types.Kind.Function(_) => {
+            let function = closures.load(mut f, "%p0")
+            let table = closures.table_of(mut f, function.env)
+            let free_it = f.load_pointer(table.at)
+            f.line("call void {free_it}(ptr {function.env})")
+            f.start(table.after)
+        }
+        types.Kind.Of(holder, item) => {
+            if holder == types.Holder.Cell {
+                threads.free_cell(mut g, mut f, item)
+            } else {
+                free_memory_of(mut g, mut f, holder, item)
+            }
+        }
+        types.Kind.Named(id, _) => {
+            if g.types.defs[id].is_enum {
+                for_variants(mut g, mut f, generator.Helper.Free, ty, "%p0", "")
+                return
+            }
+            // The method `free` of a type in the standard library runs before its fields are freed.
+            if g.types.has_free(id) {
+                match g.method(ty, "free") {
+                    some(method) => {
+                        let place = g.message("the end of a value")
+                        f.line("call void {method.symbol}(ptr %p0, ptr {place})")
+                    }
+                    none => {}
+                }
+            }
+            for_parts(mut g, mut f, generator.Helper.Free, g.parts_of(ty, 0), "")
+        }
+        _ => free_memory_of(mut g, mut f, types.Holder.Ptr, types.ANY)
+    }
+}
+
+// Frees a list, a pool or, for everything else, a text.
+fn free_memory_of(mut g: generator.Generator, mut f: writer.Writer, holder: types.Holder, item: int) {
+    let cap = f.load_i64("%p0", layout.CAP)
+    let owned = f.value("icmp ne i64 {cap}, 0")
+    let after = f.when(owned)
+    let items = f.load_pointer("%p0")
+    var size = 1
+    if holder == types.Holder.List {
+        let len = f.load_i64("%p0", layout.LEN)
+        free_items(mut g, mut f, items, "0", len, item)
+        size = g.size(item)
+    } else if holder == types.Holder.Pool {
+        if g.owns_memory(item) {
+            let slots = pools.each(mut g, mut f, "%p0", item)
+            free(mut g, mut f, slots.value, item)
+            pools.each_on(mut f, slots)
+        }
+        size = g.slot(item).size
+    }
+    free_items_memory(mut g, mut f, items, cap, size)
+    f.start(after)
+}
+
+fn write_copy(mut g: generator.Generator, mut f: writer.Writer, ty: int) {
+    match g.types.kinds[ty].clone() {
+        types.Kind.Function(_) => {
+            let function = closures.load(mut f, "%p1")
+            closures.store(mut f, function.code, "null", "%p0")
+            let table = closures.table_of(mut f, function.env)
+            let at = f.offset(table.at, 8)
+            let copy_it = f.load_pointer(at)
+            let new = f.value("call ptr {copy_it}(ptr {function.env})")
+            closures.store(mut f, function.code, new, "%p0")
+            f.start(table.after)
+        }
+        types.Kind.Of(holder, item) => {
+            match holder {
+                types.Holder.Cell => threads.share_cell(mut g, mut f)
+                types.Holder.Pool => pools.write_copy(mut g, mut f, ty, item)
+                _ => copy_list(mut g, mut f, ty, item)
+            }
+        }
+        _ => {
+            if g.is_struct(ty) {
+                for_parts(mut g, mut f, generator.Helper.Copy, g.parts_of(ty, 0), "")
+                return
+            }
+            let tag = f.value("load i32, ptr %p1")
+            f.line("store i32 {tag}, ptr %p0")
+            for_variants(mut g, mut f, generator.Helper.Copy, ty, "%p1", "")
+        }
+    }
+}
+
+fn copy_list(mut g: generator.Generator, mut f: writer.Writer, ty: int, item: int) {
+    let items = f.load_pointer("%p1")
+    let len = f.load_i64("%p1", layout.LEN)
+    let size = g.size(item)
+    f.store_empty(mut g, ty, "%p0")
+    let some_items = f.value("icmp ne i64 {len}, 0")
+    let after = f.when(some_items)
+    let bytes = f.value("mul i64 {len}, {size}")
+    let new = f.allocate(mut g, bytes)
+    f.line("store ptr {new}, ptr %p0")
+    f.store_i64(len, "%p0", layout.LEN)
+    f.store_i64(len, "%p0", layout.CAP)
+    if g.owns_memory(item) {
+        let counting = f.count("0", len)
+        let from = f.item(items, counting.i, size)
+        let to = f.item(new, counting.i, size)
+        copy(mut g, mut f, item, from, to)
+        f.count_on(counting)
+    } else {
+        f.copy_bytes(mut g, new, items, bytes)
+    }
+    f.start(after)
+}
+
+pub fn differ_if(mut f: writer.Writer, condition: str) {
+    let after = f.when(condition)
+    f.end("ret i1 false")
+    f.start(after)
+}
+
+pub fn equal_at(mut g: generator.Generator, mut f: writer.Writer, ty: int, a: str, b: str) {
+    let x = f.load(g, ty, a)
+    let y = f.load(g, ty, b)
+    let same = equal(mut g, mut f, ty, x, y)
+    let different = f.value("xor i1 {same}, true")
+    differ_if(mut f, different)
+}
+
+fn write_equal(mut g: generator.Generator, mut f: writer.Writer, ty: int) {
+    match g.types.kinds[ty].clone() {
+        // Only generic code gets here: two functions are equal if they are the same one.
+        types.Kind.Function(_) => {
+            let a = closures.load(mut f, "%p0")
+            let b = closures.load(mut f, "%p1")
+            let other_code = f.value("icmp ne ptr {a.code}, {b.code}")
+            differ_if(mut f, other_code)
+            let other_env = f.value("icmp ne ptr {a.env}, {b.env}")
+            differ_if(mut f, other_env)
+        }
+        types.Kind.Of(holder, item) => {
+            match holder {
+                // The same: only generic code gets here, and two cells are equal if they are the same one.
+                types.Holder.Cell => {
+                    let a = f.load_pointer("%p0")
+                    let b = f.load_pointer("%p1")
+                    let different = f.value("icmp ne ptr {a}, {b}")
+                    differ_if(mut f, different)
+                }
+                types.Holder.Pool => pools.write_equal(mut g, mut f, item)
+                _ => equal_lists(mut g, mut f, item)
+            }
+        }
+        _ => {
+            // The order in which keys were added doesn't matter, so the map compares itself.
+            if g.types.is_map(ty) {
+                let method = g.method(ty, "same").expect("the prelude has it")
+                let place = g.message("==")
+                let same = f.value("call i1 {method.symbol}(ptr %p0, ptr %p1, ptr {place})")
+                f.end("ret i1 {same}")
+                return
+            }
+            if g.is_struct(ty) {
+                for_parts(mut g, mut f, generator.Helper.Equal, g.parts_of(ty, 0), "")
+                return
+            }
+            let a = f.value("load i32, ptr %p0")
+            let b = f.value("load i32, ptr %p1")
+            let different = f.value("icmp ne i32 {a}, {b}")
+            differ_if(mut f, different)
+            for_variants(mut g, mut f, generator.Helper.Equal, ty, "%p0", "")
+        }
+    }
+}
+
+fn equal_lists(mut g: generator.Generator, mut f: writer.Writer, item: int) {
+    let a = f.load_i64("%p0", layout.LEN)
+    let b = f.load_i64("%p1", layout.LEN)
+    let different = f.value("icmp ne i64 {a}, {b}")
+    differ_if(mut f, different)
+    let x = f.load_pointer("%p0")
+    let y = f.load_pointer("%p1")
+    let size = g.size(item)
+    let counting = f.count("0", a)
+    let p = f.item(x, counting.i, size)
+    let q = f.item(y, counting.i, size)
+    equal_at(mut g, mut f, item, p, q)
+    f.count_on(counting)
+}
+
+fn write_show(mut g: generator.Generator, mut f: writer.Writer, ty: int) {
+    let item = g.types.item(ty)
+    if item != types.ANY {
+        show_bytes(mut g, mut f, "%p0", "[")
+        let items = f.load_pointer("%p1")
+        let len = f.load_i64("%p1", layout.LEN)
+        let size = g.size(item)
+        let counting = f.count("0", len)
+        let later = f.value("icmp ne i64 {counting.i}, 0")
+        let after = f.when(later)
+        show_bytes(mut g, mut f, "%p0", ", ")
+        f.start(after)
+        let at = f.item(items, counting.i, size)
+        let value = f.load(g, item, at)
+        show(mut g, mut f, "%p0", item, value)
+        f.count_on(counting)
+        show_bytes(mut g, mut f, "%p0", "]")
+        return
+    }
+    // The type's own `show`.
+    let method = g.method(ty, "show").expect("the checker made sure of `Show`")
+    let text = f.slot(mut g, types.STR)
+    var place = ""
+    if method.library {
+        place = ", ptr {g.message("show")}"
+    }
+    f.line("call void {method.symbol}(ptr {text}, {g.handed(ty)} %p1{place})")
+    show(mut g, mut f, "%p0", types.STR, text)
+    free(mut g, mut f, text, types.STR)
+}

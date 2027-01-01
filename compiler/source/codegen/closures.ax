@@ -1,0 +1,123 @@
+// Functions as values: the address of the code, and the address of what the function brings along.
+//
+// A closure keeps the values it uses in its *environment*: the address of a table with two functions that free and copy
+// it, then the values. A closure that only looks at its variables has flat copies of them in memory on the stack; one
+// that took them over (`own fn`) has them on the heap and frees them. Functions with a name bring nothing along, so
+// their environment is null.
+//
+// Code that is called through a value gets the environment as its last parameter `%env`.
+
+use check.program
+use check.types
+use codegen.expressions
+use codegen.functions
+use codegen.generator
+use codegen.helpers
+use codegen.layout
+use codegen.writer
+
+pub struct Loaded {
+    pub code: str
+    pub env: str
+}
+
+// The table of an environment, and the label of the block after the code that uses it.
+pub struct Table {
+    pub at: str
+    pub after: str
+}
+
+pub fn store(mut f: writer.Writer, code: str, env: str, out: str) {
+    f.line("store ptr {code}, ptr {out}")
+    let at = f.offset(out, layout.ENV)
+    f.line("store ptr {env}, ptr {at}")
+}
+
+// The code and the environment of the function value at `at`.
+pub fn load(mut f: writer.Writer, at: str) -> Loaded {
+    let code = f.load_pointer(at)
+    let place = f.offset(at, layout.ENV)
+    return Loaded(code: code, env: f.load_pointer(place))
+}
+
+// What follows uses the table of an environment, if there is one, until the block `after` is started.
+pub fn table_of(mut f: writer.Writer, env: str) -> Table {
+    let exists = f.value("icmp ne ptr {env}, null")
+    let after = f.when(exists)
+    return Table(at: f.load_pointer(env), after: after)
+}
+
+// Creates the value of a closure at `out`.
+pub fn value(mut g: generator.Generator, mut f: writer.Writer, closure: program.Value, number: int, out: str) {
+    let args = f.args.clone()
+    let code = g.closure(generator.Piece.Code, number, args)
+    if closure.parts.len() == 0 {
+        store(mut f, code, "null", out)
+        return
+    }
+    var captured = List[int]()
+    for part in closure.parts {
+        captured.push(f.ty(mut g, part.ty))
+    }
+    let placed = g.environment(captured)
+    var env = ""
+    if closure.owned {
+        env = f.allocate(mut g, "{placed.end.size}")
+    } else {
+        env = f.stack(placed.end.size, placed.end.align)
+    }
+    let table = g.closure_table(number, args)
+    f.line("store ptr {table}, ptr {env}")
+    for i in 0..closure.parts.len() {
+        let at = f.offset(env, placed.offsets[i])
+        expressions.write(mut g, mut f, closure.parts[i], at)
+    }
+    store(mut f, code, env, out)
+}
+
+// Writes a part of a closure. `body` belongs to it.
+pub fn write(mut g: generator.Generator, piece: generator.Piece, number: int, args: List[int], body: program.Body, symbol: str) {
+    let captured = g.types.fill_all(g.closures[number].types.clone(), args)
+    let placed = g.environment(captured)
+    var result = types.UNIT
+    if piece == generator.Piece.Code {
+        result = g.types.replace(g.closures[number].result, args)
+    }
+    var f = writer.new_writer(args.clone(), result)
+    match piece {
+        generator.Piece.Code => {
+            functions.prepare(mut g, mut f, body)
+            for i in 0..captured.len() {
+                let id = g.closures[number].captures[i]
+                f.places[id].at = f.offset("%env", placed.offsets[i])
+            }
+            f.hidden = "%env"
+            let params = g.fill(g.closures[number].params.clone(), args)
+            functions.whole(mut g, mut f, symbol, params, body.block)
+        }
+        generator.Piece.Free => {
+            for i in 0..captured.len() {
+                if g.owns_memory(captured[i]) {
+                    let at = f.offset("%env", placed.offsets[i])
+                    helpers.free(mut g, mut f, at, captured[i])
+                }
+            }
+            f.free_memory(mut g, "%env", "{placed.end.size}")
+            f.end("ret void")
+            f.finish_as(mut g, symbol, "void", "ptr %env")
+        }
+        generator.Piece.Copy => {
+            let new = f.allocate(mut g, "{placed.end.size}")
+            let table = f.load_pointer("%env")
+            f.line("store ptr {table}, ptr {new}")
+            for i in 0..captured.len() {
+                let from = f.offset("%env", placed.offsets[i])
+                let to = f.offset(new, placed.offsets[i])
+                let one = f.load(g, captured[i], from)
+                helpers.copy(mut g, mut f, captured[i], one, to)
+            }
+            f.end("ret ptr {new}")
+            f.finish_as(mut g, symbol, "ptr", "ptr %env")
+        }
+    }
+}

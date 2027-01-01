@@ -1,0 +1,291 @@
+// Checks expressions and finds their types.
+
+use check.calls
+use check.checker
+use check.closures
+use check.fields
+use check.interfaces
+use check.lookup
+use check.matches
+use check.mismatch
+use check.operators
+use check.places
+use check.program
+use check.scope
+use check.types
+use check.whole
+use diagnostics.report
+use diagnostics.source
+use syntax.ast
+
+// Checks an expression that must have the type `want`.
+pub fn expect(mut c: checker.Checker, mut f: scope.Scope, tree: ast.Expr, want: int) -> program.Value {
+    let value = check(mut c, mut f, tree, want)
+    if not c.types.fits(want, value.ty) {
+        mismatch.report_it(mut c, f, value, want)
+        return c.failed(tree.span)
+    }
+    return value
+}
+
+// Checks an expression. `want` is the type that is needed, or `ANY`; the caller compares it.
+pub fn check(mut c: checker.Checker, mut f: scope.Scope, tree: ast.Expr, want: int) -> program.Value {
+    let span = tree.span
+    match tree.kind {
+        ast.ExprKind.Int(number) => return whole_number(mut c, whole.of(number), want, span)
+        ast.ExprKind.Float(number) => {
+            let ty = match want {
+                types.F32 => types.F32
+                _ => types.FLOAT
+            }
+            return program.leaf(program.ValueKind.Float(number), ty, span)
+        }
+        ast.ExprKind.Bool(answer) => return program.leaf(program.ValueKind.Bool(answer), types.BOOL, span)
+        ast.ExprKind.Text(pieces) => return text(mut c, mut f, pieces, span)
+        ast.ExprKind.Name(name) => return lookup.name(mut c, mut f, name, want, span)
+        ast.ExprKind.Member(of, name) => return fields.member(mut c, mut f, of[0], name, want, span)
+        ast.ExprKind.Index(of, args) => return index(mut c, mut f, of[0], args, span)
+        ast.ExprKind.Range(_) => {
+            c.words("type-mismatch", span, "a range is not a value", "use it in `for i in 0..n` or as `xs[0..n]`")
+            return c.failed(span)
+        }
+        ast.ExprKind.Call(callee, args) => return calls.check(mut c, mut f, callee[0], args, want, span)
+        ast.ExprKind.Try(of) => return pass_on(mut c, mut f, of[0], span)
+        ast.ExprKind.Unsafe(of) => return marked(mut c, mut f, of[0], want, span)
+        ast.ExprKind.List(items) => return list(mut c, mut f, items, want, span)
+        ast.ExprKind.Not(of) => {
+            let value = expect(mut c, mut f, of[0], types.BOOL)
+            return program.value(program.ValueKind.Not, [value], types.BOOL, span)
+        }
+        ast.ExprKind.Negate(of) => return operators.negate(mut c, mut f, of[0], want, span)
+        ast.ExprKind.Binary(op, sides) => return operators.binary(mut c, mut f, op, sides, want, span)
+        ast.ExprKind.Match(inner) => {
+            var ends = false
+            return matches.check(mut c, mut f, inner[0], want, span, true, mut ends)
+        }
+        ast.ExprKind.Closure(inner) => return closures.check(mut c, mut f, inner[0], want, span)
+        ast.ExprKind.Type(_) => {
+            c.words("type-mismatch", span, "a type is not a value", "write a value here")
+            return c.failed(span)
+        }
+    }
+}
+
+pub fn whole_number(mut c: checker.Checker, number: whole.Whole, want: int, span: source.Span) -> program.Value {
+    var ty = types.INT
+    if types.is_int(want) {
+        ty = want
+    }
+    if not number.fits(ty) {
+        let wrong = "{number} doesn't fit into `{c.types.show(ty)}`, which goes from {whole.lowest(ty)} to {whole.highest(ty)}"
+        c.words("number", span, wrong, "use a smaller number or a larger type")
+    }
+    return program.leaf(program.ValueKind.Int(number), ty, span)
+}
+
+fn text(mut c: checker.Checker, mut f: scope.Scope, pieces: List[ast.Piece], span: source.Span) -> program.Value {
+    if pieces.len() == 0 {
+        return program.leaf(program.ValueKind.Text(""), types.STR, span)
+    }
+    var parts = List[program.Value]()
+    for piece in pieces {
+        match piece {
+            ast.Piece.Text(content) => parts.push(program.leaf(program.ValueKind.Text(content.clone()), types.STR, span))
+            ast.Piece.Value(tree) => {
+                let value = check(mut c, mut f, tree, types.ANY)
+                if not interfaces.satisfies(mut c, value.ty, c.prelude_interface("Show"), f.generics) {
+                    let wrong = "{c.a(f.module, value.ty)} can't stand in a text, it doesn't support `Show`"
+                    c.words("interface", value.span, wrong, interfaces.how_to_support(c, value.ty, "Show"))
+                }
+                parts.push(value)
+            }
+        }
+    }
+    match pieces[0] {
+        ast.Piece.Text(_) => {
+            if pieces.len() == 1 {
+                return parts.remove(0)
+            }
+        }
+        _ => {}
+    }
+    return program.value(program.ValueKind.Join, parts, types.STR, span)
+}
+
+// `unsafe f(...)`
+fn marked(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, want: int, span: source.Span) -> program.Value {
+    let around = f.marked.clone()
+    let around_used = f.mark_used
+    f.marked = calls.chain(of)
+    f.mark_used = false
+    let value = check(mut c, mut f, of, want)
+    if not f.mark_used and not c.types.has_error(value.ty) {
+        let word = source.Span(file: span.file, start: span.start, end: of.span.start)
+        c.change("unsafe", span, "`unsafe` is only for calls to C and for reading or writing through a `Ptr`", word, "")
+    }
+    f.marked = around
+    f.mark_used = around_used
+    return value
+}
+
+fn index(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, args: List[ast.Expr], span: source.Span) -> program.Value {
+    if lookup.names_type(c, f, of) {
+        c.change("type-mismatch", span, "`{c.text(span)}` is a type, not a value", span.after(), "()")
+        return c.failed(span)
+    }
+    let list = check(mut c, mut f, of, types.ANY)
+    if c.types.has_error(list.ty) and lookup.all_types(c, f, args) {
+        return c.failed(span)
+    }
+    if args.len() != 1 {
+        c.words("type-mismatch", span, "a list has one index", "for a list of lists write `grid[y][x]`")
+        return c.failed(span)
+    }
+    match args[0].kind {
+        ast.ExprKind.Range(ends) => return slice(mut c, mut f, list, ends, span)
+        _ => {}
+    }
+    let ty = list.ty
+    var item = c.types.item(ty)
+    var wanted = types.INT
+    if ty == types.ERROR {
+        item = types.ERROR
+        wanted = types.ANY
+    } else if c.types.is_map(ty) {
+        item = c.types.value(ty)
+        wanted = c.types.key(ty)
+    } else {
+        match c.types.kinds[ty] {
+            types.Kind.Of(types.Holder.Pool, of_pool) => {
+                item = of_pool
+                wanted = c.types.of(types.Holder.Id, of_pool)
+            }
+            _ => {}
+        }
+    }
+    if item == types.ANY {
+        let name = c.text(list.span)
+        let i = c.text(args[0].span)
+        var fix = "write `{name}[{i}..{i} + 1]` for one byte, or go through `{name}.chars()`"
+        if ty != types.STR {
+            fix = mismatch.advice(c, ty, "[]", name)
+            if fix == "" {
+                fix = "use a `List`, a `Map` or a `Pool` here"
+            }
+        }
+        c.words("type-mismatch", span, "{c.a(f.module, ty)} has no items to pick with `[ ]`", fix)
+        return c.failed(span)
+    }
+    var at = program.leaf(program.ValueKind.Unit, types.ANY, span)
+    if wanted == types.ANY {
+        at = check(mut c, mut f, args[0], types.ANY)
+    } else {
+        at = expect(mut c, mut f, args[0], wanted)
+    }
+    return program.borrowed(program.ValueKind.Index, [list, at], item, span)
+}
+
+// `xs[a..b]`
+fn slice(mut c: checker.Checker, mut f: scope.Scope, own list: program.Value, ends: List[ast.Expr], span: source.Span) -> program.Value {
+    let start = expect(mut c, mut f, ends[0], types.INT)
+    let end = expect(mut c, mut f, ends[1], types.INT)
+    let ty = list.ty
+    if ty != types.STR and ty != types.ERROR and c.types.item(ty) == types.ANY {
+        c.words("type-mismatch", span, "only a `List` or a `str` has parts, not {c.a(f.module, ty)}", "use a list or a text here")
+        return c.failed(span)
+    }
+    return program.borrowed(program.ValueKind.Slice, [list, start, end], ty, span)
+}
+
+fn list(mut c: checker.Checker, mut f: scope.Scope, items: List[ast.Expr], want: int, span: source.Span) -> program.Value {
+    var item = c.types.item(want)
+    if items.len() == 0 {
+        var shown = "int"
+        if item != types.ANY {
+            shown = c.written(f.module, item)
+        }
+        c.change("one-form", span, "an empty list is written with its type", span, "List[{shown}]()")
+        return c.failed(span)
+    }
+    var values = List[program.Value]()
+    for tree in items {
+        var value = check(mut c, mut f, tree, item)
+        if item == types.ANY {
+            if not c.types.has_error(value.ty) {
+                item = value.ty
+            }
+        } else if not c.types.fits(item, value.ty) {
+            mismatch.report_it(mut c, f, value, item)
+            value = c.failed(tree.span)
+        }
+        places.take(mut c, mut f, mut value)
+        values.push(value)
+    }
+    if item == types.ANY {
+        item = types.ERROR
+    }
+    return program.value(program.ValueKind.List, values, c.types.list(item), span)
+}
+
+// `value?`
+fn pass_on(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, span: source.Span) -> program.Value {
+    var value = check(mut c, mut f, of, types.ANY)
+    let sign = source.Span(file: span.file, start: span.end - 1, end: span.end)
+    if c.types.has_error(value.ty) or c.types.has_error(f.result) {
+        return c.failed(span)
+    }
+    let result = c.written(f.module, f.result)
+    let inside = c.types.inside_option(value.ty)
+    if inside != types.ANY {
+        if c.types.inside_option(f.result) == types.ANY {
+            let wrong = "`?` passes a missing value up, but this function returns `{result}`"
+            let fix = "handle `none` here with `match` or `.unwrap_or(...)`, or turn it into an error with `.ok_or(...)`"
+            c.words("type-mismatch", sign, wrong, fix)
+        }
+        if value.owned or places.own_variable(f, value) >= 0 {
+            places.take(mut c, mut f, mut value)
+            return program.value(program.ValueKind.Try, [value], inside, span)
+        }
+        return program.borrowed(program.ValueKind.Try, [value], inside, span)
+    }
+    let failure = c.types.failure(value.ty)
+    if failure == types.ANY {
+        let wrong = "`?` needs a `Result` or an `Option`, but this is {c.a(f.module, value.ty)}"
+        match mismatch.inside(c, f, value, ast.Name(text: "?", span: sign), wrong) {
+            some(message) => {
+                var changed = message.clone()
+                changed.code = "type-mismatch"
+                c.error(changed)
+            }
+            none => c.change("type-mismatch", sign, wrong, sign, "")
+        }
+        return value
+    }
+    check_failure(mut c, f, failure, sign, result)
+    let good = c.types.inside_result(value.ty)
+    places.take(mut c, mut f, mut value)
+    return program.value(program.ValueKind.Try, [value], good, span)
+}
+
+// Reports an error that the function can't return.
+fn check_failure(mut c: checker.Checker, f: scope.Scope, failure: int, sign: source.Span, result: str) {
+    let shown = c.written(f.module, failure)
+    let wanted = c.types.failure(f.result)
+    if wanted == types.ANY {
+        var fix = "handle both cases here with `match`, or let the function return `Result[{result}, {shown}]`"
+        if c.text(f.result_span) == "main" {
+            fix = "handle both cases here with `match`; `main` can't pass on a `{shown}`"
+        }
+        c.words("type-mismatch", sign, "`?` passes an error up, but this function returns `{result}`", fix)
+    } else if wanted != failure {
+        let wrong = "this fails with `{shown}`, but the function returns errors as `{c.written(f.module, wanted)}`"
+        let change = mismatch.conversion(mut c, f, failure, wanted)
+        if change != "" {
+            let message = report.change("type-mismatch", sign, wrong, sign.before(), change)
+            c.error(mismatch.with_use(c, f, message, failure))
+            return
+        }
+        let fix = "turn the error into {c.a(f.module, wanted)} before the `?` with `.map_err(f)`, where `f` is a function or an enum variant that takes {c.a(f.module, failure)}"
+        c.words("type-mismatch", sign, wrong, fix)
+    }
+}

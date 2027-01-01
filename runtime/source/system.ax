@@ -1,0 +1,437 @@
+// Everything the runtime needs from Windows. No other file calls the operating system, so this is the only one to write
+// again for Mac and Linux.
+
+use raw
+use rows
+use utf8
+
+extern "kernel32" {
+    fn AcquireSRWLockExclusive(lock: u64)
+    fn AddVectoredExceptionHandler(first: u32, handler: extern fn(Ptr[u64]) -> i32) -> u64
+    fn AttachConsole(process: u32) -> i32
+    fn CloseHandle(handle: u64) -> i32
+    fn CreateFileW(name: Ptr[u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64
+    fn CreateThread(security: u64, stack: u64, start: extern fn(u64) -> u32, value: u64, flags: u32, id: u64) -> u64
+    fn ExitProcess(code: u32) -> Never
+    fn FlsAlloc(end: extern fn(u64)) -> u32
+    fn FlsSetValue(index: u32, value: u64) -> i32
+    fn GetActiveProcessorCount(group: u16) -> u32
+    fn GetCommandLineW() -> u64
+    fn GetConsoleMode(handle: u64, mut mode: u32) -> i32
+    fn GetEnvironmentVariableW(name: Ptr[u16], out: u64, size: u32) -> u32
+    fn GetFileInformationByHandleEx(file: u64, class: i32, out: Ptr[u16], size: u32) -> i32
+    fn GetFileType(file: u64) -> u32
+    fn GetLastError() -> u32
+    fn GetProcAddress(library: u64, name: Ptr[u8]) -> u64
+    fn GetProcessHeap() -> u64
+    fn GetStdHandle(which: i32) -> u64
+    fn HeapAlloc(heap: u64, flags: u32, size: u64) -> u64
+    fn HeapFree(heap: u64, flags: u32, memory: u64) -> i32
+    fn HeapReAlloc(heap: u64, flags: u32, memory: u64, size: u64) -> u64
+    fn LoadLibraryExW(name: Ptr[u16], file: u64, flags: u32) -> u64
+    fn QueryPerformanceCounter(mut now: u64) -> i32
+    fn ReadConsoleW(console: u64, out: u64, size: u32, mut read: u32, control: u64) -> i32
+    fn ReadFile(file: u64, out: u64, size: u32, mut read: u32, overlapped: u64) -> i32
+    fn ReleaseSRWLockExclusive(lock: u64)
+    fn SetStdHandle(which: i32, handle: u64) -> i32
+    fn SetThreadStackGuarantee(mut size: u32) -> i32
+    fn Sleep(milliseconds: u32)
+    fn SwitchToThread() -> i32
+    fn TlsAlloc() -> u32
+    fn TryAcquireSRWLockExclusive(lock: u64) -> u8
+    fn VirtualAlloc(at: u64, size: u64, kind: u32, access: u32) -> u64
+    fn WriteConsoleW(console: u64, text: u64, count: u32, mut written: u32, reserved: u64) -> i32
+    fn WriteFile(file: u64, bytes: u64, size: u32, mut written: u32, overlapped: u64) -> i32
+}
+
+extern "user32" {
+    fn MessageBoxW(owner: u64, text: Ptr[u16], title: Ptr[u16], kind: u32) -> i32
+}
+
+extern "synchronization" {
+    fn WaitOnAddress(at: u64, mut same: u32, size: u64, milliseconds: u32) -> i32
+    fn WakeByAddressSingle(at: u64)
+}
+
+const INPUT = i32(-10)
+const OUTPUT = i32(-11)
+const ERRORS = i32(-12)
+const NO_HANDLE = u64(18446744073709551615)
+const FOREVER = u32(4294967295)
+
+// ---- start and end
+
+const STACK_OVERFLOW = u32(3221225725)
+const NEXT_HANDLER = i32(0)
+
+struct OnStackOverflow {
+    code: u64
+}
+
+fn overflow() -> List[OnStackOverflow] {
+    return raw.kept()
+}
+
+extern fn on_exception(info: Ptr[u64]) -> i32 {
+    // The first address leads to a record that starts with the code.
+    let code = raw.half(unsafe info.read())
+    if code == STACK_OVERFLOW {
+        raw.call_code(overflow()[0].code)
+    }
+    return NEXT_HANDLER
+}
+
+// Runs `action` when a thread has used up its stack.
+pub fn on_stack_overflow(action: fn()) {
+    var kept = overflow()
+    kept[0].code = raw.code_of(action)
+    unsafe AddVectoredExceptionHandler(1, on_exception)
+}
+
+// Keeps some of the current thread's stack free for the message when it is full.
+pub fn prepare_stack() {
+    var reserve = u32(65536)
+    unsafe SetThreadStackGuarantee(mut reserve)
+}
+
+pub fn exit(code: int) -> Never {
+    unsafe ExitProcess(u32(code))
+}
+
+// Everything behind the program's name on the command line, as Windows keeps it: UTF-16 that ends with a zero.
+pub fn command_line() -> u64 {
+    return unsafe GetCommandLineW()
+}
+
+// Whether the program is to check its own memory.
+pub fn is_checking() -> bool {
+    let name = "AXIOM_CHECK_MEMORY".to_c16()
+    // The result is the room that the value needs.
+    return unsafe GetEnvironmentVariableW(name.ptr(), 0, 0) != 0
+}
+
+// The function at this address, which fills memory with random bytes.
+fn filler(address: u64) -> extern fn(u64, u64) -> i32 {
+    return raw.function_at(raw.at(address))
+}
+
+// A number that nobody can guess.
+pub fn random() -> u64 {
+    let library = unsafe LoadLibraryExW("bcryptprimitives.dll".to_c16().ptr(), 0, IN_SYSTEM_FOLDER)
+    var number = u64(0)
+    if library != 0 {
+        let address = unsafe GetProcAddress(library, "ProcessPrng".to_c().ptr())
+        if address != 0 {
+            unsafe filler(address)(raw.address_of(mut number), 8)
+            return number
+        }
+    }
+    unsafe QueryPerformanceCounter(mut number)
+    return number
+}
+
+const IN_SYSTEM_FOLDER = u32(2048)
+
+// ---- memory
+
+const ZEROS = u32(8)
+const READ_AND_WRITE = u32(4)
+const RESERVE_AND_COMMIT = u32(12288)
+
+// Fresh memory in units of 64 KB, or 0.
+pub fn new_region(size: u64) -> u64 {
+    return unsafe VirtualAlloc(0, size, RESERVE_AND_COMMIT, READ_AND_WRITE)
+}
+
+// A large block, or 0.
+pub fn new_block(size: u64) -> u64 {
+    return unsafe HeapAlloc(unsafe GetProcessHeap(), 0, size)
+}
+
+// The same with zeros in it.
+pub fn new_empty_block(size: u64) -> u64 {
+    return unsafe HeapAlloc(unsafe GetProcessHeap(), ZEROS, size)
+}
+
+pub fn resize_block(block: u64, size: u64) -> u64 {
+    return unsafe HeapReAlloc(unsafe GetProcessHeap(), 0, block, size)
+}
+
+pub fn free_block(block: u64) {
+    unsafe HeapFree(unsafe GetProcessHeap(), 0, block)
+}
+
+// ---- threads
+
+// Where a thread's own 64 slots start in the block that Windows keeps for each thread.
+const SLOTS = u64(5248)
+const SLOT_COUNT = u32(64)
+// Only reserve the address space for the stack; it gets memory when it is used.
+const STACK_IS_RESERVED = u32(65536)
+const ALL_GROUPS = u16(65535)
+
+struct Slot {
+    offset: u64
+}
+
+fn slot() -> List[Slot] {
+    return raw.kept()
+}
+
+// Gives every thread a place for one address. Called once, before everything else.
+pub fn prepare_threads() -> bool {
+    let number = unsafe TlsAlloc()
+    var kept = slot()
+    kept[0].offset = SLOTS + u64(number) * 8
+    return number < SLOT_COUNT
+}
+
+// The address that this thread keeps, at first 0.
+pub fn own_address() -> u64 {
+    return raw.own_slot(slot()[0].offset)
+}
+
+pub fn set_own_address(address: u64) {
+    raw.set_own_slot(slot()[0].offset, address)
+}
+
+struct Ends {
+    lock: u64
+    // The number that Windows gave, plus 1.
+    index: u32
+}
+
+fn all_ends() -> List[Ends] {
+    return raw.kept()
+}
+
+// Calls `end` with `address` when the current thread, which C has started, ends.
+pub fn at_end_of_thread(address: u64, end: extern fn(u64)) {
+    var ends = all_ends()
+    let held = raw.address_of(mut ends[0].lock)
+    lock(held)
+    if ends[0].index == 0 {
+        ends[0].index = unsafe FlsAlloc(end) + 1
+    }
+    let index = ends[0].index - 1
+    unlock(held)
+    unsafe FlsSetValue(index, address)
+}
+
+// Returns 0, or the number of Windows' error.
+pub fn start_thread(stack: int, start: extern fn(u64) -> u32, value: u64) -> int {
+    let thread = unsafe CreateThread(0, u64(stack), start, value, STACK_IS_RESERVED, 0)
+    if thread == 0 {
+        return int(unsafe GetLastError())
+    }
+    unsafe CloseHandle(thread)
+    return 0
+}
+
+// How many threads the processor can run at once.
+pub fn cores() -> int {
+    return int(unsafe GetActiveProcessorCount(ALL_GROUPS))
+}
+
+pub fn pause(milliseconds: int) {
+    unsafe Sleep(u32(milliseconds))
+}
+
+pub fn let_others_run() {
+    unsafe SwitchToThread()
+}
+
+// Sleeps until the number at this address changes. May also return earlier.
+pub fn wait_while(address: u64, same: u32) {
+    var number = same
+    unsafe WaitOnAddress(address, mut number, 4, FOREVER)
+}
+
+// Wakes the thread that sleeps because of this number, which may already be gone.
+pub fn wake(address: u64) {
+    unsafe WakeByAddressSingle(address)
+}
+
+// A lock is a word in memory, and free while it is 0.
+pub fn lock(address: u64) {
+    unsafe AcquireSRWLockExclusive(address)
+}
+
+pub fn try_lock(address: u64) -> bool {
+    return unsafe TryAcquireSRWLockExclusive(address) != 0
+}
+
+pub fn unlock(address: u64) {
+    unsafe ReleaseSRWLockExclusive(address)
+}
+
+// ---- the console, and what the program was connected to instead
+
+fn is_missing(handle: u64) -> bool {
+    return handle == 0 or handle == NO_HANDLE
+}
+
+fn is_console(handle: u64) -> bool {
+    var mode = u32(0)
+    return not is_missing(handle) and unsafe GetConsoleMode(handle, mut mode) != 0
+}
+
+const PIPE = u32(3)
+const NAME = i32(2)
+const NAME_UNITS = 260
+
+// Terminals such as the one of Git are pipes with a name like `\msys-1888ae32e00d56aa-pty0-to-master`.
+fn is_terminal_pipe(handle: u64) -> bool {
+    if is_missing(handle) or unsafe GetFileType(handle) != PIPE {
+        return false
+    }
+    // The size of the name in bytes, then the name.
+    var found = List[u16]()
+    for _ in 0..NAME_UNITS + 2 {
+        found.push(0)
+    }
+    if unsafe GetFileInformationByHandleEx(handle, NAME, found.ptr(), u32(2 * found.len())) == 0 {
+        return false
+    }
+    let count = (int(found[0]) / 2).min(NAME_UNITS)
+    let name = rows.from_units(raw.row(found).items + 4, count)
+    let shown = raw.text(name.items, name.len)
+    let fits = (shown.contains("msys-") or shown.contains("cygwin-")) and shown.contains("-pty")
+    rows.free(name)
+    return fits
+}
+
+// Whether someone is watching what the program prints.
+pub fn is_watched() -> bool {
+    let output = unsafe GetStdHandle(OUTPUT)
+    return is_console(output) or is_terminal_pipe(output)
+}
+
+const LARGE = 1073741824
+
+fn write(handle: u64, bytes: u64, count: int) {
+    if is_missing(handle) {
+        return
+    }
+    if is_console(handle) {
+        write_to_console(handle, bytes, count)
+        return
+    }
+    var done = 0
+    while done < count {
+        var written = u32(0)
+        // Nothing sensible can be done when the reader is gone.
+        if unsafe WriteFile(handle, bytes + u64(done), u32((count - done).min(LARGE)), mut written, 0) == 0 or written == 0 {
+            return
+        }
+        done += int(written)
+    }
+}
+
+const CONSOLE_UNITS = 2048
+
+// The console gets UTF-16, because its own idea of bytes depends on the country.
+fn write_to_console(console: u64, bytes: u64, count: int) {
+    var units = List[u16]()
+    var at = bytes
+    let end = bytes + u64(count)
+    while at < end {
+        utf8.add_units(mut units, utf8.code_at(at))
+        at += u64(utf8.length(raw.byte(at)))
+        // A character has two units at most.
+        if units.len() + 2 > CONSOLE_UNITS or at >= end {
+            send_units(console, units)
+            units.clear()
+        }
+    }
+}
+
+fn send_units(console: u64, units: List[u16]) {
+    let start = raw.row(units).items
+    var done = 0
+    while done < units.len() {
+        var written = u32(0)
+        if unsafe WriteConsoleW(console, start + u64(2 * done), u32(units.len() - done), mut written, 0) == 0 or written == 0 {
+            return
+        }
+        done += int(written)
+    }
+}
+
+pub fn write_output(bytes: u64, count: int) {
+    write(unsafe GetStdHandle(OUTPUT), bytes, count)
+}
+
+pub fn write_error(text: str) {
+    write(unsafe GetStdHandle(ERRORS), raw.row(text).items, text.len())
+}
+
+// Ctrl+Z at the start of a line ends the input.
+const END_OF_INPUT = 26
+const MOST_UNITS = 1024
+
+// Reads what is there, at most `room` bytes. The result is how many bytes it were, 0 at the end of the input.
+pub fn read_input(bytes: u64, room: int) -> int {
+    let input = unsafe GetStdHandle(INPUT)
+    var read = u32(0)
+    if not is_console(input) {
+        if unsafe ReadFile(input, bytes, u32(room), mut read, 0) == 0 {
+            return 0
+        }
+        return int(read)
+    }
+    // Each unit becomes at most three bytes. One is kept free for the second half of a character.
+    let most = (room / 3).min(MOST_UNITS) - 1
+    var units = List[u16]()
+    for _ in 0..most + 1 {
+        units.push(0)
+    }
+    let start = raw.row(units).items
+    if unsafe ReadConsoleW(input, start, u32(most), mut read, 0) == 0 {
+        return 0
+    }
+    var count = int(read)
+    if count > 0 and utf8.is_first_half(u32(units[count - 1])) {
+        var more = u32(0)
+        unsafe ReadConsoleW(input, start + u64(2 * count), 1, mut more, 0)
+        count += int(more)
+    }
+    if count > 0 and int(units[0]) == END_OF_INPUT {
+        return 0
+    }
+    let text = rows.from_units(start, count)
+    raw.copy(bytes, text.items, text.len)
+    rows.free(text)
+    return text.len
+}
+
+const PARENT = u32(4294967295)
+const READ_WRITE = u32(3221225472)
+const SHARED = u32(3)
+const EXISTING = u32(3)
+
+// Connects a program with a window of its own to the console it was started from, if there is one.
+pub fn use_parents_console() {
+    if not has_no_console() or unsafe AttachConsole(PARENT) == 0 {
+        return
+    }
+    let name = "CONOUT$".to_c16()
+    let console = unsafe CreateFileW(name.ptr(), READ_WRITE, SHARED, 0, EXISTING, 0, 0)
+    for which in [OUTPUT, ERRORS] {
+        if is_missing(unsafe GetStdHandle(which)) and not is_missing(console) {
+            unsafe SetStdHandle(which, console)
+        }
+    }
+}
+
+// Whether messages about bugs would get lost.
+pub fn has_no_console() -> bool {
+    return is_missing(unsafe GetStdHandle(ERRORS))
+}
+
+const ERROR_SIGN = u32(16)
+
+// Shows a bug in a window of its own.
+pub fn show_bug(text: str) {
+    unsafe MessageBoxW(0, text.to_c16().ptr(), "The program has stopped".to_c16().ptr(), ERROR_SIGN)
+}

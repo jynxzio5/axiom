@@ -1,0 +1,504 @@
+error[arguments] calls.ax:43:12-43:18
+    return f(1, 2)
+           ^^^^^^^
+wrong: `this function` takes 1 argument, found 2
+fix: call it as `this function(value1: int)`
+
+error[not-changeable] calls.ax:56:5-56:8
+    list.push(1)
+    ^^^^
+wrong: `list` can't be changed, this parameter is only read
+fix: insert `mut ` at 55:12
+
+error[not-changeable] calls.ax:60:5-60:8
+    list.push(1)
+    ^^^^
+wrong: `list` can't be changed, parameters stay as they are
+fix: start the function with `var new_list = list` and change that
+
+error[borrow] calls.ax:67:13-67:17
+    let f = first
+            ^^^^^
+wrong: `first` returns a borrow, so it can only be called directly
+fix: write a small function that returns a `.clone()` and pass that one
+
+error[type-mismatch] calls.ax:68:13-68:16
+    let g = same
+            ^^^^
+wrong: it isn't clear for which types `same` is meant here
+fix: write a function without type parameters that calls it, and pass that one
+
+error[type-mismatch] calls.ax:70:5-70:13
+    nothing()
+    ^^^^^^^^^
+wrong: nothing here says what the type `T` of `nothing` is
+fix: give it an argument or a place that has a known type
+
+error[mut] calls.ax:71:12
+    two(1, 2)
+           ^
+wrong: the function changes `b`, so the call has to say `mut`
+fix: insert `mut ` at 71:12
+
+error[not-changeable] calls.ax:71:12
+    two(1, 2)
+           ^
+wrong: `2` is not a variable, so changing it has no effect that lasts
+fix: put the value into a `var` first and use that
+
+error[mut] calls.ax:72:13
+    two(mut 1, 2)
+            ^
+wrong: the function doesn't change `a`
+fix: delete 72:9-72:12
+
+error[mut] calls.ax:72:16
+    two(mut 1, 2)
+               ^
+wrong: the function changes `b`, so the call has to say `mut`
+fix: insert `mut ` at 72:16
+
+error[not-changeable] calls.ax:72:16
+    two(mut 1, 2)
+               ^
+wrong: `2` is not a variable, so changing it has no effect that lasts
+fix: put the value into a `var` first and use that
+
+error[one-form] calls.ax:73:9
+    two(a: 1, 2)
+        ^
+wrong: arguments of a function have no names, only the fields of a struct do
+fix: delete 73:9-73:11
+
+error[mut] calls.ax:73:15
+    two(a: 1, 2)
+              ^
+wrong: the function changes `b`, so the call has to say `mut`
+fix: insert `mut ` at 73:15
+
+error[not-changeable] calls.ax:73:15
+    two(a: 1, 2)
+              ^
+wrong: `2` is not a variable, so changing it has no effect that lasts
+fix: put the value into a `var` first and use that
+
+error[arguments] calls.ax:74:5-74:9
+    two()
+    ^^^^^
+wrong: `two` takes 2 arguments, found 0
+fix: call it as `two(a: int, mut b: int)`
+
+error[borrow] calls.ax:75:11-75:15
+    apply(first)
+          ^^^^^
+wrong: `first` returns a borrow, so it can only be called directly
+fix: write a small function that returns a `.clone()` and pass that one
+
+error[type-mismatch] calls.ax:77:11-77:35
+    apply(fn(a: int, b: int) -> int { return a })
+          ^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: a closure with 1 parameter is needed here, this one has 2
+fix: start it with `fn(a: int) -> int`
+
+error[type-mismatch] calls.ax:78:11-78:15
+    apply(fn(a) { return a })
+          ^^^^^
+wrong: a closure states its types like every function
+fix: replace 78:11-78:15 with `fn(a: int) -> int`
+
+error[type-mismatch] calls.ax:79:11-79:27
+    apply(fn(a: str) -> int { return 1 })
+          ^^^^^^^^^^^^^^^^^
+wrong: this closure doesn't have the signature that is needed here
+fix: replace 79:11-79:27 with `fn(a: int) -> int`
+
+error[one-form] calls.ax:80:11-80:13
+    apply(own fn(a: int) -> int { return a })
+          ^^^
+wrong: this closure uses no variables from outside, so there is nothing to take over
+fix: delete 80:11-80:14
+
+error[type-mismatch] calls.ax:81:16-81:21
+    apply_read(taking)
+               ^^^^^^
+wrong: expected a `fn(List[int]) -> int`, found a `fn(own List[int])`
+fix: declare it as `fn taking(list: List[int]) -> int`
+
+error[interface] calls.ax:82:5-82:13
+    titled(5)
+    ^^^^^^^^^
+wrong: `T` must support `Named`, but `int` doesn't
+fix: use a type that supports `Named`
+
+error[interface] calls.ax:83:5-83:27
+    titled(Plain(count: 1))
+    ^^^^^^^^^^^^^^^^^^^^^^^
+wrong: `T` must support `Named`, but `Plain` doesn't
+fix: declare `Plain: Named` and give it the interface's methods
+
+error[c-type] calls.ax:84:5-84:12
+    callback(1)
+    ^^^^^^^^
+wrong: `callback` is meant to be called by C
+fix: pass its name to a C function, or move the shared code into a plain `fn`
+
+error[arguments] calls.ax:85:5-85:19
+    print("a", "b")
+    ^^^^^^^^^^^^^^^
+wrong: `print` takes 1 argument, found 2
+fix: call it as `print(text: str)`
+
+error[type-mismatch] calls.ax:86:11
+    print(5)
+          ^
+wrong: expected a `str`, found an `int`
+fix: replace 86:11 with `"{5}"`
+
+error[type-mismatch] calls.ax:87:5
+    5()
+    ^
+wrong: an `int` can't be called
+fix: call a function here, or remove the parentheses
+
+error[type-mismatch] calls.ax:88:5
+    h()
+    ^
+wrong: an `int` can't be called
+fix: call a function here, or remove the parentheses
+
+error[unknown-name] calls.ax:89:5-89:10
+    thread(5)
+    ^^^^^^
+wrong: there is no `thread` here
+fix: insert the line `use std.thread` at 1:1
+
+error[unknown-name] calls.ax:90:5-90:10
+    assert(true)
+    ^^^^^^
+wrong: there is no `assert` here
+fix: write `if not (condition) { panic("what is wrong") }`
+
+error[unknown-name] calls.ax:91:5-91:9
+    range(5)
+    ^^^^^
+wrong: there is no `range` here
+fix: a range is written `0..n`
+
+error[unknown-name] calls.ax:92:5-92:9
+    input()
+    ^^^^^
+wrong: there is no `input` here
+fix: write `use std.io` at the top of the file and call `io.read_line()`
+
+error[unknown-name] calls.ax:93:5-93:12
+    readline()
+    ^^^^^^^^
+wrong: there is no `readline` here
+fix: write `use std.io` at the top of the file and call `io.read_line()`
+
+error[unknown-name] calls.ax:94:5-94:7
+    len([1])
+    ^^^
+wrong: there is no `len` here
+fix: the length is a method: write `xs.len()`
+
+error[unknown-name] calls.ax:95:5-95:11
+    HashSet()
+    ^^^^^^^
+wrong: there is no `HashSet` here
+fix: use a `Map[T, bool]` and ask it with `contains(key)`
+
+error[unknown-name] calls.ax:96:5-96:7
+    zzz()
+    ^^^
+wrong: there is no `zzz` here
+fix: declare it first, such as with `let zzz = ...`, or correct the name
+
+error[unknown-name] calls.ax:98:10-98:15
+    text.append("d")
+         ^^^^^^
+wrong: a `str` has no method `append`
+fix: build a new text: `text = "{text}..."`
+
+error[unknown-name] calls.ax:99:10-99:17
+    text.push_str("d")
+         ^^^^^^^^
+wrong: a `str` has no method `push_str`
+fix: build a new text: `text = "{text}..."`
+
+error[unknown-name] calls.ax:100:10-100:18
+    text.to_string()
+         ^^^^^^^^^
+wrong: a `str` has no method `to_string`
+fix: replace 100:5-100:20 with `"{text}"`
+
+error[unknown-name] calls.ax:101:10-101:13
+    text.iter()
+         ^^^^
+wrong: a `str` has no method `iter`
+fix: use one of its methods: len, contains, starts_with, ends_with, trim, to_upper, to_lower, replace, repeat, split, lines, chars, bytes, to_c, to_c16, find, parse_int, parse_float
+
+error[unknown-name] calls.ax:102:10-102:15
+    text.unwrap()
+         ^^^^^^
+wrong: a `str` has no method `unwrap`
+fix: use one of its methods: len, contains, starts_with, ends_with, trim, to_upper, to_lower, replace, repeat, split, lines, chars, bytes, to_c, to_c16, find, parse_int, parse_float
+
+error[unknown-name] calls.ax:103:10-103:15
+    text.length()
+         ^^^^^^
+wrong: a `str` has no method `length`
+fix: replace 103:10-103:15 with `len`
+
+error[unknown-name] calls.ax:104:7-104:10
+    5.iter()
+      ^^^^
+wrong: an `int` has no method `iter`
+fix: use one of its methods: abs, min, max, pow
+
+error[unknown-name] calls.ax:106:10-106:13
+    list.iter()
+         ^^^^
+wrong: a `List[int]` has no method `iter`
+fix: delete 106:9-106:15
+
+error[unknown-name] calls.ax:107:10-107:17
+    list.is_empty()
+         ^^^^^^^^
+wrong: a `List[int]` has no method `is_empty`
+fix: replace 107:5-107:19 with `list.len() == 0`
+
+error[unknown-name] calls.ax:108:10-108:15
+    list.append(1)
+         ^^^^^^
+wrong: a `List[int]` has no method `append`
+fix: replace 108:10-108:15 with `push`
+
+error[unknown-name] calls.ax:109:10-109:12
+    list.map(1)
+         ^^^
+wrong: a `List[int]` has no method `map`
+fix: write a `for` loop, the one way to go over many values; collect results with `push`
+
+error[not-changeable] calls.ax:110:5-110:8
+    list.sort()
+    ^^^^
+wrong: `list` can't be changed, it is declared with `let`
+fix: replace 105:5-105:7 with `var`
+
+error[unknown-name] calls.ax:112:9-112:13
+    map.items()
+        ^^^^^
+wrong: a `Map[str, int]` has no method `items`
+fix: go over the map itself: `for entry in map { ... }` with `entry.key` and `entry.value`
+
+error[unknown-name] calls.ax:113:9-113:13
+    map.entry("a")
+        ^^^^^
+wrong: a `Map[str, int]` has no method `entry`
+fix: write `map.get(key).unwrap_or(...)`, and store a new value with `map.set(key, value)`
+
+error[unknown-name] calls.ax:114:9-114:11
+    map.add("a", 1)
+        ^^^
+wrong: a `Map[str, int]` has no method `add`
+fix: replace 114:9-114:11 with `set`
+
+error[unknown-name] calls.ax:115:9-115:12
+    map.sort()
+        ^^^^
+wrong: a `Map[str, int]` has no method `sort`
+fix: use one of its methods: len, contains, get, set, remove, clear, keys, show
+
+error[unknown-name] calls.ax:117:11-117:17
+    maybe.is_none()
+          ^^^^^^^
+wrong: an `Option[int]` has no method `is_none`
+fix: use `match`, or compare: `x == none`
+
+error[unknown-name] calls.ax:118:11-118:16
+    maybe.unwrap()
+          ^^^^^^
+wrong: an `Option[int]` has no method `unwrap`
+fix: replace 118:11-118:18 with `expect("why this can't fail")`
+
+error[unknown-name] calls.ax:119:11-119:13
+    maybe.abs()
+          ^^^
+wrong: an `Option[int]` has no method `abs`
+fix: take the value out first: with `match`, `.unwrap_or(...)` or `.expect(...)`
+
+error[not-changeable] calls.ax:122:5-122:11
+    counter.add(1)
+    ^^^^^^^
+wrong: `counter` can't be changed, it is declared with `let`
+fix: replace 120:5-120:7 with `var`
+
+error[unknown-name] calls.ax:123:13-123:15
+    counter.add
+            ^^^
+wrong: `add` is a method and has to be called
+fix: insert `()` at 123:16
+
+error[type-mismatch] calls.ax:124:5-124:17
+    counter.count()
+    ^^^^^^^^^^^^^
+wrong: an `int` can't be called
+fix: call a function here, or remove the parentheses
+
+error[unknown-name] calls.ax:125:13-125:17
+    counter.cuont
+            ^^^^^
+wrong: a `Counter` has no field `cuont`
+fix: use one of its fields: count, step
+
+error[arguments] calls.ax:126:5-126:20
+    counter.clone(1)
+    ^^^^^^^^^^^^^^^^
+wrong: `clone` takes no arguments
+fix: write `.clone()`
+
+error[unused-value] calls.ax:126:5-126:20
+    counter.clone(1)
+    ^^^^^^^^^^^^^^^^
+wrong: this value is not used
+fix: delete it, or use it, such as in `let x = ...` or `return ...`
+
+error[type-mismatch] calls.ax:127:17-127:19
+    for i in 0..1.5 {
+                ^^^
+wrong: expected an `int`, found a `float`
+fix: replace 127:17-127:19 with `int(1.5)`
+
+error[one-form] calls.ax:130:14-130:16
+    for i in own 0..5 {
+             ^^^
+wrong: numbers are copied, `own` means nothing here
+fix: delete 130:14-130:16
+
+error[type-mismatch] calls.ax:133:14
+    for x in 5 {
+             ^
+wrong: a loop goes over a `List` or a range, not over an `int`
+fix: count from 0 with `0..5`
+
+error[type-mismatch] calls.ax:136:14-136:18
+    for x in "abc" {
+             ^^^^^
+wrong: a loop goes over a `List` or a range, not over a `str`
+fix: write `"abc".chars()`, `"abc".lines()` or `"abc".split(",")`
+
+error[type-mismatch] calls.ax:139:14-139:24
+    for x in Pool[int]() {
+             ^^^^^^^^^^^
+wrong: a loop goes over a `List` or a range, not over a `Pool[int]`
+fix: go over the ids with `Pool[int]().ids()` and use `Pool[int]()[id]`
+
+error[one-form] calls.ax:142:14-142:16
+    for x in own map {
+             ^^^
+wrong: a map can't be taken apart
+fix: delete 142:14-142:16
+
+error[interface] calls.ax:143:17
+        print("{x}")
+                ^
+wrong: a `MapEntry[str, int]` can't stand in a text, it doesn't support `Show`
+fix: show a part of it, or what one of its methods returns
+
+error[type-mismatch] calls.ax:145:14-145:17
+    for x in true {
+             ^^^^
+wrong: a loop goes over a `List` or a range, not over a `bool`
+fix: make a list of what the loop should go over
+
+error[one-form] calls.ax:149:14-149:16
+    for x in own channel {
+             ^^^
+wrong: every message already belongs to you
+fix: delete 149:14-149:16
+
+error[borrow] calls.ax:152:14-152:34
+    for x in thread.Channel[int]() {
+             ^^^^^^^^^^^^^^^^^^^^^
+wrong: this channel has no name, so nobody else can send to it
+fix: give it a variable of its own first
+
+error[unknown-name] calls.ax:155:51-155:62
+    let loop_forever = fn(n: int) -> int { return loop_forever(n) }
+                                                  ^^^^^^^^^^^^
+wrong: a closure can't use itself, it is only finished after its `}`
+fix: declare `fn loop_forever(...)` outside of this function, with what it needs as parameters
+
+error[type-mismatch] calls.ax:156:13-156:21
+    print("{1.5 & 2.5} {true < false} {"a" * 2} {list == 1} {maybe == 1}")
+            ^^^^^^^^^
+wrong: `&` needs whole numbers, but this is a `float`
+fix: use `and`, `or` and `not` for bool values
+
+error[type-mismatch] calls.ax:156:25-156:36
+    print("{1.5 & 2.5} {true < false} {"a" * 2} {list == 1} {maybe == 1}")
+                        ^^^^^^^^^^^^
+wrong: a `bool` has no order, so `<` can't compare it
+fix: compare a number or a text that belongs to each value, such as `a.age < b.age`
+
+error[type-mismatch] calls.ax:156:40-156:46
+    print("{1.5 & 2.5} {true < false} {"a" * 2} {list == 1} {maybe == 1}")
+                                       ^^^^^^^
+wrong: `*` needs two values of the same type, but `"a"` is str and `2` is int
+fix: compare or calculate two values of type `str`, or two of type `int`
+
+error[type-mismatch] calls.ax:156:50-156:58
+    print("{1.5 & 2.5} {true < false} {"a" * 2} {list == 1} {maybe == 1}")
+                                                 ^^^^^^^^^
+wrong: `==` needs two values of the same type, but `list` is List[int] and `1` is int
+fix: compare or calculate two values of type `List[int]`, or two of type `int`
+
+error[type-mismatch] calls.ax:156:62-156:71
+    print("{1.5 & 2.5} {true < false} {"a" * 2} {list == 1} {maybe == 1}")
+                                                             ^^^^^^^^^^
+wrong: `==` needs two values of the same type, but `maybe` is Option[int] and `1` is int
+fix: take the value out first with `match`, `?` or `.unwrap_or(...)`
+
+error[borrow] calls.ax:157:13-157:17
+    print("{first} {counter == counter} {[first].contains(first)}")
+            ^^^^^
+wrong: `first` returns a borrow, so it can only be called directly
+fix: write a small function that returns a `.clone()` and pass that one
+
+error[type-mismatch] calls.ax:157:21-157:38
+    print("{first} {counter == counter} {[first].contains(first)}")
+                    ^^^^^^^^^^^^^^^^^^
+wrong: a `Counter` holds something that `==` can't compare, such as a function
+fix: compare a part of it, such as a name or a number
+
+error[borrow] calls.ax:157:43-157:47
+    print("{first} {counter == counter} {[first].contains(first)}")
+                                          ^^^^^
+wrong: `first` returns a borrow, so it can only be called directly
+fix: write a small function that returns a `.clone()` and pass that one
+
+error[borrow] calls.ax:157:59-157:63
+    print("{first} {counter == counter} {[first].contains(first)}")
+                                                          ^^^^^
+wrong: `first` returns a borrow, so it can only be called directly
+fix: write a small function that returns a `.clone()` and pass that one
+
+error[duplicate-name] calls.ax:158:24-158:27
+    let same_name = fn(list: int) { print("{list}") }
+                       ^^^^
+wrong: `list` is already declared, and one name means one value
+fix: choose another name, such as `list2`, here and in the closure
+
+error[borrow] calls.ax:159:18-159:41
+    let keeps = [fn() { print("{list}") }]
+                 ^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: this closure only looks at `list`, so it can't be kept
+fix: let it take over what it uses: insert `own ` at 159:18
+
+error[unsafe] calls.ax:160:5-160:23
+    unsafe print("{1}")
+    ^^^^^^^^^^^^^^^^^^^
+wrong: `unsafe` is only for calls to C and for reading or writing through a `Ptr`
+fix: delete 160:5-160:11
+

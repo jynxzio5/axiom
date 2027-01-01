@@ -1,0 +1,148 @@
+// Texts and lists that are being built, without knowing what the items of a list are.
+
+use memory
+use panics
+use raw
+use utf8
+
+pub fn empty() -> raw.Row {
+    return raw.Row(items: 0, len: 0, cap: 0)
+}
+
+// A new text, or list of bytes, with a copy of these.
+pub fn of(bytes: u64, count: int) -> raw.Row {
+    return of_items(bytes, count, 1)
+}
+
+pub fn of_items(items: u64, count: int, size: int) -> raw.Row {
+    if count == 0 {
+        return empty()
+    }
+    let new = memory.new(u64(count * size))
+    raw.copy(new, items, count * size)
+    return raw.Row(items: new, len: count, cap: count)
+}
+
+pub fn free(text: raw.Row) {
+    if text.cap != 0 {
+        memory.free(text.items, u64(text.cap))
+    }
+}
+
+// Makes room for this many more bytes at the end of a text.
+pub fn reserve(mut text: raw.Row, bytes: int) {
+    if raw.rarely(text.cap - text.len < bytes) {
+        enlarge(mut text, bytes)
+    }
+}
+
+fn enlarge(mut text: raw.Row, bytes: int) {
+    let cap = memory.next_size(u64(text.cap), u64(text.len + bytes))
+    if text.cap == 0 {
+        text.items = memory.new(cap)
+    } else {
+        text.items = memory.grow(text.items, u64(text.cap), cap)
+    }
+    text.cap = int(cap)
+}
+
+// Adds bytes at the end of a text.
+pub fn add(mut text: raw.Row, bytes: u64, count: int) {
+    reserve(mut text, count)
+    raw.copy(text.items + u64(text.len), bytes, count)
+    text.len += count
+}
+
+pub fn add_byte(mut text: raw.Row, byte: u8) {
+    reserve(mut text, 1)
+    raw.set(text.items + u64(text.len), byte)
+    text.len += 1
+}
+
+pub fn add_text(mut text: raw.Row, more: str) {
+    let row = raw.row(more)
+    add(mut text, row.items, row.len)
+}
+
+// Adds the character with this number.
+pub fn add_code(mut text: raw.Row, code: u32) {
+    reserve(mut text, 4)
+    text.len += utf8.write(text.items + u64(text.len), code)
+}
+
+const ROW = 24
+
+// Adds a text at the end of a list of texts.
+pub fn push(mut list: raw.Row, text: raw.Row) {
+    ax_list_reserve(mut list, ROW)
+    let at = list.items + u64(list.len * ROW)
+    raw.set(at, text.items)
+    raw.set(at + 8, text.len)
+    raw.set(at + 16, text.cap)
+    list.len += 1
+}
+
+// A text of `count` units of UTF-16. Halves of characters become `�`.
+pub fn from_units(units: u64, count: int) -> raw.Row {
+    var text = empty()
+    var i = 0
+    while i < count {
+        let first = raw.unit(units + u64(2 * i))
+        var second = u16(0)
+        if i + 1 < count {
+            second = raw.unit(units + u64(2 * i + 2))
+        }
+        i += 1
+        if utf8.is_first_half(u32(first)) and utf8.is_second_half(u32(second)) {
+            add_code(mut text, utf8.whole(u32(first), u32(second)))
+            i += 1
+        } else if utf8.is_first_half(u32(first)) or utf8.is_second_half(u32(first)) {
+            add_code(mut text, utf8.REPLACEMENT)
+        } else {
+            add_code(mut text, u32(first))
+        }
+    }
+    return text
+}
+
+// ---- lists of a program
+
+// A new list has room for this many items at least.
+const FEWEST = 4
+// More bytes than any computer has.
+const MOST = 4611686018427387904
+
+fn too_large(count: int, size: int) -> bool {
+    return size > 0 and count > MOST / size
+}
+
+// Makes room for at least one more item.
+pub fn ax_list_reserve(mut list: raw.Row, item_size: int) {
+    if list.len < list.cap {
+        return
+    }
+    let wanted = (list.len + 1).max(FEWEST)
+    if too_large(wanted, item_size) {
+        panics.stop("the list is too large", 0)
+    }
+    let old = u64(list.cap * item_size)
+    let cap = int(memory.next_size(old, u64(wanted * item_size))) / item_size
+    if list.cap == 0 {
+        list.items = memory.new(u64(cap * item_size))
+    } else {
+        list.items = memory.grow(list.items, old, u64(cap * item_size))
+    }
+    list.cap = cap
+}
+
+// Gives an empty list memory for exactly `count` items.
+pub fn ax_list_room(mut list: raw.Row, item_size: int, count: int) {
+    if count > 0 {
+        if too_large(count, item_size) {
+            panics.stop("the list is too large", 0)
+        }
+        list.items = memory.new(u64(count * item_size))
+        list.len = 0
+        list.cap = count
+    }
+}

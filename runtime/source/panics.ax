@@ -1,0 +1,120 @@
+// Bugs stop the program and name the line: `panic at main.ax:12:9: division by zero`.
+//
+// A place is the address of a text such as `main.ax:12:9` that ends with a zero, or 0.
+
+use local
+use program
+use raw
+use system
+
+// The exit code of a program that stopped because of a bug.
+pub const EXIT_CODE = 101
+
+struct Stopping {
+    // Set by the first thread that stops the program, so that only one bug is reported.
+    begun: u32
+    // What else is done with the message. Only `windowed.ax` sets it, so that other programs don't get any of that code.
+    tell: u64
+    message: u64
+    len: int
+}
+
+fn stopping() -> List[Stopping] {
+    return raw.kept()
+}
+
+pub fn also_tell(action: fn()) {
+    var all = stopping()
+    all[0].tell = raw.code_of(action)
+}
+
+// The message about the bug, for the action of `also_tell`.
+pub fn message() -> str {
+    let all = stopping()
+    return raw.text(all[0].message, all[0].len)
+}
+
+pub fn stop(message: str, place: u64) -> Never {
+    var me = local.facts(local.here())
+    if me[0].stopping {
+        // Something went wrong while this thread was reporting a bug.
+        system.exit(EXIT_CODE)
+    }
+    me[0].stopping = true
+    var all = stopping()
+    if raw.swap_shared(raw.address_of(mut all[0].begun), u32(1)) != 0 {
+        // Another thread is ending the program.
+        while true {
+            system.pause(1000)
+        }
+    }
+    program.flush_at_stop()
+    var text = "panic: {message}"
+    if place != 0 {
+        text = "panic at {raw.fixed(place)}: {message}"
+    }
+    system.write_error("{text}\n")
+    if all[0].tell != 0 {
+        all[0].message = raw.row(text).items
+        all[0].len = text.len()
+        raw.call_code(all[0].tell)
+    }
+    system.exit(EXIT_CODE)
+}
+
+// Ends the program with a message that isn't about a bug in it.
+pub fn report(code: int, message: str) -> Never {
+    system.write_error("{message}\n")
+    system.exit(code)
+}
+
+pub fn stack_is_full() {
+    stop("the stack is full; a function probably calls itself without an end", 0)
+}
+
+pub fn ax_panic(message: str, place: Ptr[u8]) -> Never {
+    stop(message, place.address())
+}
+
+// For messages the compiler knows in full.
+pub fn ax_panic_fixed(message: Ptr[u8], place: Ptr[u8]) -> Never {
+    stop(raw.fixed(message.address()), place.address())
+}
+
+fn items(count: int) -> str {
+    if count == 1 {
+        return "1 item"
+    }
+    return "{count} items"
+}
+
+pub fn ax_panic_index(index: int, len: int, place: Ptr[u8]) -> Never {
+    stop("index {index} is outside the list, which has {items(len)}", place.address())
+}
+
+pub fn ax_panic_range(start: int, end: int, len: int, place: Ptr[u8]) -> Never {
+    stop("the range {start}..{end} doesn't fit into the list, which has {items(len)}", place.address())
+}
+
+// `map[key]` without an entry. `key` is empty when the key can't be shown.
+pub fn ax_panic_key(key: str, quoted: bool, place: Ptr[u8]) -> Never {
+    if quoted {
+        stop("the map has no key \"{key}\"", place.address())
+    }
+    if key == "" {
+        stop("the map doesn't have this key", place.address())
+    }
+    stop("the map has no key {key}", place.address())
+}
+
+pub fn ax_panic_int(value: int, ty: Ptr[u8], place: Ptr[u8]) -> Never {
+    stop("{value} doesn't fit into {raw.fixed(ty.address())}", place.address())
+}
+
+pub fn ax_panic_u64(value: u64, ty: Ptr[u8], place: Ptr[u8]) -> Never {
+    stop("{value} doesn't fit into {raw.fixed(ty.address())}", place.address())
+}
+
+pub fn ax_panic_float(value: float, ty: Ptr[u8], place: Ptr[u8]) -> Never {
+    stop("{value} doesn't fit into {raw.fixed(ty.address())}", place.address())
+}

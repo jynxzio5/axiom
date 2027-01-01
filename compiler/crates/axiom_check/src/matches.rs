@@ -150,7 +150,7 @@ impl FunctionChecker<'_, '_> {
         let plain = |s: &str| s.replace('_', "").to_lowercase();
         let i = variants.iter().position(|v| plain(&v.name) == plain(name))?;
         let short = matches!(variants[i].name.as_str(), "some" | "none" | "ok" | "err") && def.module == 0;
-        let module = self.c.modules[self.module].uses.iter().find(|(_, m)| m.0 == def.module && def.module != self.module).map(|(n, _)| format!("{n}."));
+        let module = self.c.modules[self.module].uses.iter().filter(|(_, m)| m.0 == def.module && def.module != self.module).min_by_key(|(_, m)| m.1.start).map(|(n, _)| format!("{n}."));
         Some((i, if short { variants[i].name.clone() } else { format!("{}{}.{}", module.unwrap_or_default(), def.name, variants[i].name) }))
     }
 

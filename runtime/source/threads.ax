@@ -1,0 +1,511 @@
+// Threads, and what they share.
+//
+// A cell is memory with a lock in front of it that several values refer to; `Shared`, `Channel` and `Thread` are built on
+// it in `std/thread.ax`. Taking a free lock is one step. Everything that has to wait goes through `World`, which therefore
+// knows when nobody is left who could wake the others: such a program stops with a list of who waits for what, instead of
+// standing still forever.
+
+use local
+use memory
+use panics
+use program
+use raw
+use system
+
+// What stands in front of a cell's content. The compiler's `codegen/threads.ax` knows the size, 32 bytes.
+extern struct Cell {
+    // How many values refer to it.
+    owners: int
+    state: u32
+    // The number of the thread that holds the lock.
+    holder: u32
+    // Threads that sleep until the content changes.
+    sleepers: u32
+    // The content starts at a multiple of 16.
+    unused: u32
+    unused_too: u64
+}
+
+const OWNERS = u64(0)
+const STATE = u64(8)
+const HOLDER = u64(12)
+const SLEEPERS = u64(16)
+
+const FREE = u32(0)
+const HELD = u32(1)
+// Held, and others may be waiting for it.
+const WANTED = u32(2)
+const NOBODY = u32(0)
+// Most locks are held so shortly that looking again is faster than going to sleep. Measured, more looks are slower.
+const LOOKS = 10
+// The stack of a thread, as large as the one of the program itself: 8 MB.
+const STACK = 8388608
+// More threads at the same time are a mistake: they would use up the memory and get in each other's way.
+const MOST = 5000
+// Windows takes a longer time for "without an end".
+const LONGEST_PAUSE = 1000000000
+// How many parts a thread gets of the work that `each` spreads. More parts make up for uneven ones.
+const PARTS = 16
+
+// What a thread waits for. `std/thread.ax` uses the first three.
+const MESSAGE = 0
+const RESULT = 1
+const END = 2
+const LOCK = 3
+const OTHERS = 4
+
+fn explain(reason: int) -> str {
+    return match reason {
+        MESSAGE => "waits for a message, but nobody is left who could send one or call `close()`"
+        RESULT => "waits for a thread to end"
+        END => "started a thread that doesn't end"
+        LOCK => "waits for a `Shared` value that another thread is using"
+        _ => "waits for the other threads of this call"
+    }
+}
+
+// The threads that wait are a chain from one thread's block to the next, in the order in which they came.
+struct World {
+    lock: u64
+    // Threads of the program that aren't waiting, except for the one of `main`.
+    others_running: int
+    main_waits: bool
+    waiting: int
+    first: u64
+    last: u64
+}
+
+fn world() -> List[World] {
+    return raw.kept()
+}
+
+fn lock_world() {
+    var all = world()
+    system.lock(raw.address_of(mut all[0].lock))
+}
+
+fn unlock_world() {
+    var all = world()
+    system.unlock(raw.address_of(mut all[0].lock))
+}
+
+fn number() -> u32 {
+    return local.facts(local.here())[0].number
+}
+
+// Wakes the first thread that waits for this, or all of them, and returns how many it were. `held` says whether they wait
+// for a lock.
+fn wake(mut all: World, address: u64, held: bool, everyone: bool) -> u32 {
+    var count = u32(0)
+    var before = u64(0)
+    var at = all.first
+    while at != 0 and (everyone or count == 0) {
+        var waiter = local.facts(at)
+        let next = waiter[0].next
+        if waiter[0].address != address or (waiter[0].reason == LOCK) != held {
+            before = at
+            at = next
+            continue
+        }
+        if before == 0 {
+            all.first = next
+        } else {
+            var one = local.facts(before)
+            one[0].next = next
+        }
+        if next == 0 {
+            all.last = before
+        }
+        all.waiting -= 1
+        count_running(mut all, waiter[0].number, waiter[0].counted, 1)
+        // The thread sleeps until this changes, and may be gone right afterwards.
+        let woken = raw.address_of(mut waiter[0].woken)
+        raw.store_shared(woken, u32(1))
+        system.wake(woken)
+        count += 1
+        at = next
+    }
+    return count
+}
+
+const MAIN = u32(1)
+
+fn count_running(mut all: World, number: u32, counted: bool, change: int) {
+    if number == MAIN {
+        all.main_waits = change < 0
+    } else if counted {
+        all.others_running += change
+    }
+}
+
+fn nobody_runs(all: World) -> bool {
+    return all.main_waits and all.others_running == 0
+}
+
+struct Line {
+    number: u32
+    text: str
+    place: u64
+    count: int
+}
+
+// Every thread waits, so nobody can wake another one any more.
+fn stand_still(all: World) -> Never {
+    var waiting = List[Line]()
+    var at = all.first
+    while at != 0 {
+        let waiter = local.facts(at)
+        let text = "{raw.fixed(waiter[0].place)} {explain(waiter[0].reason)}"
+        waiting.push(Line(number: waiter[0].number, text: text, place: waiter[0].place, count: 1))
+        at = waiter[0].next
+    }
+    waiting.sort_by(fn(line: Line) -> u32 { return line.number })
+    var lines = List[Line]()
+    for line in waiting {
+        var known = false
+        for i in 0..lines.len() {
+            if lines[i].text == line.text {
+                lines[i].count += 1
+                known = true
+            }
+        }
+        if not known {
+            lines.push(line.clone())
+        }
+    }
+    var message = "every thread waits for another one, so the program stands still"
+    for line in lines {
+        message = "{message}\n  {line.text}"
+        if line.count > 1 {
+            message = "{message} ({line.count} threads)"
+        }
+    }
+    panics.stop(message, waiting[0].place)
+}
+
+// Sleeps until another thread calls `wake` for this address. The caller has the lock of the world and loses it.
+fn wait(address: u64, reason: int, place: u64) {
+    let here = local.here()
+    var me = local.facts(here)
+    let woken = raw.address_of(mut me[0].woken)
+    raw.store_shared(woken, u32(0))
+    me[0].address = address
+    me[0].reason = reason
+    me[0].place = place
+    me[0].next = 0
+    var all = world()
+    if all[0].last == 0 {
+        all[0].first = here
+    } else {
+        var last = local.facts(all[0].last)
+        last[0].next = here
+    }
+    all[0].last = here
+    all[0].waiting += 1
+    if me[0].counted {
+        count_running(mut all[0], me[0].number, true, -1)
+        if nobody_runs(all[0]) {
+            stand_still(all[0])
+        }
+    }
+    unlock_world()
+    while is_asleep(woken) {
+        system.wait_while(woken, 0)
+    }
+}
+
+fn is_asleep(woken: u64) -> bool {
+    let now = raw.shared_half(woken)
+    return now == 0
+}
+
+// The current thread, which the program started, has ended. The caller has the lock of the world and loses it.
+fn leave_world() {
+    var all = world()
+    all[0].others_running -= 1
+    if nobody_runs(all[0]) and all[0].waiting > 0 {
+        stand_still(all[0])
+    }
+    unlock_world()
+}
+
+// ---- cells
+
+fn cell_at(address: u64) -> List[Cell] {
+    return raw.view(address, 1)
+}
+
+// A new cell with this size. The compiler then stores the content behind the head.
+pub fn ax_cell_new(size: int) -> Ptr[u8] {
+    let address = memory.new(u64(size))
+    var cell = cell_at(address)
+    cell[0] = Cell(owners: 1, state: FREE, holder: NOBODY, sleepers: 0, unused: 0, unused_too: 0)
+    return raw.at(address)
+}
+
+// One more value refers to the cell.
+pub fn ax_cell_share(cell: Ptr[u8]) {
+    raw.add_shared(cell.address() + OWNERS, 1)
+}
+
+// One value less refers to the cell. `true` says that it was the last one, which frees the cell.
+pub fn ax_cell_release(cell: Ptr[u8]) -> bool {
+    return raw.add_shared(cell.address() + OWNERS, -1) == 1
+}
+
+// Waits a moment for the lock. When others already sleep because of it, one more thread would only be in the way of those
+// that are awake.
+fn look_again(cell: u64) -> bool {
+    for _ in 0..LOOKS {
+        raw.relax()
+        let state = raw.shared_half(cell + STATE)
+        if state == FREE and raw.change_shared(cell + STATE, FREE, HELD) {
+            return true
+        }
+        if state == WANTED {
+            return false
+        }
+    }
+    return false
+}
+
+pub fn ax_cell_lock(cell: Ptr[u8], place: Ptr[u8]) {
+    lock(cell.address(), place.address())
+}
+
+fn lock(cell: u64, place: u64) {
+    let me = number()
+    if raw.rarely(not raw.change_shared(cell + STATE, FREE, HELD)) {
+        let holder = raw.shared_half(cell + HOLDER)
+        if holder == me {
+            panics.stop("this `Shared` value is used inside its own `change`; use the parameter of the closure there", place)
+        }
+        if not look_again(cell) {
+            wait_for_lock(cell, place)
+        }
+    }
+    raw.store_shared(cell + HOLDER, me)
+}
+
+fn wait_for_lock(cell: u64, place: u64) {
+    while true {
+        lock_world()
+        let others = others_want(world()[0], cell)
+        // Whoever holds the lock sees `WANTED` when it lets go and then needs the world's lock to wake someone.
+        if not others and raw.change_shared(cell + STATE, FREE, HELD) or raw.swap_shared(cell + STATE, WANTED) == FREE {
+            unlock_world()
+            return
+        }
+        wait(cell, LOCK, place)
+    }
+}
+
+fn others_want(all: World, cell: u64) -> bool {
+    var at = all.first
+    while at != 0 {
+        let waiter = local.facts(at)
+        if waiter[0].address == cell and waiter[0].reason == LOCK {
+            return true
+        }
+        at = waiter[0].next
+    }
+    return false
+}
+
+// Lets go of the lock. `who` is 1 to wake one of the threads that sleep here, and 2 to wake all.
+pub fn ax_cell_unlock(cell: Ptr[u8], who: int) {
+    let address = cell.address()
+    let sleepers = raw.shared_half(address + SLEEPERS)
+    let asleep = who != 0 and sleepers != 0
+    raw.store_shared(address + HOLDER, NOBODY)
+    let wanted = raw.swap_shared(address + STATE, FREE) == WANTED
+    if raw.rarely(wanted or asleep) {
+        wake_others(address, wanted, asleep, who == 2)
+    }
+}
+
+fn wake_others(cell: u64, wanted: bool, asleep: bool, everyone: bool) {
+    lock_world()
+    var all = world()
+    if wanted {
+        wake(mut all[0], cell, true, false)
+    }
+    if asleep {
+        let woken = wake(mut all[0], cell, false, everyone)
+        raw.add_shared(cell + SLEEPERS, 0 - woken)
+    }
+    unlock_world()
+}
+
+// Lets go of the lock, sleeps until `ax_cell_unlock` wakes this thread, and takes the lock again.
+pub fn ax_cell_sleep(cell: Ptr[u8], reason: int, place: Ptr[u8]) {
+    program.ax_flush()
+    let address = cell.address()
+    lock_world()
+    raw.add_shared(address + SLEEPERS, u32(1))
+    raw.store_shared(address + HOLDER, NOBODY)
+    if raw.swap_shared(address + STATE, FREE) == WANTED {
+        var all = world()
+        wake(mut all[0], address, true, false)
+    }
+    wait(address, reason, place.address())
+    lock(address, place.address())
+}
+
+// ---- new threads
+
+fn start(work: extern fn(u64) -> u32, value: u64, place: u64) {
+    let problem = system.start_thread(STACK, work, value)
+    if problem != 0 {
+        panics.stop("no thread can be started (os error {problem})", place)
+    }
+}
+
+// A function as a value lies in 16 bytes.
+const FUNCTION = u64(16)
+
+extern fn run(box: u64) -> u32 {
+    local.enter()
+    system.prepare_stack()
+    work_in(box)()
+    local.leave()
+    lock_world()
+    leave_world()
+    return 0
+}
+
+fn taken(box: u64) -> fn() {
+    return raw.take_at(box)
+}
+
+fn work_in(box: u64) -> fn() {
+    let work = taken(box)
+    memory.free(box, FUNCTION)
+    return work
+}
+
+// Starts a thread that runs `work` and frees it.
+pub fn ax_launch(own work: fn(), place: Ptr[u8]) {
+    program.after_main(finish)
+    let box = memory.new(FUNCTION)
+    raw.put_at(box, work)
+    lock_world()
+    var all = world()
+    if all[0].others_running + 1 + all[0].waiting >= MOST {
+        panics.stop("{MOST} threads run at the same time; use `thread.map`, or a few threads that take their work from a channel", place.address())
+    }
+    all[0].others_running += 1
+    unlock_world()
+    start(run, box, place.address())
+}
+
+// Called when `main` has returned. Its threads have sent their results, but may still be tidying up.
+fn finish() {
+    while others_running() > 0 {
+        system.let_others_run()
+    }
+}
+
+fn others_running() -> int {
+    lock_world()
+    let count = world()[0].others_running
+    unlock_world()
+    return count
+}
+
+// ---- the same work on many threads
+
+// The work of `each`, which lies on the stack of the thread that waits for it.
+struct Spread {
+    // Where the function is.
+    work: u64
+    next: int
+    count: int
+    part: int
+    // Threads that aren't done yet.
+    left: int
+}
+
+fn functions_at(address: u64) -> List[fn(int)] {
+    return raw.view(address, 1)
+}
+
+fn take_part(mut spread: Spread) {
+    let works = functions_at(spread.work)
+    let next = raw.address_of(mut spread.next)
+    while true {
+        let from = raw.add_shared(next, spread.part)
+        if from >= spread.count {
+            return
+        }
+        for i in from..spread.count.min(from + spread.part) {
+            works[0](i)
+        }
+    }
+}
+
+fn spread_at(address: u64) -> List[Spread] {
+    return raw.view(address, 1)
+}
+
+extern fn help(address: u64) -> u32 {
+    local.enter()
+    system.prepare_stack()
+    // The other thread waits until `left` is 0.
+    var spread = spread_at(address)
+    var me = local.facts(local.here())
+    me[0].spreading = true
+    take_part(mut spread[0])
+    local.leave()
+    lock_world()
+    if raw.add_shared(raw.address_of(mut spread[0].left), -1) == 1 {
+        var all = world()
+        wake(mut all[0], address, false, false)
+    }
+    leave_world()
+    return 0
+}
+
+// Runs `work` with every number from 0 to `count` - 1, on as many threads as the processor can run at once.
+pub fn ax_each(count: int, work: fn(int), place: Ptr[u8]) {
+    var me = local.facts(local.here())
+    var threads = 1
+    if not me[0].spreading {
+        threads = system.cores().min(count).max(1)
+    }
+    var works = raw.row(work)
+    var spread = Spread(work: raw.address_of(mut works), next: 0, count: count, part: (count / (threads * PARTS)).max(1), left: threads - 1)
+    if threads == 1 {
+        take_part(mut spread)
+        return
+    }
+    program.after_main(finish)
+    lock_world()
+    var all = world()
+    all[0].others_running += threads - 1
+    unlock_world()
+    let address = raw.address_of(mut spread)
+    for _ in 1..threads {
+        start(help, address, place.address())
+    }
+    me[0].spreading = true
+    take_part(mut spread)
+    lock_world()
+    let left = raw.shared_whole(raw.address_of(mut spread.left))
+    if left != 0 {
+        wait(address, OTHERS, place.address())
+    } else {
+        unlock_world()
+    }
+    me[0].spreading = false
+}
+
+pub fn ax_sleep(milliseconds: int) {
+    program.ax_flush()
+    var left = milliseconds
+    while left > 0 {
+        let part = left.min(LONGEST_PAUSE)
+        system.pause(part)
+        left -= part
+    }
+}

@@ -1,0 +1,17 @@
+// Programs with a window of their own. Windows gives them no console, so nothing black opens next to them.
+
+use panics
+use system
+
+// Called after `ax_start`. What the program prints goes to the console it was started from, if there is one.
+pub fn ax_start_windowed() {
+    system.use_parents_console()
+    panics.also_tell(show)
+}
+
+// Without a console, nobody would learn why the window is gone.
+fn show() {
+    if system.has_no_console() {
+        system.show_bug(panics.message())
+    }
+}

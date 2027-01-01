@@ -1,0 +1,100 @@
+// What every thread has for itself: its free memory, see `memory.ax`, and a few facts.
+
+use memory
+use panics
+use raw
+use system
+
+pub struct Local {
+    // Memory that was never used, and how much of it is left.
+    pub fresh: u64
+    pub left: u64
+    // 1 for the thread in which `main` runs.
+    pub number: u32
+    // Started by the program. Threads that C started aren't counted among the running ones.
+    pub counted: bool
+    // Inside the work of `each`, where a second `each` runs on the same thread.
+    pub spreading: bool
+    // Reporting a bug.
+    pub stopping: bool
+    // 0 while the thread sleeps. The others say what it waits for, and which thread started to wait next; see `threads.ax`.
+    pub woken: u32
+    pub address: u64
+    pub reason: int
+    pub place: u64
+    pub next: u64
+}
+
+// How many bytes of a thread's block `Local` may have.
+const FACTS = u64(128)
+
+struct Threads {
+    count: u32
+}
+
+fn started() -> List[Threads] {
+    return raw.kept()
+}
+
+// Called once, by the thread of `main`, before everything else.
+pub fn start() {
+    if not system.prepare_threads() {
+        system.exit(panics.EXIT_CODE)
+    }
+    let here = create(true, memory.FOR_ALL_THREADS)
+    memory.share_from(here + memory.FOR_A_THREAD + FACTS)
+}
+
+// Called at the start of a thread of the program.
+pub fn enter() {
+    create(true, 0)
+}
+
+// Called at its end. Afterwards the thread must not use any memory.
+pub fn leave() {
+    give_up(system.own_address())
+}
+
+extern fn end(here: u64) {
+    give_up(here)
+}
+
+fn give_up(here: u64) {
+    if here != 0 {
+        memory.give_back(here)
+        system.set_own_address(0)
+        system.free_block(here)
+    }
+}
+
+fn create(counted: bool, more: u64) -> u64 {
+    let here = system.new_empty_block(memory.FOR_A_THREAD + FACTS + more)
+    if here == 0 {
+        system.exit(panics.EXIT_CODE)
+    }
+    memory.prepare(here)
+    var threads = started()
+    var me = facts(here)
+    me[0].number = raw.add_shared(raw.address_of(mut threads[0].count), u32(1)) + 1
+    me[0].counted = counted
+    me[0].woken = 1
+    system.set_own_address(here)
+    if not counted {
+        system.at_end_of_thread(here, end)
+    }
+    return here
+}
+
+// The block of the current thread.
+pub fn here() -> u64 {
+    let here = system.own_address()
+    if raw.rarely(here == 0) {
+        return create(false, 0)
+    }
+    return here
+}
+
+// The facts in a thread's block.
+pub fn facts(here: u64) -> List[Local] {
+    return raw.view(here + memory.FOR_A_THREAD, 1)
+}

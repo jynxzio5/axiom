@@ -1,0 +1,161 @@
+// Functions and methods that are called wrong.
+use std.thread
+use std.io
+
+interface Named {
+    fn title(self) -> str
+}
+
+struct Counter {
+    count: int
+    step: fn(int) -> int
+
+    fn add(mut self, n: int) {
+        self.count += n
+    }
+
+    fn first(self, list: List[str]) -> str from list {
+        return list[0]
+    }
+}
+
+struct Plain {
+    count: int
+}
+
+fn first(list: List[str]) -> str from list {
+    return list[0]
+}
+
+fn same[T](value: T) -> T {
+    return same(value)
+}
+
+fn nothing[T]() -> int {
+    return 1
+}
+
+fn two(a: int, mut b: int) {
+    b += a
+}
+
+fn apply(f: fn(int) -> int) -> int {
+    return f(1, 2)
+}
+
+fn apply_read(f: fn(List[int]) -> int) {
+}
+
+fn titled[T: Named](value: T) {
+}
+
+fn taking(own list: List[int]) {
+}
+
+fn changes(list: List[int]) {
+    list.push(1)
+}
+
+fn owned(own list: List[int]) {
+    list.push(1)
+}
+
+extern fn callback(value: int) {
+}
+
+fn main() {
+    let f = first
+    let g = same
+    let h = 5
+    nothing()
+    two(1, 2)
+    two(mut 1, 2)
+    two(a: 1, 2)
+    two()
+    apply(first)
+    apply(same)
+    apply(fn(a: int, b: int) -> int { return a })
+    apply(fn(a) { return a })
+    apply(fn(a: str) -> int { return 1 })
+    apply(own fn(a: int) -> int { return a })
+    apply_read(taking)
+    titled(5)
+    titled(Plain(count: 1))
+    callback(1)
+    print("a", "b")
+    print(5)
+    5()
+    h()
+    thread(5)
+    assert(true)
+    range(5)
+    input()
+    readline()
+    len([1])
+    HashSet()
+    zzz()
+    let text = "abc"
+    text.append("d")
+    text.push_str("d")
+    text.to_string()
+    text.iter()
+    text.unwrap()
+    text.length()
+    5.iter()
+    let list = [3, 1]
+    list.iter()
+    list.is_empty()
+    list.append(1)
+    list.map(1)
+    list.sort()
+    let map = Map[str, int]()
+    map.items()
+    map.entry("a")
+    map.add("a", 1)
+    map.sort()
+    let maybe = list.get(0)
+    maybe.is_none()
+    maybe.unwrap()
+    maybe.abs()
+    let counter = Counter(count: 1, step: fn(n: int) -> int { return n })
+    counter.step(1)
+    counter.add(1)
+    counter.add
+    counter.count()
+    counter.cuont
+    counter.clone(1)
+    for i in 0..1.5 {
+        print("{i}")
+    }
+    for i in own 0..5 {
+        print("{i}")
+    }
+    for x in 5 {
+        print("{x}")
+    }
+    for x in "abc" {
+        print("{x}")
+    }
+    for x in Pool[int]() {
+        print("{x}")
+    }
+    for x in own map {
+        print("{x}")
+    }
+    for x in true {
+        print("{x}")
+    }
+    let channel = thread.Channel[int]()
+    for x in own channel {
+        print("{x}")
+    }
+    for x in thread.Channel[int]() {
+        print("{x}")
+    }
+    let loop_forever = fn(n: int) -> int { return loop_forever(n) }
+    print("{1.5 & 2.5} {true < false} {"a" * 2} {list == 1} {maybe == 1}")
+    print("{first} {counter == counter} {[first].contains(first)}")
+    let same_name = fn(list: int) { print("{list}") }
+    let keeps = [fn() { print("{list}") }]
+    unsafe print("{1}")
+}

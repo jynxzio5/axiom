@@ -1,0 +1,413 @@
+// Expressions.
+//
+// Numbers, `bool` and pointers live in registers. Every other value is handled by the address of the memory that holds
+// it: a borrowed value is the address of the original or a flat copy of it, and nobody frees it; an owned value is freed
+// by whoever takes it.
+
+use check.program
+use check.types
+use codegen.calls
+use codegen.cleanup
+use codegen.closures
+use codegen.generator
+use codegen.helpers
+use codegen.layout
+use codegen.maps
+use codegen.matches
+use codegen.numbers
+use codegen.pools
+use codegen.writer
+use diagnostics.source
+use syntax.ast
+
+// Whether a value is a variable, a field or an item.
+fn is_place(value: program.Value) -> bool {
+    return match value.kind {
+        program.ValueKind.Local(_) => true
+        program.ValueKind.Field(_) => true
+        program.ValueKind.Index => true
+        _ => false
+    }
+}
+
+// Calculates a value to look at. If nobody owns it yet, it is freed at the end of the statement.
+pub fn read(mut g: generator.Generator, mut f: writer.Writer, value: program.Value) -> str {
+    let result = take(mut g, mut f, value)
+    if value.owned {
+        let ty = f.ty(mut g, value.ty)
+        cleanup.own_value(mut g, mut f, result, ty)
+    }
+    return result
+}
+
+// Like `read`, but later changes to a variable don't show in the result.
+pub fn read_fixed(mut g: generator.Generator, mut f: writer.Writer, value: program.Value) -> str {
+    let result = read(mut g, mut f, value)
+    let ty = f.ty(mut g, value.ty)
+    if g.is_scalar(ty) or g.owns_memory(ty) or not is_place(value) {
+        return result
+    }
+    let slot = f.slot(mut g, ty)
+    f.store(mut g, ty, result, slot)
+    return slot
+}
+
+// Calculates a value and hands it over: the caller has to free it if it is owned.
+pub fn take(mut g: generator.Generator, mut f: writer.Writer, value: program.Value) -> str {
+    let ty = f.ty(mut g, value.ty)
+    if is_place(value) {
+        let at = address(mut g, mut f, value)
+        return f.load(g, ty, at)
+    }
+    if g.is_scalar(ty) {
+        return number(mut g, mut f, value, ty)
+    }
+    if value.kind == program.ValueKind.Try {
+        return try_it(mut g, mut f, value, ty)
+    }
+    let slot = f.slot(mut g, ty)
+    write(mut g, mut f, value, slot)
+    return slot
+}
+
+// The address of a variable, a field or an item.
+pub fn address(mut g: generator.Generator, mut f: writer.Writer, value: program.Value) -> str {
+    match value.kind {
+        program.ValueKind.Local(id) => return f.places[id].at.clone()
+        program.ValueKind.Move(id) => return f.places[id].at.clone()
+        program.ValueKind.Field(i) => {
+            let base = read(mut g, mut f, value.parts[0])
+            let of = f.ty(mut g, value.parts[0].ty)
+            return f.offset(base, g.parts_of(of, 0)[i].offset)
+        }
+        program.ValueKind.Index => {
+            let base = read(mut g, mut f, value.parts[0])
+            let index = read(mut g, mut f, value.parts[1])
+            let of = f.ty(mut g, value.parts[0].ty)
+            match g.types.kinds[of].clone() {
+                types.Kind.Of(holder, item) => {
+                    if holder == types.Holder.Pool {
+                        return pools.item(mut g, mut f, base, index, item, value.span)
+                    }
+                    return list_item(mut g, mut f, base, index, item, value.span)
+                }
+                _ => return maps.item(mut g, mut f, base, of, index, value.span)
+            }
+        }
+        _ => return read(mut g, mut f, value)
+    }
+}
+
+fn list_item(mut g: generator.Generator, mut f: writer.Writer, list: str, index: str, item: int, span: source.Span) -> str {
+    let len = f.load_i64(list, layout.LEN)
+    let place = f.place_of(mut g, span)
+    check_index(mut g, mut f, index, len, place)
+    let items = f.load_pointer(list)
+    return f.item(items, index, g.size(item))
+}
+
+pub fn check_index(mut g: generator.Generator, mut f: writer.Writer, index: str, len: str, place: str) {
+    // Negative numbers are huge when read without their sign.
+    let outside = f.value("icmp uge i64 {index}, {len}")
+    let good = f.stop_if(outside)
+    g.declare_with("ax_panic_index", "void", "i64, i64, ptr", "#1")
+    f.line("call void @ax_panic_index(i64 {index}, i64 {len}, ptr {place})")
+    f.go_on(good)
+}
+
+// Calculates a value and writes it to new memory at `out`.
+pub fn write(mut g: generator.Generator, mut f: writer.Writer, value: program.Value, out: str) {
+    let ty = f.ty(mut g, value.ty)
+    if g.is_scalar(ty) {
+        let result = take(mut g, mut f, value)
+        f.store(mut g, ty, result, out)
+        return
+    }
+    match value.kind {
+        program.ValueKind.Text(text) => f.store_text(mut g, text, out)
+        program.ValueKind.Move(id) => {
+            let at = f.places[id].at.clone()
+            let flag = f.places[id].flag.clone()
+            f.store(mut g, ty, at, out)
+            if flag != "" {
+                f.line("store i1 false, ptr {flag}")
+            }
+        }
+        program.ValueKind.Slice => slice(mut g, mut f, value, out)
+        program.ValueKind.Join => join(mut g, mut f, value, ty, out)
+        program.ValueKind.Struct(fields) => {
+            let places = g.parts_of(ty, 0)
+            var owners = List[int]()
+            for i in 0..fields.len() {
+                let at = f.offset(out, places[fields[i]].offset)
+                owners.push(write_part(mut g, mut f, value.parts[i], at))
+            }
+            release_all(mut f, owners)
+        }
+        program.ValueKind.Variant(variant) => {
+            let places = g.parts_of(ty, variant)
+            var owners = List[int]()
+            for i in 0..value.parts.len() {
+                let at = f.offset(out, places[i].offset)
+                owners.push(write_part(mut g, mut f, value.parts[i], at))
+            }
+            release_all(mut f, owners)
+            f.line("store i32 {variant}, ptr {out}")
+        }
+        program.ValueKind.List => list(mut g, mut f, value.parts, ty, out)
+        program.ValueKind.Clone => {
+            let original = read(mut g, mut f, value.parts[0])
+            helpers.copy(mut g, mut f, ty, original, out)
+        }
+        program.ValueKind.Call(callee) => {
+            calls.call(mut g, mut f, value, callee, ty, out)
+        }
+        program.ValueKind.Match(taken) => matches.run(mut g, mut f, value, taken, out)
+        program.ValueKind.Function(id, args) => {
+            var filled = List[int]()
+            for arg in args {
+                filled.push(f.ty(mut g, arg))
+            }
+            let code = g.function_value(id, filled)
+            closures.store(mut f, code, "null", out)
+        }
+        program.ValueKind.Constructor(variant) => {
+            let code = g.constructor(result_of(g, ty), variant)
+            closures.store(mut f, code, "null", out)
+        }
+        program.ValueKind.Closure(number_of) => closures.value(mut g, mut f, value, number_of, out)
+        _ => {
+            let result = take(mut g, mut f, value)
+            f.store(mut g, ty, result, out)
+        }
+    }
+}
+
+// What a function returns.
+fn result_of(g: generator.Generator, ty: int) -> int {
+    return match g.types.kinds[ty] {
+        types.Kind.Function(function) => function.result
+        _ => types.ERROR
+    }
+}
+
+// Writes one part of a larger value. Until the larger value is complete, the part is freed when the function leaves
+// early.
+fn write_part(mut g: generator.Generator, mut f: writer.Writer, value: program.Value, at: str) -> int {
+    write(mut g, mut f, value, at)
+    if not value.owned {
+        return 0
+    }
+    let ty = f.ty(mut g, value.ty)
+    return cleanup.own_value(mut g, mut f, at, ty)
+}
+
+fn release_all(mut f: writer.Writer, owners: List[int]) {
+    for owner in owners {
+        cleanup.release(mut f, owner)
+    }
+}
+
+fn join(mut g: generator.Generator, mut f: writer.Writer, value: program.Value, ty: int, out: str) {
+    f.store_empty(mut g, ty, out)
+    let owner = cleanup.own_value(mut g, mut f, out, ty)
+    for part in value.parts {
+        match part.kind {
+            program.ValueKind.Text(text) => helpers.show_bytes(mut g, mut f, out, text)
+            _ => {
+                let result = read(mut g, mut f, part)
+                let part_ty = f.ty(mut g, part.ty)
+                helpers.show(mut g, mut f, out, part_ty, result)
+            }
+        }
+    }
+    cleanup.release(mut f, owner)
+}
+
+fn list(mut g: generator.Generator, mut f: writer.Writer, items: List[program.Value], ty: int, out: str) {
+    f.store_empty(mut g, ty, out)
+    if items.len() == 0 {
+        return
+    }
+    let size = g.size(g.types.item(ty))
+    let memory = f.allocate(mut g, "{size * items.len()}")
+    f.line("store ptr {memory}, ptr {out}")
+    f.store_i64("{items.len()}", out, layout.CAP)
+    let owner = cleanup.own_value(mut g, mut f, out, ty)
+    for i in 0..items.len() {
+        let at = f.offset(memory, size * i)
+        write(mut g, mut f, items[i], at)
+        f.store_i64("{i + 1}", out, layout.LEN)
+    }
+    cleanup.release(mut f, owner)
+}
+
+fn slice(mut g: generator.Generator, mut f: writer.Writer, value: program.Value, out: str) {
+    let of = read(mut g, mut f, value.parts[0])
+    let start = read(mut g, mut f, value.parts[1])
+    let end = read(mut g, mut f, value.parts[2])
+    let place = f.place_of(mut g, value.span)
+    let of_ty = f.ty(mut g, value.parts[0].ty)
+    let item = g.types.item(of_ty)
+    if item == types.ANY {
+        g.declare("ax_str_slice", "void", "ptr, ptr, i64, i64, ptr")
+        f.line("call void @ax_str_slice(ptr {out}, ptr {of}, i64 {start}, i64 {end}, ptr {place})")
+        return
+    }
+    let len = f.load_i64(of, layout.LEN)
+    let late = f.value("icmp ugt i64 {end}, {len}")
+    let turned = f.value("icmp ugt i64 {start}, {end}")
+    let bad = f.value("or i1 {late}, {turned}")
+    let good = f.stop_if(bad)
+    g.declare_with("ax_panic_range", "void", "i64, i64, i64, ptr", "#1")
+    f.line("call void @ax_panic_range(i64 {start}, i64 {end}, i64 {len}, ptr {place})")
+    f.go_on(good)
+    let items = f.load_pointer(of)
+    let first = f.item(items, start, g.size(item))
+    let count = f.value("sub i64 {end}, {start}")
+    f.line("store ptr {first}, ptr {out}")
+    f.store_i64(count, out, layout.LEN)
+    f.store_i64("0", out, layout.CAP)
+}
+
+// Values that fit into a register.
+fn number(mut g: generator.Generator, mut f: writer.Writer, value: program.Value, ty: int) -> str {
+    match value.kind {
+        program.ValueKind.Int(whole) => return "{whole}"
+        program.ValueKind.Float(fraction) => return numbers.literal(fraction, ty)
+        program.ValueKind.Bool(yes) => return "{yes}"
+        program.ValueKind.Move(id) => {
+            let at = f.places[id].at.clone()
+            return f.load(g, ty, at)
+        }
+        // An `Option` of a pointer: the pointer itself, or null.
+        program.ValueKind.Variant(_) => {
+            if value.parts.len() == 0 {
+                return "null"
+            }
+            return take(mut g, mut f, value.parts[0])
+        }
+        program.ValueKind.Call(callee) => return calls.call(mut g, mut f, value, callee, ty, "")
+        program.ValueKind.Function(id, args) => return g.function_value(id, args)
+        program.ValueKind.Clone => return read(mut g, mut f, value.parts[0])
+        program.ValueKind.Not => {
+            let of = read(mut g, mut f, value.parts[0])
+            return f.value("xor i1 {of}, true")
+        }
+        program.ValueKind.Negate => {
+            let of = read(mut g, mut f, value.parts[0])
+            return numbers.negate(mut g, mut f, ty, of, value.span)
+        }
+        program.ValueKind.Binary(op) => return binary(mut g, mut f, op, value)
+        program.ValueKind.Convert => {
+            let of = read(mut g, mut f, value.parts[0])
+            let from = f.ty(mut g, value.parts[0].ty)
+            return numbers.convert(mut g, mut f, from, ty, of, value.span)
+        }
+        program.ValueKind.Try => return try_it(mut g, mut f, value, ty)
+        program.ValueKind.Match(taken) => {
+            let slot = f.slot(mut g, ty)
+            matches.run(mut g, mut f, value, taken, slot)
+            return f.load(g, ty, slot)
+        }
+        _ => return "0"
+    }
+}
+
+fn binary(mut g: generator.Generator, mut f: writer.Writer, op: ast.BinaryOp, value: program.Value) -> str {
+    if op == ast.BinaryOp.And or op == ast.BinaryOp.Or {
+        return either(mut g, mut f, op, value)
+    }
+    let ty = f.ty(mut g, value.parts[0].ty)
+    let a = read_fixed(mut g, mut f, value.parts[0])
+    let b = read(mut g, mut f, value.parts[1])
+    if op == ast.BinaryOp.Equal {
+        return helpers.equal(mut g, mut f, ty, a, b)
+    }
+    if op == ast.BinaryOp.NotEqual {
+        let same = helpers.equal(mut g, mut f, ty, a, b)
+        return f.value("xor i1 {same}, true")
+    }
+    if op.is_comparison() {
+        return numbers.compare(mut g, mut f, op, ty, a, b)
+    }
+    return numbers.calculate(mut g, mut f, op, ty, a, b, value.span)
+}
+
+// `and` and `or`, which calculate their second part only when it matters.
+fn either(mut g: generator.Generator, mut f: writer.Writer, op: ast.BinaryOp, value: program.Value) -> str {
+    let first = read(mut g, mut f, value.parts[0])
+    let more = f.label()
+    let after = f.label()
+    let from = f.block.clone()
+    if op == ast.BinaryOp.And {
+        f.branch(first, more, after)
+    } else {
+        f.branch(first, after, more)
+    }
+    f.start(more)
+    // What the second part creates is only there when it ran.
+    cleanup.open(mut f)
+    let second = read(mut g, mut f, value.parts[1])
+    cleanup.close(mut g, mut f)
+    let to = f.block.clone()
+    f.start(after)
+    return f.value("phi i1 [ {op == ast.BinaryOp.Or}, %{from} ], [ {second}, %{to} ]")
+}
+
+// `of?`: leaves the function with the error, or gives the value of what is inside.
+fn try_it(mut g: generator.Generator, mut f: writer.Writer, value: program.Value, ty: int) -> str {
+    let of = f.ty(mut g, value.parts[0].ty)
+    let result = take(mut g, mut f, value.parts[0])
+    let good = f.label()
+    let bad = f.label()
+    let nullable = g.is_nullable(of)
+    var failed = ""
+    if nullable {
+        failed = f.value("icmp eq ptr {result}, null")
+    } else {
+        let tag = f.value("load i32, ptr {result}")
+        failed = f.value("icmp ne i32 {tag}, 0")
+    }
+    f.branch(failed, bad, good)
+    f.start(bad)
+    if g.is_nullable(f.result) {
+        cleanup.leave(mut g, mut f, 0)
+        f.end("ret ptr null")
+    } else {
+        // `none` and `err` are both variant 1.
+        f.line("store i32 1, ptr %out")
+        if not nullable {
+            hand_error(mut g, mut f, of, result)
+        }
+        cleanup.leave(mut g, mut f, 0)
+        f.end("ret void")
+    }
+    f.start(good)
+    if nullable {
+        return result
+    }
+    let at = f.offset(result, g.parts_of(of, 0)[0].offset)
+    return f.load(g, ty, at)
+}
+
+// Passes the error of a `Result` on to the caller.
+fn hand_error(mut g: generator.Generator, mut f: writer.Writer, of: int, result: str) {
+    let from = g.parts_of(of, 1)
+    let to = g.parts_of(f.result, 1)
+    for i in 0..from.len().min(to.len()) {
+        let here = f.offset(result, from[i].offset)
+        let there = f.offset("%out", to[i].offset)
+        let error = f.load(g, from[i].ty, here)
+        f.store(mut g, from[i].ty, error, there)
+    }
+}
+
+// Keeps a value until `cleanup.release`, so that leaving the function early frees it.
+pub fn hold(mut g: generator.Generator, mut f: writer.Writer, value: program.Value, at: str) -> int {
+    if not value.owned {
+        return 0
+    }
+    let ty = f.ty(mut g, value.ty)
+    return cleanup.own_value(mut g, mut f, at, ty)
+}

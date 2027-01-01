@@ -10,7 +10,7 @@ use diagnostics.source
 use syntax.ast
 
 // The interface behind a name, or -1.
-pub fn interface(mut c: checker.Checker, module: int, tree: ast.Type) -> int {
+pub fn interface_named(mut c: checker.Checker, module: int, tree: ast.Type) -> int {
     match tree.kind {
         ast.TypeKind.Named(path, args) => {
             var definition = Option[checker.Definition].none
@@ -285,15 +285,15 @@ pub fn repeated(word: str, times: int) -> str {
 // Reports a type argument that lacks an interface its parameter asks for.
 pub fn check_bounds(mut c: checker.Checker, ty: int, generic: types.Generic, generics: List[types.Generic], span: source.Span) {
     for bound in generic.bounds {
-        if not c.declared and bound == c.interface("Hash") {
+        if not c.declared and bound == c.prelude_interface("Hash") {
             let only = types.Generic(name: generic.name.clone(), span: generic.span, bounds: [bound])
             c.keys.push(checker.Key(ty: ty, generic: only, generics: generics.clone(), span: span))
             continue
         }
         if not interfaces.satisfies(mut c, ty, bound, generics) {
-            let interface = c.program.interfaces[bound].name.clone()
-            let fix = interfaces.how_to_support(c, ty, interface)
-            c.words("interface", span, "`{generic.name}` must support `{interface}`, but `{c.types.show(ty)}` doesn't", fix)
+            let name = c.program.interfaces[bound].name.clone()
+            let fix = interfaces.how_to_support(c, ty, name)
+            c.words("interface", span, "`{generic.name}` must support `{name}`, but `{c.types.show(ty)}` doesn't", fix)
         }
     }
 }

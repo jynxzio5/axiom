@@ -1,6 +1,7 @@
 use std.thread
 use std.ui.gpu
 use std.threads
+use std.system
 
 fn main() {
     let thread = thread.start(fn() -> int { return 1 })
