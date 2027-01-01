@@ -1,0 +1,86 @@
+struct Point {
+    x: int
+    y: int
+
+    fn plus(self, other: Point) -> Point {
+        return Point(x: self.x + other.x, y: self.y + other.y)
+    }
+}
+
+struct Account: Show {
+    owner: str
+    balance: int
+    history: List[int]
+
+    fn deposit(mut self, amount: int) {
+        self.balance += amount
+        self.history.push(amount)
+    }
+
+    fn show(self) -> str {
+        return "{self.owner}: {self.balance} {self.history}"
+    }
+}
+
+struct Pair[A, B] {
+    first: A
+    second: B
+}
+
+enum Shape {
+    Circle(float)
+    Box(float, float)
+    Nothing
+
+    fn area(self) -> float {
+        return match self {
+            Shape.Circle(r) => 3.0 * r * r
+            Shape.Box(w, h) => w * h
+            Shape.Nothing => 0.0
+        }
+    }
+}
+
+fn show_twice[T: Show](value: T) -> str {
+    return "{value} {value}"
+}
+
+fn largest(shapes: List[Shape]) -> Option[Shape] from shapes {
+    if shapes.len() == 0 {
+        return none
+    }
+    var best = 0
+    for i in 1..shapes.len() {
+        if shapes[i].area() > shapes[best].area() {
+            best = i
+        }
+    }
+    return some(shapes[best])
+}
+
+fn rename(mut account: Account, own name: str) {
+    account.owner = name
+}
+
+fn main() {
+    let p = Point(x: 1, y: 2)
+    let q = p.plus(p)
+    print("{q.x} {q.y} {p == q} {p.plus(p) == q}")
+    var account = Account(owner: "Ada", balance: 100, history: List[int]())
+    account.deposit(50)
+    account.deposit(25)
+    print("{account}")
+    let copy = account.clone()
+    rename(mut account, "Grace")
+    print("{account}, {copy}")
+    let pair = Pair(first: "one", second: 1)
+    print("{pair.first} {pair.second}")
+    print(show_twice(copy))
+    print(show_twice(7))
+    let shapes = [Shape.Circle(1.0), Shape.Box(2.0, 5.0), Shape.Nothing]
+    match largest(shapes) {
+        some(shape) => print("largest {shape.area()}")
+        none => print("none")
+    }
+    print("{shapes[1] == Shape.Box(2.0, 5.0)}")
+}

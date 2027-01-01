@@ -1,0 +1,82 @@
+use std.env
+
+fn zero() -> int {
+    return 0
+}
+
+fn endless(n: int) -> int {
+    return endless(n + 1) + 1
+}
+
+fn main() {
+    let args = env.args()
+    let number = args[0].parse_int().expect("a number")
+    let big = 9_223_372_036_854_775_807
+    var xs = [1, 2, 3]
+    let text = "höhe"
+    print("case {number}")
+    if number == 1 {
+        print("{big + 1}")
+    }
+    if number == 2 {
+        print("{-big - 2}")
+    }
+    if number == 3 {
+        print("{big * 2}")
+    }
+    if number == 4 {
+        print("{1 / zero()}")
+    }
+    if number == 5 {
+        print("{1 % zero()}")
+    }
+    if number == 6 {
+        print("{xs[3]}")
+    }
+    if number == 7 {
+        xs[-1] = 5
+    }
+    if number == 8 {
+        print("{xs[2..5]}")
+    }
+    if number == 9 {
+        print(text[0..2])
+    }
+    if number == 10 {
+        print("{u8(300 + zero())}")
+    }
+    if number == 11 {
+        print("{u32(-1 + zero())}")
+    }
+    if number == 12 {
+        print("{int(1.0e30)}")
+    }
+    if number == 13 {
+        print("{1 << (64 + zero())}")
+    }
+    if number == 14 {
+        panic("this is \"{text}\"")
+    }
+    if number == 15 {
+        print("{"x".parse_int().expect("needs a number")}")
+    }
+    if number == 16 {
+        xs.remove(3)
+    }
+    if number == 17 {
+        var pool = Pool[str]()
+        let id = pool.add("a")
+        pool.remove(id)
+        pool.add("b")
+        print(pool[id])
+    }
+    if number == 18 {
+        print("{(-big - 1) / (zero() - 1)}")
+    }
+    if number == 19 {
+        print("{endless(0)}")
+    }
+    if number == 20 {
+        print("ab".repeat(-1))
+    }
+}

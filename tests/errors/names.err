@@ -1,0 +1,114 @@
+error[unknown-module] names.ax:1:1-1:11
+use std.evn
+^^^^^^^^^^^
+wrong: the standard library has no module `evn`
+fix: use one of these: std.env, std.fs, std.io
+
+error[unknown-module] names.ax:3:1-3:10
+use helper
+^^^^^^^^^^
+wrong: there is no file helper.ax
+fix: create the file; its path starts in the folder of the program's main file
+
+error[unknown-name] names.ax:5:23-5:25
+fn helper_function(x: Int) -> string {
+                      ^^^
+wrong: there is no type `Int`
+fix: replace 5:23-5:25 with `int`
+
+error[unknown-name] names.ax:5:31-5:36
+fn helper_function(x: Int) -> string {
+                              ^^^^^^
+wrong: there is no type `string`
+fix: replace 5:31-5:36 with `str`
+
+error[naming] names.ax:9:8-9:12
+struct lower {
+       ^^^^^
+wrong: a type's name starts with a capital letter
+fix: replace 9:8-9:12 with `Lower`
+
+error[unknown-name] names.ax:10:8-10:14
+    x: float64
+       ^^^^^^^
+wrong: there is no type `float64`
+fix: replace 10:8-10:14 with `float`
+
+error[naming] names.ax:13:4-13:8
+fn Upper() {
+   ^^^^^
+wrong: a function's name is written in small letters
+fix: replace 13:4-13:8 with `upper`
+
+error[unknown-name] names.ax:17:5-17:11
+    println("hi")
+    ^^^^^^^
+wrong: there is no `println` here
+fix: replace 17:5-17:11 with `print`
+
+error[duplicate-name] names.ax:19:9-19:13
+    let count = 2
+        ^^^^^
+wrong: `count` is already declared at 18:9, and one name means one value
+fix: choose another name, such as `count2`, here and where this value is used
+
+error[unknown-name] names.ax:26:13-26:17
+    print("{cuont} {env.args().len()}")
+            ^^^^^
+wrong: there is no `cuont` here
+fix: declare it first, such as with `let cuont = ...`, or correct the name
+
+error[unknown-name] names.ax:26:21-26:23
+    print("{cuont} {env.args().len()}")
+                    ^^^
+wrong: there is no `env` here
+fix: insert the line `use std.env` at 1:1
+
+error[unknown-name] names.ax:27:5-27:11
+    missing = 5
+    ^^^^^^^
+wrong: there is no variable `missing` yet
+fix: insert `var ` at 27:5
+
+error[unknown-name] names.ax:28:13-28:15
+    let v = Vec[int]()
+            ^^^
+wrong: there is no `Vec` here
+fix: replace 28:13-28:15 with `List`
+
+error[unknown-name] names.ax:29:13-29:16
+    let o = Some(1)
+            ^^^^
+wrong: there is no `Some` here
+fix: replace 29:13-29:16 with `some`
+
+error[unknown-name] names.ax:30:16-30:19
+    let p = fs.read("x")
+               ^^^^
+wrong: the module `std.fs` has no `read`
+fix: use one of its public names: Error, append_text, exists, read_text, write_text
+
+error[unused-result] names.ax:31:5-31:21
+    fs.read_text("x")
+    ^^^^^^^^^^^^^^^^^
+wrong: this can fail with `Error`, and the failure is ignored
+fix: handle both cases: `match ... { ok(_) => ...` and `err(e) => ... }`
+
+error[private] names.ax:32:16-32:20
+    let q = fs.error(1, "a", "b")
+               ^^^^^
+wrong: `error` is private to the module `std.fs`
+fix: use one of the module's public functions
+
+error[unknown-name] names.ax:33:5-33:10
+    lenght(count)
+    ^^^^^^
+wrong: there is no `lenght` here
+fix: declare it first, such as with `let lenght = ...`, or correct the name
+
+error[type-mismatch] names.ax:34:12
+    return 5
+           ^
+wrong: this function has no result type, but returns an `int`
+fix: write `-> int` after the parameters, or return without a value
+

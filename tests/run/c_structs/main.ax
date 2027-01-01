@@ -1,0 +1,78 @@
+extern struct One {
+    a: u8
+}
+extern struct Four {
+    a: i16
+    b: i16
+}
+extern struct Eight {
+    x: f32
+    y: f32
+}
+extern struct Mixed {
+    a: i8
+    b: i32
+    c: float
+}
+extern struct Twelve {
+    a: i32
+    b: i32
+    c: i32
+}
+extern struct Table {
+    change: extern fn(Mixed, Four, mut int) -> Mixed
+    count: i32
+}
+
+extern "native" {
+    fn one(v: One) -> One
+    fn four(v: Four) -> Four
+    fn eight(v: Eight, by: f32) -> Eight
+    fn mixed(v: Mixed) -> Mixed
+    fn twelve(start: i32) -> Twelve
+    fn fill(mut out: Mixed, n: i32)
+    fn flip(v: bool) -> bool
+    fn small(a: i8, b: u16) -> i8
+    fn many(a: i32, b: float, c: f32, d: int, e: u8, f: float) -> float
+    fn maybe(n: i32) -> Option[Ptr[u8]]
+    fn call(change: extern fn(Mixed, Four, mut int) -> Mixed, mut data: int) -> Mixed
+    fn call_table(mut table: Table, mut data: int) -> float
+}
+
+extern "c" {
+    fn strlen(text: Ptr[u8]) -> u64
+}
+
+extern fn add(m: Mixed, f: Four, mut calls: int) -> Mixed {
+    calls += 1
+    return Mixed(a: m.a + 1, b: m.b + i32(f.b), c: m.c + float(f.a))
+}
+
+fn show(m: Mixed) -> str {
+    return "{m.a} {m.b} {m.c}"
+}
+
+fn main() {
+    print("{unsafe one(One(a: 6)).a}")
+    let f = unsafe four(Four(a: 1, b: -2))
+    print("{f.a} {f.b}")
+    let e = unsafe eight(Eight(x: 1.5, y: -2.0), 2.0)
+    print("{e.x} {e.y}")
+    print(show(unsafe mixed(Mixed(a: 5, b: 6, c: 7.0))))
+    let t = unsafe twelve(40)
+    print("{t.a} {t.b} {t.c}")
+    var m = Mixed(a: 0, b: 0, c: 0.0)
+    unsafe fill(mut m, 3)
+    print(show(m))
+    print("{unsafe flip(true)} {unsafe flip(false)}")
+    print("{unsafe small(-5, 3)} {unsafe many(1, 2.5, 3.5, 4, 5, 6.0)}")
+    match unsafe maybe(1) {
+        some(text) => print("{unsafe strlen(text)}")
+        none => print("nothing")
+    }
+    print("{unsafe maybe(0) == none}")
+    var calls = 0
+    print(show(unsafe call(add, mut calls)))
+    var table = Table(change: add, count: 3)
+    print("{unsafe call_table(mut table, mut calls)} {calls}")
+}

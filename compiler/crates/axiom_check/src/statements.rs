@@ -1,0 +1,391 @@
+//! Checks function bodies, statement by statement.
+
+use crate::checker::{Checker, MAIN};
+use crate::program::*;
+use crate::types::{FunctionId, Ty};
+use axiom_ast::{self as ast, BinaryOp, Mode, StmtKind};
+use axiom_diagnostics::{Diagnostic, Span};
+
+pub struct FunctionChecker<'c, 'a> {
+    pub c: &'c mut Checker<'a>,
+    pub module: usize,
+    pub generics: Vec<GenericDef>,
+    pub result: Ty,
+    pub result_span: Span,
+    pub from: Option<usize>,
+    pub parameters: usize,
+    pub locals: Vec<Local>,
+    /// The names of each open block.
+    pub scopes: Vec<Vec<(String, LocalId)>>,
+    pub loops: usize,
+    /// Set by `unsafe` for the call directly after it.
+    pub allow_unsafe: bool,
+}
+
+impl Checker<'_> {
+    pub fn check_functions(&mut self) {
+        for (id, tree) in std::mem::take(&mut self.bodies) {
+            if self.syntax_errors.iter().any(|e| e.file == tree.span.file && e.start >= tree.span.start && e.start <= tree.span.end) {
+                continue;
+            }
+            let body = self.check_body(id, &tree);
+            self.program.functions[id.0 as usize].body = Some(body);
+        }
+    }
+
+    fn check_body(&mut self, id: FunctionId, tree: &ast::Block) -> Body {
+        let def = self.program.function(id);
+        let (module, mut generics, result, from, span) = (def.module, def.generics.clone(), def.result.clone(), def.from, def.span);
+        if let Some(interface) = crate::checker::needed_of_items(&def.name).filter(|_| module == crate::checker::PRELUDE) {
+            generics[0].bounds.push(self.prelude_interface(interface));
+        }
+        let params = def.params.clone();
+        let errors = self.errors.len();
+        let mut f = FunctionChecker {
+            c: self,
+            module,
+            generics,
+            result: result.clone(),
+            result_span: span,
+            from,
+            parameters: params.len(),
+            locals: Vec::new(),
+            scopes: vec![Vec::new()],
+            loops: 0,
+            allow_unsafe: false,
+        };
+        for p in params {
+            let kind = match p.mode {
+                Mode::Read => LocalKind::Borrowed,
+                Mode::Mut => LocalKind::Changed,
+                Mode::Own => LocalKind::Owned,
+            };
+            f.scopes[0].push((p.name.clone(), f.locals.len()));
+            f.locals.push(Local { name: p.name, ty: p.ty, kind, mutable: false, moved: false, span: p.span, word: None });
+        }
+        let (block, ends) = f.block(tree, true);
+        if !ends && !matches!(result, Ty::Unit | Ty::Error) {
+            let last = Span { start: tree.span.end - 1, ..tree.span };
+            let wrong = format!("this function can reach its end without returning {}", f.c.a(&result));
+            let error = match tree.statements.last() {
+                // The habit of leaving out the last `return`.
+                Some(ast::Stmt { kind: StmtKind::Expr(_), span }) => Diagnostic::with_edit("missing-return", *span, "this value is not returned; `return` is always written", span.before(), "return "),
+                Some(ast::Stmt { kind: StmtKind::Match(_), span }) => {
+                    Diagnostic::new("missing-return", *span, wrong, "write `return` in front of this `match` if its cases are values, or `return` in every case")
+                }
+                _ => Diagnostic::new("missing-return", last, wrong, "add a `return` with a value before this `}`"),
+            };
+            f.c.errors.retain(|e| !(e.code == "unused-value" && e.span == error.span));
+            f.c.error(error);
+        }
+        let sound = f.c.errors.len() == errors;
+        Body { sound, locals: f.locals, block }
+    }
+}
+
+impl FunctionChecker<'_, '_> {
+    pub fn error(&mut self, error: Diagnostic) {
+        self.c.error(error);
+    }
+
+    pub fn find(&self, name: &str) -> Option<LocalId> {
+        self.scopes.iter().rev().flat_map(|s| s.iter().rev()).find(|(n, _)| n == name).map(|(_, id)| *id)
+    }
+
+    /// Adds a variable to the current block.
+    pub fn add_local(&mut self, name: &str, span: Span, ty: Ty, kind: LocalKind, word: Option<(Span, bool)>) -> LocalId {
+        if name != "_" {
+            if let Some(other) = self.find(name) {
+                let first = self.c.sources.start_of(self.locals[other].span);
+                let wrong = format!("`{name}` is already declared at {first}, and one name means one value");
+                self.error(Diagnostic::new("duplicate-name", span, wrong, format!("choose another name, such as `{name}2`, here and where this value is used")));
+            } else if name.starts_with(char::is_uppercase) {
+                let wrong = "a variable's name is written in small letters";
+                self.error(Diagnostic::with_edit("naming", span, wrong, span, crate::declarations::snake_case(name)));
+            }
+        } else if word.is_some() {
+            let wrong = "`_` can't hold a value";
+            self.error(Diagnostic::new("naming", span, wrong, "give the variable a name; to leave out a case, write `_` in a `match`"));
+        }
+        let id = self.locals.len();
+        self.locals.push(Local { name: name.to_string(), ty, kind, mutable: word.is_some_and(|w| w.1), moved: false, span, word: word.map(|w| w.0) });
+        self.scopes.last_mut().expect("a block is open").push((name.to_string(), id));
+        id
+    }
+
+    /// Checks a block. The second result says that its end is never reached.
+    pub fn block(&mut self, block: &ast::Block, function: bool) -> (Vec<Statement>, bool) {
+        if !function {
+            self.scopes.push(Vec::new());
+        }
+        let mut statements = Vec::new();
+        let mut ends = false;
+        for statement in &block.statements {
+            if ends {
+                let wrong = "this is never reached";
+                self.error(Diagnostic::new("unreachable", statement.span, wrong, "delete it, or move it before the statement that leaves this block"));
+                break;
+            }
+            ends = self.statement(statement, &mut statements);
+        }
+        if !function {
+            self.scopes.pop();
+        }
+        (statements, ends)
+    }
+
+    fn statement(&mut self, statement: &ast::Stmt, out: &mut Vec<Statement>) -> bool {
+        match &statement.kind {
+            StmtKind::Let { mutable, name, value } => {
+                let value = self.value(value, None);
+                let value = if *mutable { self.own(value) } else { self.own_or_borrow(value) };
+                let never = value.ty == Ty::Never;
+                if value.ty == Ty::Unit {
+                    let wrong = "this call returns nothing that a variable could hold";
+                    self.error(Diagnostic::with_edit("type-mismatch", value.span, wrong, statement.span.to(value.span.before()).before().to(value.span.before()), ""));
+                }
+                let copy = self.c.program.is_copy(&value.ty);
+                let kind = if value.owned || copy { LocalKind::Owned } else { LocalKind::Borrowed };
+                let word = Span { end: statement.span.start + 3, ..statement.span };
+                let id = self.add_local(&name.text, name.span, value.ty.clone(), kind, Some((word, *mutable)));
+                out.push(Statement::Let(id, value));
+                never
+            }
+            StmtKind::Assign { target, op, value } => {
+                self.assign(target, *op, value, out);
+                false
+            }
+            StmtKind::Return(value) => {
+                let value = value.as_ref().map(|v| self.returned(v));
+                if value.is_none() && !matches!(self.result, Ty::Unit | Ty::Error) {
+                    let wrong = format!("this function returns {}, but there is no value here", self.c.a(&self.result));
+                    self.error(Diagnostic::new("type-mismatch", statement.span, wrong, "write the value after `return`"));
+                }
+                out.push(Statement::Return(value, statement.span));
+                true
+            }
+            StmtKind::If(tree) => {
+                let condition = self.condition(&tree.condition);
+                let (then, then_ends) = self.block(&tree.then, false);
+                let (otherwise, else_ends) = match &tree.otherwise {
+                    None => (Vec::new(), false),
+                    Some(ast::Else::Block(block)) => self.block(block, false),
+                    Some(ast::Else::If(inner)) => {
+                        let mut statements = Vec::new();
+                        let ends = self.statement(inner, &mut statements);
+                        (statements, ends)
+                    }
+                };
+                out.push(Statement::If { condition, then, otherwise });
+                then_ends && else_ends
+            }
+            StmtKind::While { condition, body } => {
+                let forever = matches!(condition.kind, ast::ExprKind::Bool(true));
+                let condition = self.condition(condition);
+                self.loops += 1;
+                let (body, _) = self.block(body, false);
+                self.loops -= 1;
+                let ends = forever && !has_break(&body);
+                out.push(Statement::While { condition, body });
+                ends
+            }
+            StmtKind::For { name, own, items, body } => {
+                self.for_loop(name, *own, items, body, out);
+                false
+            }
+            StmtKind::Match(tree) => {
+                let (value, ends) = self.match_value(tree, None, statement.span, false);
+                out.push(Statement::Value(value));
+                ends
+            }
+            StmtKind::Break | StmtKind::Continue => {
+                let word = if matches!(statement.kind, StmtKind::Break) { "break" } else { "continue" };
+                if self.loops == 0 {
+                    let wrong = format!("`{word}` stands outside a loop");
+                    self.error(Diagnostic::new("loop", statement.span, wrong, "delete it, or use `return` to leave the function"));
+                }
+                out.push(if word == "break" { Statement::Break(statement.span) } else { Statement::Continue(statement.span) });
+                true
+            }
+            StmtKind::Expr(tree) => {
+                let value = self.value(tree, None);
+                let ends = value.ty == Ty::Never;
+                self.unused(&value);
+                out.push(Statement::Value(value));
+                ends
+            }
+        }
+    }
+
+    /// Reports values that a statement throws away but shouldn't.
+    pub fn unused(&mut self, value: &Value) {
+        if value.ty.has_error() || matches!(value.ty, Ty::Unit | Ty::Never) {
+            return;
+        }
+        if let Some(args) = self.c.arguments_of(&value.ty, "Result") {
+            let wrong = format!("this can fail with `{}`, and the failure is ignored", self.c.show(&args[1]));
+            let error = match self.c.arguments_of(&self.result, "Result") {
+                Some(result) if result[1] == args[1] => Diagnostic::with_edit("unused-result", value.span, wrong, value.span.after(), "?"),
+                _ => Diagnostic::new("unused-result", value.span, wrong, "handle both cases: `match ... { ok(_) => ...` and `err(e) => ... }`"),
+            };
+            self.error(error);
+        } else if !matches!(value.kind, ValueKind::Call(..) | ValueKind::Try(_) | ValueKind::Match(_)) {
+            let wrong = "this value is not used";
+            self.error(Diagnostic::new("unused-value", value.span, wrong, "delete it, or use it, such as in `let x = ...` or `return ...`"));
+        }
+    }
+
+    fn condition(&mut self, tree: &ast::Expr) -> Value {
+        self.expect(tree, &Ty::Bool)
+    }
+
+    fn returned(&mut self, tree: &ast::Expr) -> Value {
+        let result = self.result.clone();
+        if result == Ty::Unit {
+            let value = self.value(tree, None);
+            if !matches!(value.ty, Ty::Unit | Ty::Never | Ty::Error) {
+                let wrong = format!("this function has no result type, but returns {}", self.c.a(&value.ty));
+                let ty = self.c.show(&value.ty);
+                self.error(Diagnostic::new("type-mismatch", value.span, wrong, format!("write `-> {ty}` after the parameters, or return without a value")));
+            }
+            return value;
+        }
+        let value = self.expect(tree, &result);
+        if self.from.is_none() {
+            return self.own(value);
+        }
+        self.check_borrowed_result(&value);
+        value
+    }
+
+    /// In a function with `from`, the result must be a borrow, a plain copy or a fixed text.
+    fn check_borrowed_result(&mut self, value: &Value) {
+        if value.ty.has_error() || self.c.program.is_copy(&value.ty) {
+            return;
+        }
+        match &value.kind {
+            ValueKind::Text(_) => {}
+            ValueKind::Match(matched) => matched.arms.iter().filter_map(|a| a.value.as_ref()).for_each(|v| self.check_borrowed_result(v)),
+            ValueKind::Variant(_, parts) => parts.iter().for_each(|v| self.check_borrowed_result(v)),
+            _ if value.owned => {
+                let name = self.from.map(|i| self.locals[i].name.clone()).unwrap_or_default();
+                let wrong = format!("this is a new value, but the signature promises a borrow `from {name}`");
+                self.error(Diagnostic::new("borrow", value.span, wrong, format!("return a part of `{name}`, or remove `from {name}` from the signature and return values of your own")));
+            }
+            _ => {}
+        }
+    }
+
+    fn assign(&mut self, target: &ast::Expr, op: Option<BinaryOp>, value: &ast::Expr, out: &mut Vec<Statement>) {
+        if let ast::ExprKind::Name(name) = &target.kind
+            && self.find(name).is_none()
+            && self.c.lookup(self.module, name).is_none()
+            && op.is_none()
+        {
+            let wrong = format!("there is no variable `{name}` yet");
+            self.value(value, None);
+            self.c.unknown_name(Diagnostic::with_edit("unknown-name", target.span, wrong, target.span.before(), "var "));
+            return;
+        }
+        let place = self.value(target, None);
+        let good = self.changeable(&place, "changing it");
+        let value = self.expect(value, &place.ty);
+        if let Some(op) = op
+            && !place.ty.is_number()
+            && !place.ty.has_error()
+        {
+            let (name, wrong) = (self.c.sources.text(place.span).to_string(), format!("`{}=` needs numbers, but this is {}", op.sign(), self.c.a(&place.ty)));
+            let error = match (&place.ty, op) {
+                (Ty::Str, BinaryOp::Add) => {
+                    let all = target.span.to(value.span);
+                    Diagnostic::with_edit("type-mismatch", all, wrong, all, format!("{name} = {}", self.text_of(&[&place, &value])))
+                }
+                (Ty::List(_), BinaryOp::Add) => Diagnostic::new("type-mismatch", place.span, wrong, format!("add one item with `{name}.push(item)`")),
+                _ => Diagnostic::new("type-mismatch", place.span, wrong, "assign the new value with `=`"),
+            };
+            self.error(error);
+            return;
+        }
+        let value = self.own(value);
+        if good {
+            out.push(Statement::Assign { target: place, op, value });
+        }
+    }
+
+    fn for_loop(&mut self, name: &ast::Name, own: Option<Span>, items: &ast::Expr, body: &ast::Block, out: &mut Vec<Statement>) {
+        if let ast::ExprKind::Range(start, end) = &items.kind {
+            let (start, end) = self.same_numbers(start, end);
+            if !start.ty.is_int() && !start.ty.has_error() {
+                let wrong = format!("a loop counts with whole numbers, not with `{}`", self.c.show(&start.ty));
+                self.error(Diagnostic::new("type-mismatch", start.span.to(end.span), wrong, "convert both ends with `int(...)`"));
+            }
+            if let Some(own) = own {
+                self.error(Diagnostic::with_edit("one-form", own, "numbers are copied, `own` means nothing here", own, ""));
+            }
+            self.scopes.push(Vec::new());
+            let local = self.add_local(&name.text, name.span, start.ty.clone(), LocalKind::Owned, None);
+            let body = self.loop_body(body);
+            out.push(Statement::ForRange { local, start, end, body });
+            return;
+        }
+        let mut list = self.value(items, None);
+        let item = match &list.ty {
+            Ty::List(of) => (**of).clone(),
+            Ty::Error => Ty::Error,
+            other => {
+                let text = self.c.sources.text(list.span).to_string();
+                let wrong = format!("a loop goes over a `List` or a range, not over {}", self.c.a(other));
+                let fix = match other {
+                    Ty::Str => format!("write `{text}.chars()`, `{text}.lines()` or `{text}.split(\",\")`"),
+                    Ty::Int(_) => format!("count from 0 with `0..{text}`"),
+                    Ty::Pool(_) => format!("go over the ids with `{text}.ids()` and use `{text}[id]`"),
+                    _ => "make a list of what the loop should go over".to_string(),
+                };
+                self.error(Diagnostic::new("type-mismatch", list.span, wrong, fix));
+                Ty::Error
+            }
+        };
+        list = self.taken_apart(list, own);
+        let owned = list.owned;
+        self.scopes.push(Vec::new());
+        let kind = if owned || self.c.program.is_copy(&item) { LocalKind::Owned } else { LocalKind::Borrowed };
+        let local = self.add_local(&name.text, name.span, item, kind, None);
+        let body = self.loop_body(body);
+        out.push(Statement::ForList { local, items: list, own: owned, body });
+    }
+
+    /// For `match` and `for`: `own x` moves the variable, a new value is taken apart anyway.
+    pub fn taken_apart(&mut self, value: Value, own: Option<Span>) -> Value {
+        let Some(word) = own else { return value };
+        if value.owned {
+            let wrong = "this is a new value, its parts already belong to you";
+            self.error(Diagnostic::with_edit("one-form", word, wrong, word, ""));
+            return value;
+        }
+        self.own(value)
+    }
+
+    fn loop_body(&mut self, body: &ast::Block) -> Vec<Statement> {
+        self.loops += 1;
+        let (body, _) = self.block(body, false);
+        self.loops -= 1;
+        self.scopes.pop();
+        body
+    }
+
+    /// Whether a name of the module may be used here although it isn't `pub`.
+    pub fn same_module(&self, module: usize) -> bool {
+        self.module == module || self.c.modules[self.module].library && self.c.modules[module].library && module != MAIN
+    }
+}
+
+fn has_break(body: &[Statement]) -> bool {
+    body.iter().any(|s| match s {
+        Statement::Break(_) => true,
+        Statement::If { then, otherwise, .. } => has_break(then) || has_break(otherwise),
+        Statement::Value(Value { kind: ValueKind::Match(m), .. }) | Statement::Let(_, Value { kind: ValueKind::Match(m), .. }) | Statement::Return(Some(Value { kind: ValueKind::Match(m), .. }), _) => {
+            m.arms.iter().any(|a| has_break(&a.body))
+        }
+        _ => false,
+    })
+}

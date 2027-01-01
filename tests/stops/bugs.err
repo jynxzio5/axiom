@@ -1,0 +1,20 @@
+1: panic at bugs.ax:19:17: the result of `+` doesn't fit into int
+2: panic at bugs.ax:22:17: the result of `-` doesn't fit into int
+3: panic at bugs.ax:25:17: the result of `*` doesn't fit into int
+4: panic at bugs.ax:28:17: division by zero
+5: panic at bugs.ax:31:17: division by zero
+6: panic at bugs.ax:34:17: index 3 is outside the list, which has 3 items
+7: panic at bugs.ax:37:9: index -1 is outside the list, which has 3 items
+8: panic at bugs.ax:40:17: the range 2..5 doesn't fit into the list, which has 3 items
+9: panic at bugs.ax:43:15: byte 2 is in the middle of a character; cut at a position from `find`, or use `chars()`
+10: panic at bugs.ax:46:17: 300 doesn't fit into u8
+11: panic at bugs.ax:49:17: -1 doesn't fit into u32
+12: panic at bugs.ax:52:17: 1e30 doesn't fit into int
+13: panic at bugs.ax:55:17: an int can only be shifted by 0 to 63 bits
+14: panic at bugs.ax:58:9: this is "höhe"
+15: panic at bugs.ax:61:17: needs a number
+16: panic at bugs.ax:64:9: index 3 is outside the list, which has 3 items
+17: panic at bugs.ax:71:15: this id is outdated, its value was removed from the pool
+18: panic at bugs.ax:74:17: the result of `/` doesn't fit into int
+19: panic: the stack is full; a function probably calls itself without an end
+20: panic at bugs.ax:80:15: a text can't be repeated -1 times

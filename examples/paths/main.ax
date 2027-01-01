@@ -1,0 +1,82 @@
+// Finds the shortest way through a maze.
+
+struct Point {
+    x: int
+    y: int
+}
+
+struct Step {
+    at: Point
+    from: int
+}
+
+fn find(rows: List[List[str]], wanted: str) -> Option[Point] {
+    for y in 0..rows.len() {
+        for x in 0..rows[y].len() {
+            if rows[y][x] == wanted {
+                return some(Point(x: x, y: y))
+            }
+        }
+    }
+    return none
+}
+
+// The points from start to end, both included.
+fn shortest(rows: List[List[str]], start: Point, end: Point) -> Option[List[Point]] {
+    var steps = [Step(at: start, from: -1)]
+    var seen = [start]
+    var next = 0
+    while next < steps.len() {
+        let here = steps[next].at
+        if here == end {
+            var way = List[Point]()
+            var i = next
+            while i >= 0 {
+                way.push(steps[i].at)
+                i = steps[i].from
+            }
+            way.reverse()
+            return some(way)
+        }
+        for move in [Point(x: 1, y: 0), Point(x: 0, y: 1), Point(x: -1, y: 0), Point(x: 0, y: -1)] {
+            let to = Point(x: here.x + move.x, y: here.y + move.y)
+            let inside = to.y >= 0 and to.y < rows.len() and to.x >= 0 and to.x < rows[0].len()
+            if inside and rows[to.y][to.x] != "#" and not seen.contains(to) {
+                seen.push(to)
+                steps.push(Step(at: to, from: next))
+            }
+        }
+        next += 1
+    }
+    return none
+}
+
+fn main() {
+    let maze = [
+        "S.#.....",
+        "..#.###.",
+        "#...#...",
+        "..###.#.",
+        "......#E",
+    ]
+    var rows = List[List[str]]()
+    for line in maze {
+        rows.push(line.chars())
+    }
+    let start = find(rows, "S").expect("the maze has a start")
+    let end = find(rows, "E").expect("the maze has an end")
+    match shortest(rows, start, end) {
+        some(way) => {
+            for point in way {
+                if rows[point.y][point.x] == "." {
+                    rows[point.y][point.x] = "o"
+                }
+            }
+            for row in rows {
+                print(row.join(""))
+            }
+            print("{way.len() - 1} steps")
+        }
+        none => print("there is no way")
+    }
+}

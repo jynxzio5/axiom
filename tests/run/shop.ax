@@ -1,0 +1,106 @@
+// A small stock system: products, orders, errors, sorting, totals per customer.
+
+enum OrderError: Show {
+    UnknownProduct(str)
+    NotEnough(str, int)
+
+    fn show(self) -> str {
+        match self {
+            OrderError.UnknownProduct(name) => return "no product {name}"
+            OrderError.NotEnough(name, left) => return "only {left} of {name} left"
+        }
+    }
+}
+
+struct Product {
+    name: str
+    price: int
+    stock: int
+}
+
+struct Sale {
+    customer: str
+    total: int
+}
+
+struct Shop {
+    products: List[Product]
+    sales: List[Sale]
+
+    fn product(mut self, name: str) -> Option[int] {
+        for i in 0..self.products.len() {
+            if self.products[i].name == name {
+                return some(i)
+            }
+        }
+        return none
+    }
+
+    fn order(mut self, customer: str, name: str, amount: int) -> Result[int, OrderError] {
+        let i = self.product(name).ok_or(OrderError.UnknownProduct(name.clone()))?
+        if self.products[i].stock < amount {
+            return err(OrderError.NotEnough(name.clone(), self.products[i].stock))
+        }
+        self.products[i].stock -= amount
+        let total = self.products[i].price * amount
+        self.record(customer, total)
+        return ok(total)
+    }
+
+    fn record(mut self, customer: str, total: int) {
+        for i in 0..self.sales.len() {
+            if self.sales[i].customer == customer {
+                self.sales[i].total += total
+                return
+            }
+        }
+        self.sales.push(Sale(customer: customer.clone(), total: total))
+    }
+}
+
+fn euros(cents: int) -> str {
+    return "{(float(cents) / 100.0).fixed(2)} EUR"
+}
+
+fn total(sale: Sale) -> int {
+    return -sale.total
+}
+
+struct Wish {
+    who: str
+    what: str
+    amount: int
+}
+
+fn wish(line: str) -> Option[Wish] {
+    let parts = line.split(",")
+    if parts.len() != 3 {
+        return none
+    }
+    let amount = parts[2].trim().parse_int().ok()?
+    return some(Wish(who: parts[0].trim().clone(), what: parts[1].trim().clone(), amount: amount))
+}
+
+fn main() {
+    var shop = Shop(
+        products: [
+            Product(name: "rope", price: 1250, stock: 5),
+            Product(name: "axe", price: 3999, stock: 2),
+        ],
+        sales: List[Sale](),
+    )
+    let lines = "Ada, rope, 2\nBob, axe, 1\nAda, axe, 2\nEve, tent, 1\nnonsense\nBob, rope, x\nAda, axe, 1"
+    for line in lines.lines() {
+        match wish(line) {
+            some(w) => match shop.order(w.who, w.what, w.amount) {
+                ok(total) => print("{w.who} bought {w.amount} {w.what} for {euros(total)}")
+                err(e) => print("{w.who}: {e}")
+            }
+            none => print("bad line: {line}")
+        }
+    }
+    shop.sales.sort_by(total)
+    for sale in shop.sales {
+        print("{sale.customer}: {euros(sale.total)}")
+    }
+}

@@ -1,0 +1,24 @@
+error[not-changeable] repeated.ax:4:5-4:7
+    out.push(1)
+    ^^^
+wrong: `out` can't be changed, this parameter is only read
+fix: insert `mut ` at 3:9
+
+error[syntax] repeated.ax:9:14-9:16
+fn more(out: mut List[int], extra: own str) -> str {
+             ^^^
+wrong: `mut` stands before the parameter's name
+fix: insert `mut ` at 9:9, and delete 9:14-9:17
+
+error[syntax] repeated.ax:9:36-9:38
+fn more(out: mut List[int], extra: own str) -> str {
+                                   ^^^
+wrong: `own` stands before the parameter's name
+fix: insert `own ` at 9:29, and delete 9:36-9:39
+
+error[not-changeable] repeated.ax:16:5-16:6
+    xs.push(0)
+    ^^
+wrong: `xs` can't be changed, it is declared with `let`
+fix: replace 15:5-15:7 with `var`
+

@@ -1,0 +1,39 @@
+struct User {
+    name: str
+    age: int
+}
+
+fn greet(name: str, times: int) -> str {
+    return "hi {name} {times}"
+}
+
+fn main() {
+    let count = 2
+    let price = 1.5
+    let total = count + price
+    let text = "a" + "b"
+    let label = "n: " + count
+    print(5)
+    print(greet("a"))
+    print(greet("a", "b"))
+    print(greet("a", times: 2))
+    let small = u8(300)
+    let a = User("Ada", 36)
+    let b = User(name: "Ada")
+    let c = User(name: "Ada", agee: 36)
+    let d = a.nme
+    let e = d.lenght()
+    let list = []
+    let n = none
+    if count {
+    }
+    let big = i32(5) + count
+    var s = "x"
+    s += "y"
+    let z = count == "2"
+    print("{a}")
+    let f = a.name.upper()
+    let g = count.to_string()
+    5
+    let x = count > 1 and price
+}

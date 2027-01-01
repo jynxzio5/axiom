@@ -1,0 +1,13 @@
+pub const NAME = "net parts"
+
+pub struct Url {
+    pub host: str
+    pub path: str
+}
+
+pub fn split(url: str) -> Url {
+    match url.find("/") {
+        some(at) => return Url(host: url[0..at].clone(), path: url[at..url.len()].clone())
+        none => return Url(host: url.clone(), path: "/")
+    }
+}

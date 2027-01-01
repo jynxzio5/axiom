@@ -1,0 +1,158 @@
+// Every path out of a function has to free what it owns: the test counts the blocks.
+
+struct Box {
+    name: str
+    items: List[str]
+}
+
+enum Tree {
+    Leaf(str)
+    Branch(List[Tree])
+}
+
+fn text(n: int) -> str {
+    return "text {n}"
+}
+
+fn fail(n: int) -> Result[str, str] {
+    if n < 0 {
+        return err("negative {n}")
+    }
+    return ok("good {n}")
+}
+
+fn build(n: int) -> Result[Box, str] {
+    return ok(Box(name: text(1), items: [text(2), fail(n)?, text(3)]))
+}
+
+fn join(own a: str, b: str, own c: str) -> str {
+    return "{a}{b}{c}"
+}
+
+fn call_fails(n: int) -> Result[str, str] {
+    let kept = text(4)
+    return ok(join(kept, text(5), fail(n)?))
+}
+
+fn maybe_move(give: bool) -> int {
+    let value = text(6)
+    var taken = List[str]()
+    if give {
+        taken.push(value)
+    }
+    return taken.len()
+}
+
+fn first_match(own boxes: List[Box], wanted: str) -> Option[str] {
+    for box in own boxes {
+        if box.name == wanted {
+            return some(box.name.clone())
+        }
+    }
+    return none
+}
+
+fn stop_early(own names: List[str]) -> int {
+    var seen = 0
+    for name in own names {
+        seen += 1
+        if name == "text 2" {
+            break
+        }
+        if name == "text 1" {
+            continue
+        }
+        let own_copy = name
+        seen += own_copy.len()
+    }
+    return seen
+}
+
+fn leaves(tree: Tree) -> int {
+    match tree {
+        Tree.Leaf(_) => return 1
+        Tree.Branch(children) => {
+            var count = 0
+            for child in children {
+                count += leaves(child)
+            }
+            return count
+        }
+    }
+}
+
+fn take_apart(own tree: Tree) -> str {
+    return match own tree {
+        Tree.Leaf(name) => name
+        Tree.Branch(children) => "{children.len()} children"
+    }
+}
+
+fn reassign() -> str {
+    var value = text(7)
+    value = text(8)
+    for i in 0..3 {
+        value = "{value}-{i}"
+    }
+    var moved = value
+    value = text(9)
+    moved = "{moved}+{value}"
+    return moved
+}
+
+fn pick(n: int) -> str {
+    let name = text(n)
+    return match n {
+        0 => name
+        1 => "one"
+        _ => "{name}!"
+    }
+}
+
+fn short(a: bool) -> bool {
+    return a and text(1) == text(1) or text(2) == text(3)
+}
+
+fn main() {
+    match build(1) {
+        ok(box) => print("{box.name} {box.items}")
+        err(e) => print(e)
+    }
+    match build(-1) {
+        ok(box) => print("{box.name} {box.items}")
+        err(e) => print(e)
+    }
+    print("{call_fails(1).unwrap_or("failed")} {call_fails(-1).unwrap_or("failed")}")
+    print("{maybe_move(true)} {maybe_move(false)}")
+    let boxes = [Box(name: "a", items: [text(1)]), Box(name: "b", items: List[str]()), Box(name: "c", items: [text(2)])]
+    print("{first_match(boxes.clone(), "b").unwrap_or("none")} {first_match(boxes, "x").unwrap_or("none")}")
+    print("{stop_early([text(0), text(1), text(2), text(3)])}")
+    let tree = Tree.Branch([Tree.Leaf(text(1)), Tree.Branch([Tree.Leaf("x"), Tree.Leaf(text(2))]), Tree.Leaf("y")])
+    let same = tree.clone()
+    print("{leaves(tree)} {tree == same} {take_apart(tree)} {take_apart(Tree.Leaf(text(3)))}")
+    print("{leaves(same)}")
+    print(reassign())
+    print("{pick(0)} {pick(1)} {pick(2)} {short(true)} {short(false)}")
+    var grid = [[text(1)], [text(2), text(3)]]
+    grid[1] = [text(4)]
+    grid[0][0] = text(5)
+    let row = grid.remove(0)
+    grid.clear()
+    grid.push(row)
+    grid.insert(0, [text(6)])
+    grid.swap(0, 1)
+    print("{grid}")
+    text(10)
+    var last = some(text(11))
+    last = none
+    print("{last == none}")
+    var nodes = Pool[Box]()
+    let a = nodes.add(Box(name: text(1), items: [text(2)]))
+    let b = nodes.add(Box(name: text(3), items: List[str]()))
+    nodes.remove(a)
+    nodes[b].items.push(text(4))
+    let other = nodes.clone()
+    print("{other[b].items} {other == nodes}")
+    nodes[b].name = "new"
+    print("{other[b].name} {nodes[b].name} {other == nodes}")
+}

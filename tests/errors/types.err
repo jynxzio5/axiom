@@ -1,0 +1,144 @@
+error[type-mismatch] types.ax:13:17-13:29
+    let total = count + price
+                ^^^^^^^^^^^^^
+wrong: `+` needs two values of the same type, but `count` is int and `price` is float
+fix: replace 13:17-13:21 with `float(count)`
+
+error[type-mismatch] types.ax:14:16-14:24
+    let text = "a" + "b"
+               ^^^^^^^^^
+wrong: `+` is only for numbers; values are put into a text with `{ }`
+fix: replace 14:16-14:24 with `"ab"`
+
+error[type-mismatch] types.ax:15:17-15:29
+    let label = "n: " + count
+                ^^^^^^^^^^^^^
+wrong: `+` is only for numbers; values are put into a text with `{ }`
+fix: replace 15:17-15:29 with `"n: {count}"`
+
+error[type-mismatch] types.ax:16:11
+    print(5)
+          ^
+wrong: expected a `str`, found an `int`
+fix: replace 16:11 with `"{5}"`
+
+error[arguments] types.ax:17:11-17:20
+    print(greet("a"))
+          ^^^^^^^^^^
+wrong: `greet` takes 2 arguments, found 1
+fix: call it as `greet(name: str, times: int)`
+
+error[type-mismatch] types.ax:18:22-18:24
+    print(greet("a", "b"))
+                     ^^^
+wrong: expected an `int`, found a `str`
+fix: use a value of type `int` here
+
+error[one-form] types.ax:19:22-19:26
+    print(greet("a", times: 2))
+                     ^^^^^
+wrong: arguments of a function have no names, only the fields of a struct do
+fix: delete 19:22-19:28
+
+error[number] types.ax:20:20-20:22
+    let small = u8(300)
+                   ^^^
+wrong: 300 doesn't fit into `u8`, which goes from 0 to 255
+fix: use a smaller number or a larger type
+
+error[arguments] types.ax:21:18-21:22
+    let a = User("Ada", 36)
+                 ^^^^^
+wrong: the fields of a struct are written with their names
+fix: insert `name: ` at 21:18
+
+error[arguments] types.ax:21:25-21:26
+    let a = User("Ada", 36)
+                        ^^
+wrong: the fields of a struct are written with their names
+fix: insert `age: ` at 21:25
+
+error[arguments] types.ax:22:13-22:29
+    let b = User(name: "Ada")
+            ^^^^^^^^^^^^^^^^^
+wrong: `User` is missing a field
+fix: add `age: int` with a value
+
+error[unknown-name] types.ax:23:31-23:34
+    let c = User(name: "Ada", agee: 36)
+                              ^^^^
+wrong: `User` has no field `agee`
+fix: replace 23:31-23:34 with `age`
+
+error[unknown-name] types.ax:24:15-24:17
+    let d = a.nme
+              ^^^
+wrong: a `User` has no field `nme`
+fix: replace 24:15-24:17 with `name`
+
+error[one-form] types.ax:26:16-26:17
+    let list = []
+               ^^
+wrong: an empty list is written with its type
+fix: replace 26:16-26:17 with `List[int]()`
+
+error[type-mismatch] types.ax:27:13-27:16
+    let n = none
+            ^^^^
+wrong: nothing here says what the type `T` of `none` is
+fix: write the types, such as `Option[int].none`
+
+error[type-mismatch] types.ax:28:8-28:12
+    if count {
+       ^^^^^
+wrong: expected a `bool`, found an `int`
+fix: replace 28:8-28:12 with `count != 0`
+
+error[type-mismatch] types.ax:30:15-30:28
+    let big = i32(5) + count
+              ^^^^^^^^^^^^^^
+wrong: `+` needs two values of the same type, but `i32(5)` is i32 and `count` is int
+fix: replace 30:15-30:20 with `int(i32(5))`
+
+error[type-mismatch] types.ax:32:5-32:12
+    s += "y"
+    ^^^^^^^^
+wrong: `+=` needs numbers, but this is a `str`
+fix: replace 32:5-32:12 with `s = "{s}y"`
+
+error[type-mismatch] types.ax:33:13-33:24
+    let z = count == "2"
+            ^^^^^^^^^^^^
+wrong: `==` needs two values of the same type, but `count` is int and `"2"` is str
+fix: compare or calculate two values of type `int`, or two of type `str`
+
+error[interface] types.ax:34:13
+    print("{a}")
+            ^
+wrong: a `User` can't stand in a text, it doesn't support `Show`
+fix: declare `User: Show` and give it `fn show(self) -> str { ... }`
+
+error[unknown-name] types.ax:35:20-35:24
+    let f = a.name.upper()
+                   ^^^^^
+wrong: a `str` has no method `upper`
+fix: replace 35:20-35:24 with `to_upper`
+
+error[unknown-name] types.ax:36:19-36:27
+    let g = count.to_string()
+                  ^^^^^^^^^
+wrong: an `int` has no method `to_string`
+fix: replace 36:13-36:29 with `"{count}"`
+
+error[unused-value] types.ax:37:5
+    5
+    ^
+wrong: this value is not used
+fix: delete it, or use it, such as in `let x = ...` or `return ...`
+
+error[type-mismatch] types.ax:38:27-38:31
+    let x = count > 1 and price
+                          ^^^^^
+wrong: expected a `bool`, found a `float`
+fix: use a value of type `bool` here
+

@@ -1,0 +1,97 @@
+// todo add <text> | todo done <number> | todo list
+// The tasks are kept in todo.txt in the current folder.
+
+use std.env
+use std.fs
+
+const FILE = "todo.txt"
+
+struct Task {
+    text: str
+    done: bool
+
+    fn line(self) -> str {
+        return match self.done {
+            true => "x {self.text}"
+            false => "- {self.text}"
+        }
+    }
+}
+
+enum TodoError: Show {
+    File(fs.Error)
+    BadLine(int)
+    NoTask(str)
+    Usage
+
+    fn show(self) -> str {
+        return match self {
+            TodoError.File(e) => "{e}"
+            TodoError.BadLine(number) => "line {number} of {FILE} is damaged"
+            TodoError.NoTask(text) => "there is no task {text}"
+            TodoError.Usage => "usage: todo add <text> | todo done <number> | todo list"
+        }
+    }
+}
+
+fn load() -> Result[List[Task], TodoError] {
+    var tasks = List[Task]()
+    if not fs.exists(FILE) {
+        return ok(tasks)
+    }
+    let text = fs.read_text(FILE).map_err(TodoError.File)?
+    var number = 0
+    for line in text.lines() {
+        number += 1
+        if line.starts_with("x ") or line.starts_with("- ") {
+            tasks.push(Task(text: line[2..line.len()].clone(), done: line.starts_with("x")))
+        } else {
+            return err(TodoError.BadLine(number))
+        }
+    }
+    return ok(tasks)
+}
+
+fn save(tasks: List[Task]) -> Result[Unit, TodoError] {
+    var lines = List[str]()
+    for task in tasks {
+        lines.push(task.line())
+    }
+    return fs.write_text(FILE, lines.join("\n")).map_err(TodoError.File)
+}
+
+fn run(args: List[str]) -> Result[Unit, TodoError] {
+    var tasks = load()?
+    if args.len() == 1 and args[0] == "list" {
+        for i in 0..tasks.len() {
+            print("{i + 1} {tasks[i].line()}")
+        }
+        return ok()
+    }
+    if args.len() < 2 {
+        return err(TodoError.Usage)
+    }
+    match args[0] {
+        "add" => tasks.push(Task(text: args[1..args.len()].join(" "), done: false))
+        "done" => {
+            let number = args[1].parse_int().unwrap_or(0)
+            if number < 1 or number > tasks.len() {
+                return err(TodoError.NoTask(args[1].clone()))
+            }
+            tasks[number - 1].done = true
+        }
+        _ => return err(TodoError.Usage)
+    }
+    return save(tasks)
+}
+
+fn main() {
+    match run(env.args()) {
+        ok(_) => {
+        }
+        err(e) => {
+            eprint("{e}")
+            env.exit(1)
+        }
+    }
+}

@@ -1,0 +1,174 @@
+// Reads JSON, prints it again in a tidy form.
+
+enum Json {
+    Null
+    Bool(bool)
+    Number(float)
+    Text(str)
+    Array(List[Json])
+    Object(List[Member])
+
+    fn write(self, mut out: List[str], depth: int) {
+        match self {
+            Json.Null => out.push("null")
+            Json.Bool(b) => out.push("{b}")
+            Json.Number(n) => out.push("{n}")
+            Json.Text(t) => out.push("\"{t}\"")
+            Json.Array(items) => {
+                out.push("[")
+                for i in 0..items.len() {
+                    if i > 0 {
+                        out.push(", ")
+                    }
+                    items[i].write(mut out, depth + 1)
+                }
+                out.push("]")
+            }
+            Json.Object(members) => {
+                out.push("{{\n")
+                for i in 0..members.len() {
+                    out.push("  ".repeat(depth + 1))
+                    out.push("\"{members[i].name}\": ")
+                    members[i].value.write(mut out, depth + 1)
+                    if i + 1 < members.len() {
+                        out.push(",")
+                    }
+                    out.push("\n")
+                }
+                out.push("  ".repeat(depth))
+                out.push("}}")
+            }
+        }
+    }
+}
+
+struct Member {
+    name: str
+    value: Json
+}
+
+struct Reader {
+    chars: List[str]
+    at: int
+
+    fn skip(mut self) {
+        while self.at < self.chars.len() and self.chars[self.at].trim() == "" {
+            self.at += 1
+        }
+    }
+
+    fn peek(self) -> str from self {
+        if self.at >= self.chars.len() {
+            return ""
+        }
+        return self.chars[self.at]
+    }
+
+    fn expect(mut self, sign: str) -> Result[Unit, str] {
+        self.skip()
+        if self.peek() != sign {
+            return err("expected {sign} at {self.at}, found {self.peek()}")
+        }
+        self.at += 1
+        return ok()
+    }
+
+    fn word(mut self, word: str, own value: Json) -> Result[Json, str] {
+        for c in word.chars() {
+            if self.peek() != c {
+                return err("expected {word} at {self.at}")
+            }
+            self.at += 1
+        }
+        return ok(value)
+    }
+
+    fn text(mut self) -> Result[str, str] {
+        self.expect("\"")?
+        let start = self.at
+        while self.peek() != "\"" {
+            if self.peek() == "" {
+                return err("a text has no end")
+            }
+            self.at += 1
+        }
+        self.at += 1
+        return ok(self.chars[start..self.at - 1].join(""))
+    }
+
+    fn value(mut self) -> Result[Json, str] {
+        self.skip()
+        match self.peek() {
+            "n" => return self.word("null", Json.Null)
+            "t" => return self.word("true", Json.Bool(true))
+            "f" => return self.word("false", Json.Bool(false))
+            "\"" => return ok(Json.Text(self.text()?))
+            "[" => return self.array()
+            "{{" => return self.object()
+            _ => return self.number()
+        }
+    }
+
+    fn number(mut self) -> Result[Json, str] {
+        let start = self.at
+        while self.peek() != "" and "+-.eE0123456789".contains(self.peek()) {
+            self.at += 1
+        }
+        let word = self.chars[start..self.at].join("")
+        match word.parse_float() {
+            ok(number) => return ok(Json.Number(number))
+            err(e) => return err("no value at {start}: {e}")
+        }
+    }
+
+    fn array(mut self) -> Result[Json, str] {
+        self.expect("[")?
+        var items = List[Json]()
+        self.skip()
+        while self.peek() != "]" {
+            items.push(self.value()?)
+            self.skip()
+            if self.peek() != "]" {
+                self.expect(",")?
+            }
+        }
+        self.at += 1
+        return ok(Json.Array(items))
+    }
+
+    fn object(mut self) -> Result[Json, str] {
+        self.expect("{{")?
+        var members = List[Member]()
+        self.skip()
+        while self.peek() != "}}" {
+            self.skip()
+            let name = self.text()?
+            self.expect(":")?
+            members.push(Member(name: name, value: self.value()?))
+            self.skip()
+            if self.peek() != "}}" {
+                self.expect(",")?
+            }
+        }
+        self.at += 1
+        return ok(Json.Object(members))
+    }
+}
+
+fn parse(text: str) -> Result[Json, str] {
+    var reader = Reader(chars: text.chars(), at: 0)
+    return reader.value()
+}
+
+fn main() {
+    for text in ["{{\"a\": [1, 2.5, true], \"b\": {{\"c\": null, \"d\": \"hi\"}}}}", "[1, 2", "{{\"a\" 1}}", "nul"] {
+        match parse(text) {
+            ok(json) => {
+                var out = List[str]()
+                json.write(mut out, 0)
+                print(out.join(""))
+            }
+            err(e) => print("error: {e}")
+        }
+    }
+}

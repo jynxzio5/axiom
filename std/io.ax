@@ -1,0 +1,12 @@
+// Reading what the user types.
+
+builtin fn read_input(mut line: str) -> bool
+
+// The next line without its line break, or `none` at the end of the input.
+pub fn read_line() -> Option[str] {
+    var line = ""
+    if read_input(mut line) {
+        return some(line)
+    }
+    return none
+}

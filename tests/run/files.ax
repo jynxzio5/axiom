@@ -1,0 +1,47 @@
+use std.env
+use std.fs
+
+fn load(path: str) -> Result[List[int], str] {
+    let text = fs.read_text(path).map_err(say)?
+    var numbers = List[int]()
+    for line in text.lines() {
+        numbers.push(line.parse_int().map_err(say_number)?)
+    }
+    return ok(numbers)
+}
+
+fn say(own e: fs.Error) -> str {
+    return "{e}"
+}
+
+fn say_number(own e: ParseError) -> str {
+    return "bad line: {e}"
+}
+
+fn show(path: str) {
+    match load(path) {
+        ok(numbers) => print("{numbers}")
+        err(e) => print(e)
+    }
+}
+
+fn save(path: str, text: str) {
+    match fs.write_text(path, text) {
+        ok(_) => {
+        }
+        err(e) => print("{e}")
+    }
+}
+
+fn main() {
+    print("{env.args().len()}")
+    save("numbers.txt", "1\n2\n3")
+    show("numbers.txt")
+    match fs.append_text("numbers.txt", "\nfour") {
+        ok(_) => show("numbers.txt")
+        err(e) => print("{e}")
+    }
+    show("missing.txt")
+    print("{fs.exists("numbers.txt")} {fs.exists("missing.txt")}")
+    save("no/such/folder.txt", "x")
+}

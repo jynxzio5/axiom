@@ -1,0 +1,102 @@
+error[borrow] ownership.ax:16:12-16:17
+    return "{a}!"
+           ^^^^^^
+wrong: this is a new value, but the signature promises a borrow `from a`
+fix: return a part of `a`, or remove `from a` from the signature and return values of your own
+
+error[borrow] ownership.ax:24:12-24:15
+    return user
+           ^^^^
+wrong: `user` is only borrowed here and can't be given away
+fix: insert `.clone()` at 24:16
+
+error[not-changeable] ownership.ax:28:5-28:13
+    user.name = "x"
+    ^^^^^^^^^
+wrong: `user` can't be changed, this parameter is only read
+fix: insert `mut ` at 27:11
+
+error[moved-value] ownership.ax:37:11-37:14
+    print(user.name)
+          ^^^^
+wrong: `user` was given away at 36:10
+fix: give away a copy there: insert `.clone()` at 36:14
+
+error[moved-value] ownership.ax:41:14-41:19
+        take(friend)
+             ^^^^^^
+wrong: `friend` is given away in the first round of the loop and is missing in the next one
+fix: give away a copy there: insert `.clone()` at 41:20
+
+error[moved-value] ownership.ax:48:10-48:14
+    take(other)
+         ^^^^^
+wrong: `other` was given away at 46:14
+fix: give away a copy there: insert `.clone()` at 46:19
+
+error[moved-value] ownership.ax:53:11-53:14
+    print(both.name)
+          ^^^^
+wrong: `both` was given away at 52:16
+fix: give away a copy there: insert `.clone()` at 52:20
+
+error[borrow] ownership.ax:60:11-60:14
+    print(head)
+          ^^^^
+wrong: `head` looks into `xs`, which changes at 59:5
+fix: keep a copy from the start: insert `.clone()` at 58:25
+
+error[borrow] ownership.ax:63:9-63:10
+        xs.push(x.clone())
+        ^^
+wrong: `xs` changes here while the loop still goes over it
+fix: collect the changes in a second list and make them after the loop, or count with `for i in 0..xs.len()`
+
+error[borrow] ownership.ax:66:16-66:27
+    let lost = first(["q"])
+               ^^^^^^^^^^^^
+wrong: this looks into a value that has no name and is freed at the end of the line
+fix: give that value a variable of its own first, or keep a copy: insert `.clone()` at 66:28
+
+error[borrow] ownership.ax:71:11-71:14
+    print(kept)
+          ^^^^
+wrong: `kept` looks into `xs`, which changes at 70:5
+fix: keep a copy from the start: insert `.clone()` at 69:21
+
+error[not-changeable] ownership.ax:81:5-81:9
+    fixed.push("b")
+    ^^^^^
+wrong: `fixed` can't be changed, it is declared with `let`
+fix: replace 80:5-80:7 with `var`
+
+error[mut] ownership.ax:82:12-82:13
+    change(xs)
+           ^^
+wrong: the function changes `xs`, so the call has to say `mut`
+fix: insert `mut ` at 82:12
+
+error[mut] ownership.ax:85:15-85:23
+    print(mut user.name)
+              ^^^^^^^^^
+wrong: the function doesn't change `text`
+fix: delete 85:11-85:14
+
+error[borrow] ownership.ax:87:21-87:24
+    take(User(name: kept))
+                    ^^^^
+wrong: `kept` is only borrowed here and can't be given away
+fix: insert `.clone()` at 87:25
+
+error[borrow] ownership.ax:94:12
+    return b
+           ^
+wrong: this borrows from `b`, but the signature says `from a`
+fix: return a part of `a`, or remove `from a` from the signature and return a `.clone()`
+
+error[borrow] ownership.ax:100:14-100:27
+        2 => first(["new"])
+             ^^^^^^^^^^^^^^
+wrong: this looks into a value that has no name and is freed at the end of the line
+fix: give that value a variable of its own first, or keep a copy: insert `.clone()` at 100:28
+

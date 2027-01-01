@@ -1,0 +1,19 @@
+extern "user32" {
+    fn MessageBoxW(owner: Ptr[u8], text: str) -> i32
+    fn GetTickCount() -> u32
+}
+
+extern struct Bad {
+    name: str
+}
+
+fn safe() {
+}
+
+fn main() {
+    let ticks = GetTickCount()
+    unsafe safe()
+    let numbers = [1, 2]
+    let p = numbers.ptr()
+    let first = p.read()
+}

@@ -1,0 +1,33 @@
+// find <word> <file>: prints the lines of a file that contain a word.
+
+use std.env
+use std.fs
+
+fn find(word: str, path: str) -> Result[int, fs.Error] {
+    let text = fs.read_text(path)?
+    var number = 0
+    var hits = 0
+    for line in text.lines() {
+        number += 1
+        if line.contains(word) {
+            hits += 1
+            print("{number}: {line}")
+        }
+    }
+    return ok(hits)
+}
+
+fn main() {
+    let args = env.args()
+    if args.len() != 2 {
+        eprint("usage: find <word> <file>")
+        env.exit(2)
+    }
+    match find(args[0], args[1]) {
+        ok(hits) => print("{hits} matching lines")
+        err(e) => {
+            eprint("cannot read {args[1]}: {e}")
+            env.exit(1)
+        }
+    }
+}

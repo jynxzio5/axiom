@@ -1,0 +1,7 @@
+sum 3
+failed: bad number: "x" is not a number
+failed: 500 is too big
+4 -1
+negative: -1
+second
+many (7)

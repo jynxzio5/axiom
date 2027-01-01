@@ -1,0 +1,25 @@
+struct Node {
+    name: str
+    next: Option[Id[Node]]
+}
+
+fn main() {
+    var nodes = Pool[Node]()
+    let a = nodes.add(Node(name: "a", next: none))
+    let b = nodes.add(Node(name: "b", next: some(a)))
+    nodes[a].next = some(b)
+    var at = a
+    for _ in 0..5 {
+        print(nodes[at].name)
+        match nodes[at].next {
+            some(id) => {
+                at = id
+            }
+            none => break
+        }
+    }
+    let gone = nodes.remove(b)
+    print("{gone.name} {nodes.len()} {nodes.contains(b)} {nodes.contains(a)}")
+    let c = nodes.add(Node(name: "c", next: none))
+    print("{nodes[c].name} {nodes.contains(b)} {nodes.ids().len()}")
+}

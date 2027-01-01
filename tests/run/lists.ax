@@ -1,0 +1,70 @@
+struct User {
+    name: str
+    age: int
+}
+
+fn age_of(user: User) -> int {
+    return user.age
+}
+
+fn name_of(user: User) -> str {
+    return user.name.clone()
+}
+
+fn middle(xs: List[int]) -> List[int] from xs {
+    return xs[1..xs.len() - 1]
+}
+
+fn names(users: List[User]) -> str {
+    var out = List[str]()
+    for user in users {
+        out.push(user.name.clone())
+    }
+    return out.join(" ")
+}
+
+fn main() {
+    var xs = [5, 3, 9, 1]
+    xs.push(7)
+    xs.sort()
+    print("{xs} {xs.len()} {xs.contains(9)} {middle(xs)}")
+    xs[0] = 100
+    xs[1] += 1
+    xs.insert(1, 50)
+    let gone = xs.remove(2)
+    print("{xs} {gone}")
+    let last = xs.pop().unwrap_or(0)
+    print("{last}")
+    xs.reverse()
+    xs.swap(0, 1)
+    print("{xs} {xs.get(99) == none} {xs.get(0) == some(50)}")
+    var users = [User(name: "Cy", age: 41), User(name: "Al", age: 30), User(name: "Bo", age: 35)]
+    users.sort_by(age_of)
+    print(names(users))
+    users.sort_by(name_of)
+    print(names(users))
+    var grid = List[List[int]]()
+    for y in 0..3 {
+        var row = List[int]()
+        for x in 0..3 {
+            row.push(x * y)
+        }
+        grid.push(row)
+    }
+    grid[1][1] = 42
+    print("{grid}")
+    var kept = List[str]()
+    for user in own users {
+        if user.age > 32 {
+            kept.push(user.name.clone())
+        }
+    }
+    print("{kept}")
+    xs.clear()
+    print("{xs}")
+    var many = List[str]()
+    for i in 0..1000 {
+        many.push("item {i}")
+    }
+    print("{many.len()} {many[999]}")
+}

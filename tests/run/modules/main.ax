@@ -1,0 +1,21 @@
+use counter
+use net.http
+use net.parts as net_parts
+use other.parts
+
+const SIZE = 2 * counter.STEP
+
+fn main() {
+    var c = counter.new(5)
+    c.step()
+    c.step()
+    print("{c.value()} {SIZE}")
+    print(http.get("a.b/c"))
+    print("{net_parts.NAME} {parts.NAME}")
+    let kind = counter.Kind.Up(3)
+    match kind {
+        counter.Kind.Up(n) => print("up {n}")
+        counter.Kind.Down => print("down")
+    }
+    print("{counter.describe(kind)}")
+}

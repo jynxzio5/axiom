@@ -1,0 +1,110 @@
+// A generic heap, an interface with two types, and a dispatcher of events in time order.
+
+struct Heap[T: Order] {
+    items: List[T]
+
+    fn push(mut self, own item: T) {
+        self.items.push(item)
+        var i = self.items.len() - 1
+        while i > 0 {
+            let parent = (i - 1) / 2
+            if self.items[i] >= self.items[parent] {
+                return
+            }
+            self.items.swap(i, parent)
+            i = parent
+        }
+    }
+
+    fn pop(mut self) -> Option[T] {
+        if self.items.len() == 0 {
+            return none
+        }
+        let last = self.items.len() - 1
+        self.items.swap(0, last)
+        let top = self.items.pop()
+        var i = 0
+        while true {
+            var smallest = i
+            for child in [i * 2 + 1, i * 2 + 2] {
+                if child < self.items.len() and self.items[child] < self.items[smallest] {
+                    smallest = child
+                }
+            }
+            if smallest == i {
+                return top
+            }
+            self.items.swap(i, smallest)
+            i = smallest
+        }
+    }
+}
+
+interface Shape {
+    fn area(self) -> float
+    fn name(self) -> str
+}
+
+struct Circle: Shape {
+    radius: float
+
+    fn area(self) -> float {
+        return 3.14159 * self.radius * self.radius
+    }
+
+    fn name(self) -> str {
+        return "circle"
+    }
+}
+
+struct Box: Shape {
+    width: float
+    height: float
+
+    fn area(self) -> float {
+        return self.width * self.height
+    }
+
+    fn name(self) -> str {
+        return "box"
+    }
+}
+
+fn describe[S: Shape](shape: S) -> str {
+    return "{shape.name()} of {shape.area().fixed(1)}"
+}
+
+fn largest[T: Order](items: List[T]) -> Option[T] from items {
+    if items.len() == 0 {
+        return none
+    }
+    var best = 0
+    for i in 1..items.len() {
+        if items[i] > items[best] {
+            best = i
+        }
+    }
+    return some(items[best])
+}
+
+fn main() {
+    var heap = Heap[int](items: List[int]())
+    for n in [5, 3, 9, 1, 7, 3] {
+        heap.push(n)
+    }
+    var sorted = List[int]()
+    while true {
+        match heap.pop() {
+            some(n) => sorted.push(n)
+            none => break
+        }
+    }
+    print("{sorted}")
+    print(describe(Circle(radius: 2.0)))
+    print(describe(Box(width: 2.0, height: 3.5)))
+    let words = ["pear", "zebra", "apple"]
+    match largest(words) {
+        some(word) => print("largest: {word}")
+        none => print("nothing")
+    }
+}

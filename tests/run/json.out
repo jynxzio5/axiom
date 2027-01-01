@@ -1,0 +1,10 @@
+{
+  "a": [1.0, 2.5, true],
+  "b": {
+    "c": null,
+    "d": "hi"
+  }
+}
+error: expected , at 5, found 
+error: expected : at 5, found 1
+error: expected null at 3

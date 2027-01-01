@@ -1,0 +1,46 @@
+enum Color {
+    Red
+    Green
+    Mixed(int, bool)
+}
+
+fn name(color: Color) -> str {
+    return match color {
+        Color.Red => "red"
+        Color.Mixed(_, true) => "mixed"
+    }
+}
+
+fn main() {
+    let wrong = Color.Gren
+    let color = Color.Green
+    match color {
+        Red => print("r")
+        Color.Green => print("g")
+        _ => print("other")
+        Color.Mixed(a, b) => print("never")
+    }
+    match some(5) {
+        some(0) => print("zero")
+        none => print("none")
+    }
+    match "text" {
+        "a" => print("a")
+    }
+    match color {
+        Color.Red(x) => print("r")
+        Color.Mixed(x) => print("m")
+        5 => print("5")
+        _ => print("other")
+    }
+    let x = match true {
+        true => 1
+        false => "no"
+    }
+    let y = match true {
+        true => 1
+        false => {
+            print("no value")
+        }
+    }
+}

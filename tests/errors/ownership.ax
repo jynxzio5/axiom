@@ -1,0 +1,103 @@
+struct User {
+    name: str
+}
+
+fn take(own user: User) {
+}
+
+fn change(mut xs: List[str]) {
+    xs.push("x")
+}
+
+fn pick(a: str, b: str) -> str from a {
+    if a.len() > 3 {
+        return b
+    }
+    return "{a}!"
+}
+
+fn first(xs: List[str]) -> str from xs {
+    return xs[0]
+}
+
+fn give(user: User) -> User {
+    return user
+}
+
+fn rename(user: User) {
+    user.name = "x"
+}
+
+fn show(user: User, own name: str) {
+}
+
+fn moves() {
+    let user = User(name: "Ada")
+    take(user)
+    print(user.name)
+
+    let friend = User(name: "Bo")
+    for i in 0..2 {
+        take(friend)
+    }
+
+    let other = User(name: "Cy")
+    if other.name == "Cy" {
+        take(other)
+    }
+    take(other)
+
+    let both = User(name: "Di")
+    show(both, both.name.clone())
+    let same = both
+    print(both.name)
+}
+
+fn borrows() {
+    var xs = ["a", "b"]
+    let head = first(xs)
+    xs.push("c")
+    print(head)
+
+    for x in xs {
+        xs.push(x.clone())
+    }
+
+    let lost = first(["q"])
+    print(lost)
+
+    let kept = xs[0]
+    xs[0] = "new"
+    print(kept)
+
+    let fine = xs[0]
+    print(fine)
+    xs[0] = "newer"
+}
+
+fn main() {
+    var xs = ["a", "b"]
+    let fixed = ["a"]
+    fixed.push("b")
+    change(xs)
+    change(mut fixed)
+    let user = User(name: "Ada")
+    print(mut user.name)
+    let kept = xs[0]
+    take(User(name: kept))
+}
+
+fn longer(a: str, b: str) -> str from a {
+    if a.len() > b.len() {
+        return a
+    }
+    return b
+}
+
+fn cases(choice: int, list: List[str]) {
+    print(match choice {
+        1 => first(list)
+        2 => first(["new"])
+        _ => "other"
+    })
+}

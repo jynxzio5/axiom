@@ -1,0 +1,15 @@
+use std.io
+
+fn main() {
+    var count = 0
+    while true {
+        match io.read_line() {
+            some(line) => {
+                count += 1
+                print("{count}: [{line}]")
+            }
+            none => break
+        }
+    }
+    print("end")
+}

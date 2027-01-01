@@ -1,0 +1,30 @@
+error[c-type] c_calls.ax:2:42-2:44
+    fn MessageBoxW(owner: Ptr[u8], text: str) -> i32
+                                         ^^^
+wrong: C has no type like `str`
+fix: use `Ptr[u8]` and pass `text.to_c()`, or `Ptr[u16]` and `text.to_c16()` for Windows functions that end in W
+
+error[c-type] c_calls.ax:7:11-7:13
+    name: str
+          ^^^
+wrong: C has no type like `str`
+fix: use `Ptr[u8]` and pass `text.to_c()`, or `Ptr[u16]` and `text.to_c16()` for Windows functions that end in W
+
+error[unsafe] c_calls.ax:14:17-14:30
+    let ticks = GetTickCount()
+                ^^^^^^^^^^^^^^
+wrong: the compiler can't check a C function, so this call has to be marked
+fix: insert `unsafe ` at 14:17
+
+error[unsafe] c_calls.ax:15:12-15:17
+    unsafe safe()
+           ^^^^^^
+wrong: `unsafe` is only for calls to C and for reading or writing through a `Ptr`
+fix: delete 15:5-15:11
+
+error[unsafe] c_calls.ax:18:17-18:24
+    let first = p.read()
+                ^^^^^^^^
+wrong: the compiler can't check what a `Ptr` points to, so this call has to be marked
+fix: insert `unsafe ` at 18:17
+

@@ -1,0 +1,14 @@
+text 1 [text 2, good 1, text 3]
+negative -1
+text 4text 5good 1 failed
+1 0
+b none
+9
+4 true 3 children text 3
+4
+text 8-0-1-2+text 9
+text 0 one text 2! true false
+[[text 5], [text 6]]
+true
+[text 4] true
+text 3 new false

@@ -1,0 +1,76 @@
+// Conway's Game of Life on a small board whose edges are connected.
+
+struct Board {
+    width: int
+    height: int
+    cells: List[bool]
+
+    fn alive(self, x: int, y: int) -> bool {
+        let column = (x + self.width) % self.width
+        let row = (y + self.height) % self.height
+        return self.cells[row * self.width + column]
+    }
+
+    fn neighbours(self, x: int, y: int) -> int {
+        var count = 0
+        for dy in -1..2 {
+            for dx in -1..2 {
+                if (dx != 0 or dy != 0) and self.alive(x + dx, y + dy) {
+                    count += 1
+                }
+            }
+        }
+        return count
+    }
+
+    fn next(self) -> Board {
+        var cells = List[bool]()
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let count = self.neighbours(x, y)
+                cells.push(count == 3 or (count == 2 and self.alive(x, y)))
+            }
+        }
+        return Board(width: self.width, height: self.height, cells: cells)
+    }
+
+    fn draw(self) {
+        for y in 0..self.height {
+            var line = ""
+            for x in 0..self.width {
+                let cell = match self.alive(x, y) {
+                    true => "#"
+                    false => "."
+                }
+                line = "{line}{cell}"
+            }
+            print(line)
+        }
+    }
+}
+
+fn read_board(rows: List[str]) -> Board {
+    var cells = List[bool]()
+    for row in rows {
+        for c in row.chars() {
+            cells.push(c == "#")
+        }
+    }
+    return Board(width: rows[0].len(), height: rows.len(), cells: cells)
+}
+
+fn main() {
+    var board = read_board([
+        ".#......",
+        "..#.....",
+        "###.....",
+        "........",
+        "........",
+        "........",
+    ])
+    for step in 0..3 {
+        print("step {step}")
+        board.draw()
+        board = board.next()
+    }
+}

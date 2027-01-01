@@ -1,0 +1,79 @@
+// Structs of numbers are copied, and a copy never sees later changes.
+
+struct Vec {
+    x: float
+    y: float
+
+    fn add(mut self, other: Vec) {
+        self.x += other.x
+        self.y += other.y
+    }
+
+    fn scaled(self, by: float) -> Vec {
+        return Vec(x: self.x * by, y: self.y * by)
+    }
+}
+
+struct Ball {
+    at: Vec
+    speed: Vec
+    alive: bool
+    size: u8
+}
+
+enum State {
+    Still
+    Moving(Vec, int)
+}
+
+fn change(mut v: Vec) -> Vec {
+    v.x = 100.0
+    return v
+}
+
+fn both(before: Vec, mut after: Vec) -> float {
+    after.x = 7.0
+    return before.x
+}
+
+fn main() {
+    var a = Vec(x: 1.0, y: 2.0)
+    let b = a
+    a.add(a)
+    print("{a.x} {a.y} {b.x} {b.y}")
+    a.add(b)
+    print("{a.x} {both(a, mut a)} {a.x}")
+    print("{b == change(mut a)} {a.x}")
+    var ball = Ball(at: a, speed: b.scaled(2.0), alive: true, size: 255)
+    for _ in 0..3 {
+        ball.at.add(ball.speed)
+    }
+    print("{ball.at.x} {ball.at.y} {ball.alive} {ball.size}")
+    var balls = [ball, ball]
+    balls[1].at.x = 0.0
+    print("{balls[0].at.x} {balls[1].at.x} {ball.at.x}")
+    var state = State.Still
+    for i in 0..3 {
+        match state {
+            State.Still => {
+                state = State.Moving(b, i)
+            }
+            State.Moving(speed, since) => {
+                state = State.Moving(speed.scaled(10.0), since + i)
+                print("{speed.x} {since}")
+            }
+        }
+    }
+    print("{state == State.Moving(Vec(x: 100.0, y: 200.0), 3)}")
+    let point = some(b)
+    match point {
+        some(p) => print("{p.y}")
+        none => print("none")
+    }
+    let small = [u8(1), 2, 255]
+    var sum = 0
+    for n in small {
+        sum += int(n)
+    }
+    print("{small} {sum} {i16(-5)} {f32(0.1)} {u64(7)}")
+}

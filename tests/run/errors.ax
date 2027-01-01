@@ -1,0 +1,73 @@
+enum AppError: Show {
+    BadNumber(ParseError)
+    TooBig(int)
+
+    fn show(self) -> str {
+        return match self {
+            AppError.BadNumber(e) => "bad number: {e}"
+            AppError.TooBig(n) => "{n} is too big"
+        }
+    }
+}
+
+fn read(text: str) -> Result[int, AppError] {
+    let n = text.parse_int().map_err(AppError.BadNumber)?
+    if n > 100 {
+        return err(AppError.TooBig(n))
+    }
+    return ok(n)
+}
+
+fn add(a: str, b: str) -> Result[int, AppError] {
+    return ok(read(a)? + read(b)?)
+}
+
+fn first_long(words: List[str]) -> Option[str] from words {
+    for word in words {
+        if word.len() > 3 {
+            return some(word)
+        }
+    }
+    return none
+}
+
+fn length_of_first_long(words: List[str]) -> Option[int] {
+    return some(first_long(words)?.len())
+}
+
+fn check(n: int) -> Result[Unit, str] {
+    if n < 0 {
+        return err("negative: {n}")
+    }
+    return ok()
+}
+
+fn report(a: str, b: str) {
+    match add(a, b) {
+        ok(sum) => print("sum {sum}")
+        err(e) => print("failed: {e}")
+    }
+}
+
+fn main() {
+    report("1", "2")
+    report("1", "x")
+    report("500", "x")
+    print("{length_of_first_long(["a", "bbbb"]).unwrap_or(0)} {length_of_first_long(["a"]).unwrap_or(-1)}")
+    match check(-1) {
+        ok(_) => print("fine")
+        err(message) => print(message)
+    }
+    let word = match "b" {
+        "a" => "first"
+        "b" => "second"
+        _ => "other"
+    }
+    print(word)
+    let size = match 7 {
+        0 => "zero"
+        1 => "one"
+        n => "many ({n})"
+    }
+    print(size)
+}

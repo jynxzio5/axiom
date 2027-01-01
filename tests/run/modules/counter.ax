@@ -1,0 +1,29 @@
+pub const STEP = 2
+
+pub enum Kind {
+    Up(int)
+    Down
+}
+
+pub struct Counter {
+    count: int
+
+    pub fn step(mut self) {
+        self.count += STEP
+    }
+
+    pub fn value(self) -> int {
+        return self.count
+    }
+}
+
+pub fn new(start: int) -> Counter {
+    return Counter(count: start)
+}
+
+pub fn describe(kind: Kind) -> str {
+    return match kind {
+        Kind.Up(n) => "up by {n}"
+        Kind.Down => "down"
+    }
+}

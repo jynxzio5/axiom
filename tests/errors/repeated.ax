@@ -1,0 +1,20 @@
+// One missing word leads to several mistakes; each fix is shown once.
+
+fn fill(out: List[int]) {
+    out.push(1)
+    out.push(2)
+    out.push(3)
+}
+
+fn more(out: mut List[int], extra: own str) -> str {
+    out.push(4)
+    return extra
+}
+
+fn main() {
+    let xs = List[int]()
+    xs.push(0)
+    xs.push(1)
+    fill(xs)
+    print("{xs.len()}")
+}

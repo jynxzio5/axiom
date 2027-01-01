@@ -1,0 +1,42 @@
+error[interface] interfaces.ax:6:16-6:19
+struct Square: Area {
+               ^^^^
+wrong: `Square` names `Area` but has no method `scale`
+fix: add `fn scale(mut self, by: float) { ... }` to `Square`
+
+error[interface] interfaces.ax:9:8-9:11
+    fn area(self) -> int {
+       ^^^^
+wrong: `area` is not written as `Area` asks for
+fix: write its signature as `fn area(self) -> float`
+
+error[recursive-type] interfaces.ax:16:5-16:8
+    left: Tree
+    ^^^^
+wrong: `Tree` contains itself, so it would be endlessly large
+fix: keep the values in a `Pool[Tree]` and link them with `Id[Tree]`, or use a `List[Tree]` for children
+
+error[unknown-name] interfaces.ax:23:21-23:24
+        sum += item.size()
+                    ^^^^
+wrong: a `T` has no method `size`
+fix: use one of its methods: area, scale
+
+error[type-mismatch] interfaces.ax:29:12-29:16
+    return a > b
+           ^^^^^
+wrong: a `T` has no order, so `>` can't compare it
+fix: ask for it where `T` is declared: `[T: Order]`
+
+error[interface] interfaces.ax:33:13-33:25
+    print("{total([1, 2])}")
+            ^^^^^^^^^^^^^
+wrong: `T` must support `Area`, but `int` doesn't
+fix: use a type that supports `Area`
+
+error[interface] interfaces.ax:35:5-35:16
+    users.sort()
+    ^^^^^^^^^^^^
+wrong: `sort` needs items that support `Order`, but `Square` doesn't
+fix: sort by a number or text of each item: `xs.sort_by(key)`, where `key` is a function that takes an item and returns it
+

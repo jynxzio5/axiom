@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "../runtime"]
+
+[workspace.package]
+version = "0.1.0-alpha"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+axiom_diagnostics = { path = "crates/axiom_diagnostics" }
+axiom_lexer = { path = "crates/axiom_lexer" }
+axiom_ast = { path = "crates/axiom_ast" }
+axiom_parser = { path = "crates/axiom_parser" }
+axiom_check = { path = "crates/axiom_check" }
+axiom_codegen = { path = "crates/axiom_codegen" }
+
+[workspace.lints.rust]
+unused_must_use = "deny"
+
+# The compiler runs large trees recursively, so tests run it optimised too.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+# Linked into every Axiom program, so it is fast and small even in a debug build of the compiler.
+[profile.dev.package.axiom_runtime]
+opt-level = 3
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"

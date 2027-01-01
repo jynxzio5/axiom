@@ -1,0 +1,23 @@
+// Shows a window through the Windows library user32, and says which button was pressed.
+
+extern struct Window {}  // only Windows knows what is inside
+
+extern "user32" {
+    fn MessageBoxW(owner: Option[Ptr[Window]], text: Ptr[u16], title: Ptr[u16], kind: u32) -> i32
+}
+
+const YES_NO = u32(4)
+const YES = i32(6)
+
+fn ask(question: str) -> bool {
+    let text = question.to_c16()
+    let title = "Axiom".to_c16()
+    return unsafe MessageBoxW(none, text.ptr(), title.ptr(), YES_NO) == YES
+}
+
+fn main() {
+    match ask("Do you like it?") {
+        true => print("yes")
+        false => print("no")
+    }
+}

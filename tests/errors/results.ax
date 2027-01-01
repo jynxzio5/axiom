@@ -1,0 +1,42 @@
+enum AppError {
+    Number(ParseError)
+    Other
+}
+
+fn read(text: str) -> Result[int, AppError] {
+    let n = text.parse_int()?
+    let m = text.parse_int()
+    return n
+}
+
+fn plain(text: str) -> int {
+    let n = text.parse_int()?
+    return n
+}
+
+fn forgotten(x: int) -> int {
+    if x > 1 {
+        return 1
+    }
+}
+
+fn implicit(x: int) -> int {
+    x + 1
+}
+
+fn endless() -> int {
+    while true {
+    }
+}
+
+fn main() {
+    read("5")
+    let n = read("5")
+    print("{n}")
+    let sum = read("5") + 1
+    let value = read("5")?
+    while true {
+        print("x")
+    }
+    print("never")
+}

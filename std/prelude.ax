@@ -1,0 +1,358 @@
+// The names every Axiom program has without a `use`.
+
+// A type that can stand in a text: "{value}".
+pub interface Show {
+    fn show(self) -> str
+}
+
+// Types that `<` and `sort` work on: numbers and texts.
+pub interface Order {
+}
+
+pub enum Option[T] {
+    some(T)
+    none
+
+    // The value, or `fallback` when there is none.
+    pub fn unwrap_or(own self, own fallback: T) -> T {
+        match own self {
+            some(value) => return value
+            none => return fallback
+        }
+    }
+
+    // The value; stops the program with `message` when there is none.
+    pub fn expect(own self, message: str) -> T {
+        match own self {
+            some(value) => return value
+            none => panic(message)
+        }
+    }
+
+    pub fn ok_or[E](own self, own error: E) -> Result[T, E] {
+        match own self {
+            some(value) => return ok(value)
+            none => return err(error)
+        }
+    }
+}
+
+pub enum Result[T, E] {
+    ok(T)
+    err(E)
+
+    pub fn unwrap_or(own self, own fallback: T) -> T {
+        match own self {
+            ok(value) => return value
+            err(_) => return fallback
+        }
+    }
+
+    pub fn expect(own self, message: str) -> T {
+        match own self {
+            ok(value) => return value
+            err(_) => panic(message)
+        }
+    }
+
+    // The value without the reason why there may be none.
+    pub fn ok(own self) -> Option[T] {
+        match own self {
+            ok(value) => return some(value)
+            err(_) => return none
+        }
+    }
+
+    // The same result with its error turned into another one.
+    pub fn map_err[F](own self, change: fn(own E) -> F) -> Result[T, F] {
+        match own self {
+            ok(value) => return ok(value)
+            err(error) => return err(change(error))
+        }
+    }
+}
+
+// Why a text is not a number.
+pub enum ParseError: Show {
+    Empty
+    Invalid(str)
+    TooLarge(str)
+
+    pub fn show(self) -> str {
+        return match self {
+            ParseError.Empty => "the text is empty"
+            ParseError.Invalid(text) => "\"{text}\" is not a number"
+            ParseError.TooLarge(text) => "{text} is too large"
+        }
+    }
+}
+
+pub builtin fn print(text: str)
+pub builtin fn eprint(text: str)
+pub builtin fn panic(message: str) -> Never
+
+builtin fn read_int(text: str, mut value: int) -> int
+builtin fn read_float(text: str, mut value: float) -> int
+
+fn parse_error(code: int, text: str) -> ParseError {
+    return match code {
+        1 => ParseError.Empty
+        2 => ParseError.Invalid(text.clone())
+        _ => ParseError.TooLarge(text.clone())
+    }
+}
+
+builtin str: Show, Order {
+    // Length in bytes, the same positions as in `text[0..3]`.
+    pub fn len(self) -> int
+    pub fn contains(self, part: str) -> bool
+    pub fn starts_with(self, part: str) -> bool
+    pub fn ends_with(self, part: str) -> bool
+    fn position(self, part: str) -> int
+    pub fn trim(self) -> str from self
+    pub fn to_upper(self) -> str
+    pub fn to_lower(self) -> str
+    pub fn replace(self, old: str, new: str) -> str
+    pub fn repeat(self, times: int) -> str
+    pub fn split(self, separator: str) -> List[str]
+    pub fn lines(self) -> List[str]
+    pub fn chars(self) -> List[str]
+    pub fn bytes(self) -> List[u8]
+    pub fn to_c(self) -> List[u8]
+    pub fn to_c16(self) -> List[u16]
+
+    // Where `part` starts for the first time.
+    pub fn find(self, part: str) -> Option[int] {
+        let at = self.position(part)
+        if at < 0 {
+            return none
+        }
+        return some(at)
+    }
+
+    pub fn parse_int(self) -> Result[int, ParseError] {
+        var value = 0
+        let code = read_int(self, mut value)
+        if code != 0 {
+            return err(parse_error(code, self))
+        }
+        return ok(value)
+    }
+
+    pub fn parse_float(self) -> Result[float, ParseError] {
+        var value = 0.0
+        let code = read_float(self, mut value)
+        if code != 0 {
+            return err(parse_error(code, self))
+        }
+        return ok(value)
+    }
+}
+
+builtin bool: Show {
+}
+
+builtin int: Show, Order {
+    pub fn abs(self) -> int {
+        if self < 0 {
+            return -self
+        }
+        return self
+    }
+
+    pub fn min(self, other: int) -> int {
+        if other < self {
+            return other
+        }
+        return self
+    }
+
+    pub fn max(self, other: int) -> int {
+        if other > self {
+            return other
+        }
+        return self
+    }
+
+    pub fn pow(self, exponent: int) -> int {
+        if exponent < 0 {
+            panic("the exponent {exponent} is negative; use float for that")
+        }
+        var result = 1
+        for _step in 0..exponent {
+            result *= self
+        }
+        return result
+    }
+}
+
+builtin float: Show, Order {
+    pub fn sqrt(self) -> float
+    pub fn floor(self) -> float
+    pub fn ceil(self) -> float
+    pub fn round(self) -> float
+    pub fn pow(self, exponent: float) -> float
+    pub fn exp(self) -> float
+    pub fn ln(self) -> float
+    pub fn sin(self) -> float
+    pub fn cos(self) -> float
+    pub fn tan(self) -> float
+    pub fn atan2(self, x: float) -> float
+    pub fn is_nan(self) -> bool
+    // The number with this many digits after the point.
+    pub fn fixed(self, digits: int) -> str
+
+    pub fn abs(self) -> float {
+        if self < 0.0 {
+            return -self
+        }
+        return self
+    }
+
+    pub fn min(self, other: float) -> float {
+        if other < self {
+            return other
+        }
+        return self
+    }
+
+    pub fn max(self, other: float) -> float {
+        if other > self {
+            return other
+        }
+        return self
+    }
+}
+
+builtin i8: Show, Order {
+}
+builtin i16: Show, Order {
+}
+builtin i32: Show, Order {
+}
+builtin u8: Show, Order {
+}
+builtin u16: Show, Order {
+}
+builtin u32: Show, Order {
+}
+builtin u64: Show, Order {
+}
+builtin f32: Show, Order {
+}
+
+builtin List[T]: Show {
+    pub fn len(self) -> int
+    pub fn push(mut self, own item: T)
+    pub fn pop(mut self) -> Option[T]
+    pub fn insert(mut self, index: int, own item: T)
+    pub fn remove(mut self, index: int) -> T
+    pub fn clear(mut self)
+    pub fn swap(mut self, a: int, b: int)
+    pub fn ptr(self) -> Ptr[T]
+    fn arrange(mut self, order: List[int])
+
+    // The item at `index`, or `none` when the list is shorter.
+    pub fn get(self, index: int) -> Option[T] from self {
+        if index < 0 or index >= self.len() {
+            return none
+        }
+        return some(self[index])
+    }
+
+    pub fn contains(self, item: T) -> bool {
+        for x in self {
+            if x == item {
+                return true
+            }
+        }
+        return false
+    }
+
+    pub fn reverse(mut self) {
+        let last = self.len() - 1
+        for i in 0..self.len() / 2 {
+            self.swap(i, last - i)
+        }
+    }
+
+    // Smallest first; equal items keep their order.
+    pub fn sort(mut self) {
+        let order = sorted_order(self)
+        self.arrange(order)
+    }
+
+    // Sorted by what `key` returns for each item, such as a function that returns a user's age.
+    pub fn sort_by[K: Order](mut self, key: fn(T) -> K) {
+        var keys = List[K]()
+        for item in self {
+            keys.push(key(item))
+        }
+        let order = sorted_order(keys)
+        self.arrange(order)
+    }
+
+    // The items as one text with `separator` between them.
+    pub fn join(self, separator: str) -> str {
+        var parts = List[str]()
+        for item in self {
+            parts.push("{item}")
+        }
+        return join_texts(parts, separator)
+    }
+}
+
+builtin fn join_texts(parts: List[str], separator: str) -> str
+
+// The positions of `keys` from the smallest key to the largest (merge sort).
+fn sorted_order[K: Order](keys: List[K]) -> List[int] {
+    let count = keys.len()
+    var order = List[int]()
+    var merged = List[int]()
+    for i in 0..count {
+        order.push(i)
+        merged.push(i)
+    }
+    var width = 1
+    while width < count {
+        var start = 0
+        while start < count {
+            let middle = (start + width).min(count)
+            let end = (middle + width).min(count)
+            var left = start
+            var right = middle
+            for at in start..end {
+                if left < middle and (right >= end or not (keys[order[right]] < keys[order[left]])) {
+                    merged[at] = order[left]
+                    left += 1
+                } else {
+                    merged[at] = order[right]
+                    right += 1
+                }
+            }
+            start = end
+        }
+        for i in 0..count {
+            order[i] = merged[i]
+        }
+        width *= 2
+    }
+    return order
+}
+
+// Values that link to each other live in a pool; an `Id` stays valid until its value is removed.
+builtin Pool[T] {
+    pub fn len(self) -> int
+    pub fn add(mut self, own item: T) -> Id[T]
+    pub fn contains(self, id: Id[T]) -> bool
+    pub fn remove(mut self, id: Id[T]) -> T
+    pub fn ids(self) -> List[Id[T]]
+}
+
+builtin Ptr[T] {
+    pub fn read(self) -> T
+    pub fn write(self, own value: T)
+    // The pointer this many items further on.
+    pub fn offset(self, items: int) -> Ptr[T]
+    pub fn address(self) -> u64
+}

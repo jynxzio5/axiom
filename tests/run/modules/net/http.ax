@@ -1,0 +1,6 @@
+use net.parts
+
+pub fn get(url: str) -> str {
+    let split = parts.split(url)
+    return "GET {split.path} from {split.host}"
+}

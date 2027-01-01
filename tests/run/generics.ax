@@ -1,0 +1,161 @@
+interface Shape {
+    fn area(self) -> float
+    fn grow(mut self, by: float)
+}
+
+struct Square: Shape, Show {
+    side: float
+
+    fn area(self) -> float {
+        return self.side * self.side
+    }
+
+    fn grow(mut self, by: float) {
+        self.side *= by
+    }
+
+    fn show(self) -> str {
+        return "square {self.side}"
+    }
+}
+
+enum Any: Shape {
+    One(Square)
+    Nothing
+
+    fn area(self) -> float {
+        return match self {
+            Any.One(square) => square.area()
+            Any.Nothing => 0.0
+        }
+    }
+
+    fn grow(mut self, by: float) {
+        match self {
+            Any.One(square) => {
+                var bigger = square
+                bigger.grow(by)
+                self = Any.One(bigger)
+            }
+            Any.Nothing => {
+            }
+        }
+    }
+}
+
+struct Stack[T] {
+    items: List[T]
+
+    fn push(mut self, own item: T) {
+        self.items.push(item)
+    }
+
+    fn pop(mut self) -> Option[T] {
+        return self.items.pop()
+    }
+
+    fn top(self) -> Option[T] from self {
+        return self.items.get(self.items.len() - 1)
+    }
+}
+
+fn total[T: Shape](shapes: List[T]) -> float {
+    var sum = 0.0
+    for shape in shapes {
+        sum += shape.area()
+    }
+    return sum
+}
+
+fn grow_all[T: Shape](mut shapes: List[T], by: float) {
+    for i in 0..shapes.len() {
+        shapes[i].grow(by)
+    }
+}
+
+fn largest[T: Order](items: List[T]) -> T from items {
+    var best = 0
+    for i in 1..items.len() {
+        if items[i] > items[best] {
+            best = i
+        }
+    }
+    return items[best]
+}
+
+fn keep[T](items: List[T], good: fn(T) -> bool) -> List[T] {
+    var kept = List[T]()
+    for item in items {
+        if good(item) {
+            kept.push(item.clone())
+        }
+    }
+    return kept
+}
+
+fn convert[A, B](items: List[A], change: fn(A) -> B) -> List[B] {
+    var out = List[B]()
+    for item in items {
+        out.push(change(item))
+    }
+    return out
+}
+
+fn is_even(n: int) -> bool {
+    return n % 2 == 0
+}
+
+fn double(n: int) -> str {
+    return "<{n * 2}>"
+}
+
+fn long(word: str) -> bool {
+    return word.len() > 2
+}
+
+fn swap_ends[T](mut items: List[T]) {
+    if items.len() > 1 {
+        items.swap(0, items.len() - 1)
+    }
+}
+
+fn main() {
+    var squares = [Square(side: 1.0), Square(side: 2.0)]
+    print("{total(squares)}")
+    grow_all(mut squares, 2.0)
+    print("{squares} {total(squares)}")
+    var all = [Any.One(Square(side: 3.0)), Any.Nothing]
+    grow_all(mut all, 0.5)
+    print("{total(all)}")
+    var stack = Stack(items: List[str]())
+    stack.push("a")
+    stack.push("b")
+    match stack.top() {
+        some(top) => print("top {top}")
+        none => print("empty")
+    }
+    print("{stack.pop().unwrap_or("?")} {stack.pop().unwrap_or("?")} {stack.pop().unwrap_or("?")}")
+    print("{largest([3, 9, 2])} {largest(["pear", "apple", "zoo", "fig"])} {largest([1.5, 0.5])}")
+    print("{keep([1, 2, 3, 4], is_even)} {keep(["a", "abc", "abcd"], long)}")
+    print("{convert([1, 2, 3], double)} {convert(["a", "bcd"], long)}")
+    var words = ["x", "y", "z"]
+    swap_ends(mut words)
+    print("{words}")
+    let parse = "12,x,30".split(",")
+    for part in parse {
+        print("{part.parse_int().map_err(describe).unwrap_or(-1)}")
+    }
+    var people = ["Cyrus", "Al", "Bea", "Di"]
+    people.sort_by(length)
+    print("{people}")
+    people.sort()
+    print("{people} {people.join("+")}")
+}
+
+fn length(word: str) -> int {
+    return word.len()
+}
+
+fn describe(own e: ParseError) -> str {
+    return "{e}"
+}

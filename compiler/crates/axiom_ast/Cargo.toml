@@ -1,0 +1,12 @@
+[package]
+name = "axiom_ast"
+description = "Axiom syntax tree"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axiom_diagnostics.workspace = true

@@ -1,0 +1,67 @@
+// What programmers write out of habit from other languages.
+import std.env
+use std.fs;
+
+# a comment
+struct User {
+    name: string,
+    age: int = 5
+}
+
+impl User {
+    fn new(name: str) -> User {
+        return User { name: name, age: 0 }
+    }
+}
+
+fn add(a: int, b: int): int {
+    a + b
+}
+
+pub fn main() -> void {
+    let x: int = 5;
+    let mut y = 6
+    x++
+    y = y + 1
+    if (x == 5 && y > 3 || !done) {
+        print('hello')
+    }
+    let big = if x > 3 { 1 } else { 2 }
+    for (let i = 0; i < 3; i++) {
+    }
+    for i in range(3) {
+    }
+    for i, name in ["a", "b"] {
+    }
+    let names = ["a", "b"].map(|n| n.len())
+    let n = names.length
+    let m = len(names)
+    let u = new User("Ada", 3)
+    let s = f"hi {x}"
+    let t = `hi ${x}`
+    let v = x ? 1 : 2
+    let w = null
+    let z = x as float
+    let k = &x
+    let r = x == 5 ? "a" : "b"
+    while let some(q) = names.pop() {
+    }
+    try {
+        panic!("no")
+    } catch (e) {
+    }
+    match x {
+        1 -> print("one")
+        2 | 3 => print("few")
+        _ if x > 5 => print("many")
+        _ => {}
+    }
+    var l: List[int] = []
+    print("a" + str(x))
+    let c = 'c'
+    assert(x == 5)
+    switch x {
+    }
+    const Q = 5
+    return 0
+}

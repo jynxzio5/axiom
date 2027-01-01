@@ -1,0 +1,35 @@
+use std.evn
+use std.fs
+use helper
+
+fn helper_function(x: Int) -> string {
+    return "x"
+}
+
+struct lower {
+    x: float64
+}
+
+fn Upper() {
+}
+
+fn main() {
+    println("hi")
+    let count = 1
+    let count = 2
+    for i in 0..3 {
+        let inner = i
+    }
+    for i in 0..3 {
+        let inner = i
+    }
+    print("{cuont} {env.args().len()}")
+    missing = 5
+    let v = Vec[int]()
+    let o = Some(1)
+    let p = fs.read("x")
+    fs.read_text("x")
+    let q = fs.error(1, "a", "b")
+    lenght(count)
+    return 5
+}

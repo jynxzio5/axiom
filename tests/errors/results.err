@@ -1,0 +1,60 @@
+error[type-mismatch] results.ax:7:29
+    let n = text.parse_int()?
+                            ^
+wrong: this fails with `ParseError`, but the function returns errors as `AppError`
+fix: insert `.map_err(AppError.Number)` at 7:29
+
+error[type-mismatch] results.ax:9:12
+    return n
+           ^
+wrong: expected a `Result[int, AppError]`, found an `int`
+fix: replace 9:12 with `ok(n)`
+
+error[type-mismatch] results.ax:13:29
+    let n = text.parse_int()?
+                            ^
+wrong: `?` passes an error up, but this function returns `int`
+fix: handle both cases here with `match`, or let the function return `Result[int, ParseError]`
+
+error[missing-return] results.ax:21:1
+}
+^
+wrong: this function can reach its end without returning an `int`
+fix: add a `return` with a value before this `}`
+
+error[missing-return] results.ax:24:5-24:9
+    x + 1
+    ^^^^^
+wrong: this value is not returned; `return` is always written
+fix: insert `return ` at 24:5
+
+error[unused-result] results.ax:33:5-33:13
+    read("5")
+    ^^^^^^^^^
+wrong: this can fail with `AppError`, and the failure is ignored
+fix: handle both cases: `match ... { ok(_) => ...` and `err(e) => ... }`
+
+error[interface] results.ax:35:13
+    print("{n}")
+            ^
+wrong: a `Result[int, AppError]` can't stand in a text, it doesn't support `Show`
+fix: take the value out first with `match`, `?` or `.unwrap_or(...)`
+
+error[type-mismatch] results.ax:36:15-36:27
+    let sum = read("5") + 1
+              ^^^^^^^^^^^^^
+wrong: `+` needs two values of the same type, but `read("5")` is Result[int, AppError] and `1` is int
+fix: take the value out first with `match`, `?` or `.unwrap_or(...)`
+
+error[type-mismatch] results.ax:37:26
+    let value = read("5")?
+                         ^
+wrong: `?` passes an error up, but this function returns `Unit`
+fix: handle both cases here with `match`; `main` can't pass on a `AppError`
+
+error[unreachable] results.ax:41:5-41:18
+    print("never")
+    ^^^^^^^^^^^^^^
+wrong: this is never reached
+fix: delete it, or move it before the statement that leaves this block
+

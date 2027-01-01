@@ -1,0 +1,240 @@
+error[syntax] habits.ax:2:1-2:6
+import std.env
+^^^^^^
+wrong: Axiom has no `import`; it is written `use`
+fix: replace 2:1-2:6 with `use`
+
+error[unknown-sign] habits.ax:3:11
+use std.fs;
+          ^
+wrong: Axiom has no `;`; a line break ends a statement
+fix: delete 3:11
+
+error[comment] habits.ax:5:1
+# a comment
+^
+wrong: a comment starts with `//`
+fix: replace 5:1 with `//`
+
+error[syntax] habits.ax:7:17
+    name: string,
+                ^
+wrong: a field ends with the line, without `,`
+fix: delete 7:17
+
+error[syntax] habits.ax:8:13-8:16
+    age: int = 5
+            ^^^^
+wrong: a field has no default value
+fix: give the value where the struct is created: delete 8:13-8:16
+
+error[syntax] habits.ax:11:1-11:4
+impl User {
+^^^^
+wrong: the methods of a type stand inside its braces
+fix: move them into `struct Name { ... }`; `struct Name: Show { ... }` names an interface
+
+error[syntax] habits.ax:17:23
+fn add(a: int, b: int): int {
+                      ^
+wrong: the result type is written after `->`
+fix: replace 17:23 with ` ->`
+
+error[syntax] habits.ax:21:14-21:21
+pub fn main() -> void {
+             ^^^^^^^^
+wrong: a function without a result has no `->`
+fix: delete 21:14-21:21
+
+error[syntax] habits.ax:22:10-22:14
+    let x: int = 5;
+         ^^^^^
+wrong: the type of `x` is not written, it comes from the value
+fix: delete 22:10-22:14
+
+error[unknown-sign] habits.ax:22:19
+    let x: int = 5;
+                  ^
+wrong: Axiom has no `;`; a line break ends a statement
+fix: delete 22:19
+
+error[syntax] habits.ax:23:5-23:11
+    let mut y = 6
+    ^^^^^^^
+wrong: a variable that can change is declared with `var`
+fix: replace 23:5-23:11 with `var`
+
+error[syntax] habits.ax:24:6-24:7
+    x++
+     ^^
+wrong: Axiom has no `++`
+fix: replace 24:6-24:7 with ` += 1`
+
+error[one-form] habits.ax:25:5-25:13
+    y = y + 1
+    ^^^^^^^^^
+wrong: `y` is repeated; changing a value has one form
+fix: replace 25:5-25:13 with `y += 1`
+
+error[unknown-sign] habits.ax:26:16-26:17
+    if (x == 5 && y > 3 || !done) {
+               ^^
+wrong: Axiom has no `&&`; it is written `and`
+fix: replace 26:16-26:17 with `and`
+
+error[unknown-sign] habits.ax:26:25-26:26
+    if (x == 5 && y > 3 || !done) {
+                        ^^
+wrong: Axiom has no `||`; it is written `or`
+fix: replace 26:25-26:26 with `or`
+
+error[unknown-sign] habits.ax:26:28
+    if (x == 5 && y > 3 || !done) {
+                           ^
+wrong: Axiom has no `!`; it is written `not`
+fix: replace 26:28 with `not `
+
+error[unknown-sign] habits.ax:27:15-27:21
+        print('hello')
+              ^^^^^^^
+wrong: text is written with double quotes
+fix: replace 27:15-27:21 with `"hello"`
+
+error[syntax] habits.ax:29:15-29:16
+    let big = if x > 3 { 1 } else { 2 }
+              ^^
+wrong: `if` is a statement and has no value
+fix: use `match condition { true => a, ... }` with one case per line, or a `var` that the `if` sets
+
+error[syntax] habits.ax:30:9
+    for (let i = 0; i < 3; i++) {
+        ^
+wrong: a loop is written without parentheses
+fix: count with `for i in 0..n { ... }`, or write `while condition { ... }`
+
+error[unknown-sign] habits.ax:30:19
+    for (let i = 0; i < 3; i++) {
+                  ^
+wrong: Axiom has no `;`; a line break ends a statement
+fix: delete 30:19
+
+error[unknown-sign] habits.ax:30:26
+    for (let i = 0; i < 3; i++) {
+                         ^
+wrong: Axiom has no `;`; a line break ends a statement
+fix: delete 30:26
+
+error[syntax] habits.ax:34:9
+    for i, name in ["a", "b"] {
+        ^
+wrong: a loop has one variable
+fix: count with `for i in 0..xs.len()` and use `xs[i]`
+
+error[syntax] habits.ax:36:32
+    let names = ["a", "b"].map(|n| n.len())
+                               ^
+wrong: Axiom has no closures yet
+fix: declare a function with `fn` and pass its name
+
+error[syntax] habits.ax:39:13-39:15
+    let u = new User("Ada", 3)
+            ^^^
+wrong: a value is created without `new`
+fix: delete 39:13-39:16
+
+error[syntax] habits.ax:40:13
+    let s = f"hi {x}"
+            ^
+wrong: a text has no `f` in front; every text can hold values in `{ }`
+fix: delete 40:13
+
+error[unknown-sign] habits.ax:41:13-41:21
+    let t = `hi ${x}`
+            ^^^^^^^^^
+wrong: text is written with double quotes
+fix: replace 41:13-41:21 with `"hi {x}"`
+
+error[syntax] habits.ax:42:15
+    let v = x ? 1 : 2
+              ^
+wrong: Axiom has no `a ? b : c`
+fix: use `match a { ... }` with a line for `true => b` and one for `false => c`
+
+error[syntax] habits.ax:44:13-44:22
+    let z = x as float
+            ^^^^^^^^^^
+wrong: a number is converted by calling its new type
+fix: replace 44:13-44:22 with `float(x)`
+
+error[syntax] habits.ax:45:13
+    let k = &x
+            ^
+wrong: Axiom has no `&`; reading borrows by itself, and changing is written `mut`
+fix: delete 45:13
+
+error[syntax] habits.ax:46:20
+    let r = x == 5 ? "a" : "b"
+                   ^
+wrong: Axiom has no `a ? b : c`
+fix: use `match a { ... }` with a line for `true => b` and one for `false => c`
+
+error[syntax] habits.ax:47:11-47:13
+    while let some(q) = names.pop() {
+          ^^^
+wrong: Axiom has no `while let`
+fix: write `while true` with a `match` inside whose `none` case is `break`
+
+error[syntax] habits.ax:49:5-49:7
+    try {
+    ^^^
+wrong: Axiom has no exceptions
+fix: handle a `Result` with `match`, or pass its error up with `?`
+
+error[unknown-sign] habits.ax:50:14
+        panic!("no")
+             ^
+wrong: Axiom has no macros, this is a plain call
+fix: delete 50:14
+
+error[syntax] habits.ax:54:11-54:12
+        1 -> print("one")
+          ^^
+wrong: a case is written with `=>`
+fix: replace 54:11-54:12 with `=>`
+
+error[syntax] habits.ax:55:11
+        2 | 3 => print("few")
+          ^
+wrong: a case has one pattern and no condition
+fix: write one case per pattern, and conditions as an `if` inside the case
+
+error[syntax] habits.ax:56:11-56:12
+        _ if x > 5 => print("many")
+          ^^
+wrong: a case has one pattern and no condition
+fix: write one case per pattern, and conditions as an `if` inside the case
+
+error[syntax] habits.ax:59:10-59:25
+    var l: List[int] = []
+         ^^^^^^^^^^^^^^^^
+wrong: an empty list is written with its type, and a variable without
+fix: replace 59:10-59:25 with ` = List[int]()`
+
+error[unknown-sign] habits.ax:61:13-61:15
+    let c = 'c'
+            ^^^
+wrong: text is written with double quotes
+fix: replace 61:13-61:15 with `"c"`
+
+error[syntax] habits.ax:63:5-63:10
+    switch x {
+    ^^^^^^
+wrong: Axiom has no `switch`; it is written `match`
+fix: replace 63:5-63:10 with `match`
+
+error[syntax] habits.ax:65:5-65:9
+    const Q = 5
+    ^^^^^
+wrong: `const` stands outside of functions; a value inside one is declared with `let`
+fix: replace 65:5-65:9 with `let`
+
