@@ -53,6 +53,13 @@ pub fn read_if_there(path: str) -> str {
     return same(fs.read_text(path).unwrap_or(""))
 }
 
+pub fn bytes(path: str) -> List[u8] {
+    match fs.read_bytes(path) {
+        ok(found) => return found
+        err(error) => panic("{error}")
+    }
+}
+
 pub fn write(path: str, text: str) {
     needed(fs.write_text(path, text))
 }

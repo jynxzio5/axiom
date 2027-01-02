@@ -127,6 +127,7 @@ extern "user32" {
     fn GetMonitorInfoW(monitor: u64, mut found: Monitor) -> i32
     fn GetSystemMetricsForDpi(what: i32, dpi: u32) -> i32
     fn CreateIconFromResourceEx(data: Ptr[u8], size: u32, is_icon: i32, version: u32, width: i32, height: i32, flags: u32) -> u64
+    fn LoadImageW(program: Ptr[Module], name: u64, kind: u32, width: i32, height: i32, flags: u32) -> u64
     fn SendMessageW(window: Ptr[Handle], kind: u32, w: u64, l: int) -> int
     fn GetCursorPos(mut place: Place) -> i32
     fn UpdateLayeredWindow(window: Ptr[Handle], screen: u64, mut place: Place, mut size: Place, from: u64, mut start: Place, key: u32, mut mixing: Mixing, flags: u32) -> i32
@@ -549,7 +550,7 @@ extern fn on_tip_message(tip: Ptr[Handle], kind: u32, w: u64, l: int) -> int {
 // Shows a picture in a small window of its own next to the mouse, which takes the picture over.
 fn show_tip(window: Ptr[Handle], picture: u64, width: i32, height: i32) {
     hide_tip(window)
-    let name = "AxiomTip".to_c16()
+    let name = "Tip".to_c16()
     let program = unsafe GetModuleHandleW(none)
     var class = Class(size: 80, style: 0, on_message: on_tip_message, class_bytes: 0, window_bytes: 0, program: program, icon: 0, cursor: 0, background: 0, menu: 0, name: name.ptr(), small_icon: 0)
     // The second time, the name is already there.
@@ -642,7 +643,7 @@ pub struct Look {
 // It has its own copies of the channels, so that they exist as long as the window.
 fn live(look: Look, events: thread.Channel[Event], drawn: thread.Channel[bool], born: thread.Channel[Ptr[Handle]]) {
     let program = unsafe GetModuleHandleW(none)
-    let name = "AxiomWindow".to_c16()
+    let name = "Window".to_c16()
     var class = Class(size: 80, style: 32, on_message: on_message, class_bytes: 0, window_bytes: 48, program: program, icon: 0, cursor: 0, background: 0, menu: 0, name: name.ptr(), small_icon: 0)
     unsafe RegisterClassExW(mut class)
     let text = look.title.to_c16()
@@ -667,6 +668,12 @@ fn live(look: Look, events: thread.Channel[Event], drawn: thread.Channel[bool], 
         // The large one is for the taskbar, the small one for the title bar.
         unsafe SendMessageW(window, u32(SET_ICON), 1, int(icon(look.icon, unsafe GetSystemMetricsForDpi(11, dpi))))
         unsafe SendMessageW(window, u32(SET_ICON), 0, int(icon(look.icon, unsafe GetSystemMetricsForDpi(49, dpi))))
+    } else {
+        // The icon of the program itself, from `about`. Without one, these are 0 and change nothing.
+        let large = unsafe GetSystemMetricsForDpi(11, dpi)
+        let small = unsafe GetSystemMetricsForDpi(49, dpi)
+        unsafe SendMessageW(window, u32(SET_ICON), 1, int(unsafe LoadImageW(program, 1, 1, large, large, 0)))
+        unsafe SendMessageW(window, u32(SET_ICON), 0, int(unsafe LoadImageW(program, 1, 1, small, small, 0)))
     }
     if not look.has_border {
         resize(window, inner.right, inner.bottom)

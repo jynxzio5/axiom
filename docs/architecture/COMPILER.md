@@ -16,6 +16,7 @@ Every stage reports a `Message` (`diagnostics/report.ax`): place, what is wrong,
 - The parser skips to the next statement. `syntax/habits.ax` knows what programmers write in other languages, reports the Axiom form and goes on as if it had been written.
 - An expression with a mistake gets a type that fits everywhere, so nothing complains about it again.
 - A change that solves several mistakes is shown once.
+- A module that isn't found gets one message at its `use`, and none where its name is used.
 
 If a message is unclear or not exact, that counts as a bug. `tests/errors/` holds every message word for word.
 
@@ -87,11 +88,11 @@ What was printed is collected and sent in large pieces when nobody watches. Befo
 | File in `packages/canvas/` | Job |
 |---|---|
 | `canvas.ax` | what programs see as `std.canvas` |
-| `sheet.ax` | the pixels: filling boxes and areas, putting layers over each other, blurring |
+| `sheet.ax` | the pixels: filling boxes and areas, putting layers over each other, blurring. Nothing in its two busiest loops can stop the program, so LLVM computes several pixels at once |
 | `shape.ax` | paths, pens, and how much of each pixel they cover |
 | `subpixel.ax` | letters with a strip of color at their edges, as browsers write them |
 
-What programs paint themselves is one picture under everything else. The processor makes it, the graphics card only shows it.
+What programs paint themselves is one picture under everything else. The processor makes it, the graphics card only shows it. Layers are as large as the window and are used again for the next ones, because new memory of that size costs more than most of what is painted into it.
 
 The window lives on a thread of its own, so that it can be moved and resized while the program works. That thread turns messages from Windows into events for a channel, and only waits for the program when the size changes, so that the picture always fits. The program's thread never waits for the window's thread, otherwise both could wait for each other; it only posts messages.
 
@@ -118,9 +119,32 @@ Closing has to wake whoever waits. For a connection, Windows has to be told to c
 
 ### Units
 
-LLVM needs nearly all of the time of a build, and works on one piece of a program with one core. So a program of more than 3,000 lines of LLVM IR is split into units of about 1,200 lines (`codegen/units.ax`), which are optimized at the same time. A function stays with the only one that calls it, and small functions are copied into every unit that calls them, because they are worth being built into their callers; the linker keeps a single copy. The split depends on the program only, never on the computer, so the same program always gives the same file. Nothing is kept from one build for the next.
+LLVM needs nearly all of the time of a build, and works on one piece of a program with one core. So a program of more than 3,000 lines of LLVM IR is split into units of about 1,200 lines (`codegen/units.ax`), which are optimized at the same time. A function stays with the only one that calls it, and small functions are copied into every unit that calls them, because they are worth being built into their callers; the linker keeps a single copy. The split depends on the program only, never on the computer, so the same program always gives the same file.
+
+### Only what changed
+
+No step trusts a date or a list of changes. Each result is kept under a digest (SHA-256) of everything that it depends on, so a wrong one is never found, and a fresh build gives the same file, byte for byte.
+
+| What | Where | Used again when |
+|---|---|---|
+| The object file of each unit | `build/main.parts/` | its LLVM IR, the options and the compiler are the same |
+| The program | `build/main.parts/made` | no source, no embedded file, no option and no part of the compiler is another one; then nothing is done at all |
+| Tests that have passed | `build/main.parts/passed` | the digest of all code that the test can reach is the same (`codegen/reached.ax`). A test that reaches C, the input, the clock, files or threads is run each time |
+| Modules without mistakes | `%LOCALAPPDATA%\Axiom\checked` | the module, and the modules it uses, directly or through others, are the same (`check/clean.ax`). Their functions are not checked again. Only for programs with more than 150 KB of source; smaller ones are checked faster than files are read |
+
+For this, a small change has to stay small in the LLVM IR. So texts and tables are named by their content, closures by their function, and the places for messages are in a unit of their own; otherwise one more line at the start of a file would change every function below it. A unit ends where the name of a function decides it, not after a fixed number of lines, so a change only moves the ends next to it.
+
+If a kept object file is damaged, linking fails, and everything is built once more. `AXIOM_FRESH=1` turns all of this off. Anybody may delete these folders at any time.
 
 `AXIOM_TIMES=1` shows how long each step of a build takes, `AXIOM_KEEP_IR=1` leaves the LLVM IR in `build/`.
+
+### What Windows shows
+
+`about(...)` is checked in `check/about.ax`. `codegen/resources.ax` writes the icon, the name and the version into a `.res` file, which the linker puts into the program.
+
+### Private programs
+
+With `--private`, the generator writes a code where a place or a message of the compiler, the library or the runtime would stand (`codegen/codes.ax`), and `command/places.ax` writes the map from codes to texts, which `axiom where` reads. Every code depends on the whole source, so a code of another version is not in the map, instead of meaning something else there. The program is linked with a second runtime, `axiom_runtime_private.obj`, whose own messages are codes, too; its map lies next to it. `tests/building/private.ax` looks for names of files, functions and fields in the finished program.
 
 ## Runtime
 
@@ -132,7 +156,7 @@ It is written in Axiom (`runtime/source/`), but an ordinary program can't do eve
 - `raw.kept()` gives one value for the whole program, which is zero at the start. Ordinary programs have nothing like it.
 - Numbers wrap around instead of stopping the program, since hashes and memory blocks need that. Indexes are still checked.
 - Every function whose name starts with `ax_` can be called by programs; the compiler declares the same functions with the same types (`codegen/builtins.ax`). Everything else gets names that no program can have.
-- The result is one object file, `axiom_runtime.obj`, in which every function is a part of its own, so the linker leaves out what a program doesn't use.
+- The result is one object file, `axiom_runtime.obj`, in which every function is a part of its own, so the linker leaves out what a program doesn't use. `axiom runtime --private` writes the one for private programs.
 
 `system.ax` is the only file that calls Windows.
 
@@ -198,12 +222,14 @@ A file without `main` is checked as a module of a program in the topmost folder 
 | `tests/stops/` | bugs, and that the message names the right line |
 | `tests/freestanding/` | programs without the runtime, the head of a driver, and that its machine code has no vectors |
 | `tests/testing/` | what `axiom test` says, and that tests leave no trace in a finished program |
+| `tests/building/` | icon and version as Windows reads them, that a private program says nothing about its source, and that a build after a change gives the same file as a fresh one, also when what was kept is damaged |
 | `tests/memory/` | programs that measure their memory, for what only shows after a long time |
-| `programs.ax` | builds and runs the four above, the examples, and a server that answers a program not written in Axiom |
+| `building.ax` | runs `tests/building/`, and the tests inside the compiler and the library |
+| `programs.ax` | builds and runs the others above, the examples, and a server that answers a program not written in Axiom |
 | `messages.ax` | the examples in the documents are right, and no nesting is too deep for the compiler |
 | `fixes.ax` | applying the fix to a habit from another language gives the right program |
 | `editors.ax` | what fits at a place, modules, unsaved files; every name in every Axiom file of the project has a meaning; editors get the same messages as `axiom check` |
 | `damage.ax` | randomly damaged programs: the compiler answers with a message and never crashes, and what it accepts runs without memory errors |
-| `itself.ax` | the compiler builds its own source to exactly the file it is |
+| `itself.ax` | the compiler builds its own source to exactly the file it is, and both runtimes |
 | `editors/vscode/tests/` | the files of the extension, and everything it does in a real editor; `tools/test` doesn't run them |
 | `benchmarks/` | speed compared with Rust; `tools/benchmark` runs them, the tests don't |

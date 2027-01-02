@@ -1,0 +1,9 @@
+// A module that belongs to the program, but that this file doesn't name itself.
+use parts.reader
+
+fn main() {
+    print("{reader.latest()} {counters.count()}")
+}
+
+fn next(of: counters.Counter) {
+}

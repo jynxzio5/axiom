@@ -335,7 +335,7 @@ pub fn ax_free(memory: Ptr[u8], size: int) {
 }
 
 pub fn new(size: u64) -> u64 {
-    if raw.rarely(checks()[0].wanted) {
+    if raw.rarely(is_wanted()) {
         return checked_new(size)
     }
     let block = take(size)
@@ -346,7 +346,7 @@ pub fn new(size: u64) -> u64 {
 }
 
 pub fn free(block: u64, size: u64) {
-    if raw.rarely(checks()[0].wanted) {
+    if raw.rarely(is_wanted()) {
         checked_free(block, size)
         return
     }
@@ -355,7 +355,7 @@ pub fn free(block: u64, size: u64) {
 
 // Makes a block larger and keeps its content.
 pub fn grow(block: u64, old: u64, size: u64) -> u64 {
-    if old > LARGEST and not checks()[0].wanted {
+    if old > LARGEST and not is_wanted() {
         let larger = system.resize_block(block, size)
         if larger == 0 {
             out_of_memory(size)
@@ -377,6 +377,11 @@ struct Checks {
     bytes: int
 }
 
+// Programs that are built with `--private` don't have this.
+fn is_wanted() -> bool {
+    return not raw.is_private() and checks()[0].wanted
+}
+
 fn checks() -> List[Checks] {
     return raw.kept()
 }
@@ -395,9 +400,11 @@ const USED_AFTERWARDS = 104
 
 pub fn start_checks() {
     // Before this nothing is checked, so nothing may be left from here on.
-    let wanted = system.is_checking()
-    var all = checks()
-    all[0].wanted = wanted
+    if not raw.is_private() {
+        let wanted = system.is_checking()
+        var all = checks()
+        all[0].wanted = wanted
+    }
 }
 
 fn count(blocks: int, bytes: int) {
@@ -443,14 +450,14 @@ pub fn finish_checks() {
     var all = checks()
     let blocks = raw.shared_whole(raw.address_of(mut all[0].blocks))
     let bytes = raw.shared_whole(raw.address_of(mut all[0].bytes))
-    if all[0].wanted and blocks != 0 {
+    if is_wanted() and blocks != 0 {
         panics.report(LOST, "memory: {blocks} blocks with {bytes} bytes were never freed")
     }
 }
 
 // Stops if a text is made of freed memory.
 pub fn check_text(items: u64, len: int) {
-    if checks()[0].wanted and not utf8.is_valid(items, len) {
+    if is_wanted() and not utf8.is_valid(items, len) {
         panics.report(USED_AFTERWARDS, "memory: a text was used after it was freed")
     }
 }

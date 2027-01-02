@@ -106,3 +106,5 @@ The function gets a `Canvas` whose top left corner is that of the view. `c.width
 ## Cost
 
 The processor paints, not the graphics card: only so are the pixels the same on every computer. A window at rest costs nothing. While something moves, every picture paints all painted views again, so put what doesn't change into `keep`.
+
+Measured on a Core i5-12400F: showing 170 pictures a second takes about 13 % of one core, whatever is on them, and half of that is the graphics driver. What is painted comes on top: about 1 ms for a gradient over a whole window of 540 × 560 pixels, less than 0.1 ms for a row of text. Soft edges and light are the slowest, so they belong into `keep` wherever they stand still.

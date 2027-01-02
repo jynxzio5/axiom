@@ -134,7 +134,7 @@ error[unknown-name] pointers.ax:31:37-31:48
     print("{1.wrapping_add(2)} {1.5.wrapping_add(2)} {u8(1).wrapping_add(300)}")
                                     ^^^^^^^^^^^^
 wrong: a `float` has no method `wrapping_add`
-fix: use one of its methods: sqrt, floor, ceil, round, pow, exp, ln, sin, cos, tan, atan2, is_nan, fixed, abs, min, max
+fix: use one of its methods: sqrt, floor, ceil, round, pow, exp, ln, sin, cos, tan, atan2, is_nan, nearest_u8, fixed, abs, min, max
 
 error[number] pointers.ax:31:74-31:76
     print("{1.wrapping_add(2)} {1.5.wrapping_add(2)} {u8(1).wrapping_add(300)}")

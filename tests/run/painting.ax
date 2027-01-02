@@ -1,0 +1,96 @@
+// Pixels of `std.canvas`. Several are computed at once, and have to be the same as if each were computed alone.
+
+use std.canvas
+
+fn start(width: int, height: int, background: canvas.Paint) -> canvas.Canvas {
+    var c = canvas.canvas()
+    canvas.start(mut c, width, height, 1.0, 0.0, false, background)
+    let all = canvas.Bounds(x: 0.0, y: 0.0, width: float(width), height: float(height))
+    canvas.enter(mut c, all, all)
+    return c
+}
+
+// One part of each pixel of a row: 0 for red, 3 for opacity.
+fn row(c: canvas.Canvas, width: int, y: int, part: int) -> List[int] {
+    var found = List[int]()
+    for x in 0..width {
+        found.push(int(canvas.pixels(c)[(y * width + x) * 4 + part]))
+    }
+    return found
+}
+
+fn sum(c: canvas.Canvas) -> int {
+    var total = 0
+    for i in 0..canvas.pixels(c).len() {
+        total = (total * 31 + int(canvas.pixels(c)[i])) % 1000000007
+    }
+    return total
+}
+
+fn gray(value: int) -> canvas.Paint {
+    return canvas.rgb(value, value, value)
+}
+
+// Every opacity over every brightness.
+fn opacities() {
+    var c = start(256, 256, gray(0))
+    for x in 0..256 {
+        c.box(float(x), 0.0, 1.0, 256.0, canvas.surface(gray(x)))
+    }
+    c.layer(canvas.effect().opacity(0.7), fn(mut layer: canvas.Canvas) {
+        for y in 0..256 {
+            layer.box(0.0, float(y), 256.0, 1.0, canvas.surface(gray(255).faded(float(y) / 255.0)))
+        }
+    })
+    var wrong = 0
+    for y in 0..256 {
+        let found = row(c, 256, y, 0)
+        for x in 0..256 {
+            let right = u8((float(y) * 0.7 + float(x) * (1.0 - float(y) / 255.0 * 0.7)).min(255.0) + 0.5)
+            if found[x] != int(right) {
+                wrong += 1
+            }
+        }
+    }
+    print("{wrong} of 65536 pixels are wrong")
+}
+
+fn lines() {
+    let red = canvas.rgb(255, 0, 0)
+    let stops = [canvas.stop(0.25, canvas.transparent()), canvas.stop(0.75, red)]
+    var c = start(20, 3, gray(0))
+    c.box(0.0, 0.0, 20.0, 3.0, canvas.surface(canvas.linear(0.0, 0.0, 20.0, 0.0, stops)))
+    print("{row(c, 20, 1, 0)}")
+    // Only the middle of the row is the same as without corners.
+    var round = start(20, 9, gray(40))
+    round.box(0.0, 0.0, 20.0, 9.0, canvas.surface(canvas.linear(0.0, 0.0, 20.0, 9.0, stops)).radius(4.0))
+    print("{row(round, 20, 0, 0)}")
+    print("{row(round, 20, 4, 0)}")
+}
+
+fn dot(mut c: canvas.Canvas, x: float) {
+    c.box(x, 1.0, 3.0, 1.0, canvas.surface(gray(200)))
+}
+
+// A layer is used again for the next one, and then nothing of the last may be on it.
+fn layers() {
+    var c = start(12, 3, gray(0))
+    c.layer(canvas.effect().opacity(0.5), fn(mut layer: canvas.Canvas) { dot(mut layer, 1.0) })
+    c.layer(canvas.effect().opacity(0.5), fn(mut layer: canvas.Canvas) { dot(mut layer, 7.0) })
+    print("{row(c, 12, 1, 0)}")
+    for _ in 0..3 {
+        canvas.start(mut c, 40, 30, 1.0, 0.0, false, gray(10))
+        let all = canvas.Bounds(x: 0.0, y: 0.0, width: 40.0, height: 30.0)
+        canvas.enter(mut c, all, all)
+        c.layer(canvas.effect().blur(2.0), fn(mut layer: canvas.Canvas) { dot(mut layer, 10.0) })
+        c.layer(canvas.effect().shadow(1.0, 2.0, 3.0, canvas.rgb(0, 90, 255)), fn(mut layer: canvas.Canvas) { dot(mut layer, 24.0) })
+        c.box(4.0, 12.0, 20.0, 10.0, canvas.surface(gray(90)).radius(5.0).border(1.0, gray(250)).shadow(0.0, 2.0, 4.0, gray(0).faded(0.6)))
+        print("{sum(c)}")
+    }
+}
+
+fn main() {
+    opacities()
+    lines()
+    layers()
+}

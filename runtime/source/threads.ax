@@ -157,8 +157,25 @@ struct Line {
     count: int
 }
 
+// Where the thread waits that was started first.
+fn place_of_oldest(all: World) -> u64 {
+    var oldest = all.first
+    var at = all.first
+    while at != 0 {
+        let waiter = local.facts(at)
+        if waiter[0].number < local.facts(oldest)[0].number {
+            oldest = at
+        }
+        at = waiter[0].next
+    }
+    return local.facts(oldest)[0].place
+}
+
 // Every thread waits, so nobody can wake another one any more.
 fn stand_still(all: World) -> Never {
+    if raw.is_private() {
+        panics.stop("every thread waits for another one, so the program stands still", place_of_oldest(all))
+    }
     var waiting = List[Line]()
     var at = all.first
     while at != 0 {

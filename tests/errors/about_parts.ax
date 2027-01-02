@@ -1,0 +1,5 @@
+// Every part is wrong in another way, and there is no name.
+about(version: "1.2-beta", icon: "about.ax", company: " ")
+
+fn main() {
+}

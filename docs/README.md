@@ -70,7 +70,7 @@ fix: give away a copy there: insert `.clone()` at 3:23
 | **One obvious way** | There is one way to write each thing, so there is less to choose and less to get wrong. |
 | **Nothing hidden** | No exceptions and no null: errors and missing values are in the type. A number that doesn't fit stops the program instead of going on with a wrong one. |
 | **Safe memory, no lifetimes** | The compiler checks who owns a value. Borrows are never stored, so there is nothing to annotate, and there is no garbage collector. |
-| **One small file** | `axiom build` writes one `.exe` that needs nothing but Windows. What a program doesn't use isn't in it. |
+| **One small file** | `axiom build` writes one `.exe` that needs nothing but Windows, with [its own icon and version](spec/SPEC.md#the-finished-program). What a program doesn't use isn't in it. |
 | **All in one place** | [User interfaces](library/UI.md), [painting](library/CANVAS.md), [web servers and requests, WebSockets, JSON](library/NET.md), [threads, files and other programs](library/STD.md) come with the language. C libraries can be [called directly](spec/SPEC.md#calling-c). |
 
 ## Apps, drawn on the graphics card
@@ -92,7 +92,7 @@ Seven of eleven tasks are faster than the same program in Rust, two take about a
 ## Roadmap
 
 <p align="center">
-  <a href="roadmap/ROADMAP.md"><img src="../assets/readme/roadmap.svg" alt="Done: the alpha, closures and maps, threads, UI library, networking, speed pass, VS Code extension, self-hosting, low-level programming, tests in the language. Next: checking only what changed. Planned: Linux. Later: Mac. Last: the licence." width="100%"></a>
+  <a href="roadmap/ROADMAP.md"><img src="../assets/readme/roadmap.svg" alt="Done: the alpha, closures and maps, threads, UI library, networking, speed pass, VS Code extension, self-hosting, low-level programming, tests in the language, checking only what changed. Next: Linux. Later: Mac. Last: the licence." width="100%"></a>
 </p>
 
 [The roadmap](roadmap/ROADMAP.md) has the goal of every step, and what was measured.
@@ -115,6 +115,10 @@ axiom build --output dist/tool.exe main.ax
                         writes the program to another place
 axiom main.ax a b       the same, shorter
 axiom test main.ax      runs the tests in it and in its modules
+axiom build --private main.ax
+                        the program says nothing about its source; its messages have codes
+axiom where main.ax 1FED28-AA8642
+                        says what a code means
 axiom source std.json   shows a module of the standard library
 ```
 
@@ -127,7 +131,7 @@ The compiler builds itself, so a finished one has to be there first, see [Start]
 ```text
 axiom run tools/release/release.ax        the new compiler, in tools/release/build/axiom/
 axiom run tools/setup/pack.ax             the setup, in tools/setup/build/axiom-setup.exe; needs Node.js
-axiom run tools/test/test.ax              every test, in about 40 seconds
+axiom run tools/test/test.ax              every test, in a little over a minute
 axiom run tools/test/test.ax run errors   some tests
 axiom run tools/benchmark/benchmark.ax    compares the speed with Rust, if that is installed
 ```

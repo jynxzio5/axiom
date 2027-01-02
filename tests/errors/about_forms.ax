@@ -1,0 +1,7 @@
+// `about` that isn't written as a call with names.
+about name: "A"
+
+about(name: "B").show()
+
+fn about_it() {
+}

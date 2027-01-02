@@ -14,13 +14,13 @@ error[syntax] outside.ax:5:1-5:5
 print("hello")
 ^^^^^
 wrong: `print` can't stand outside a function
-fix: move it into a function such as `fn main() { ... }`; only `use`, `const`, `static`, `extern`, `struct`, `enum`, `interface`, `fn` and `test` stand outside
+fix: move it into a function such as `fn main() { ... }`; only `use`, `const`, `static`, `extern`, `struct`, `enum`, `interface`, `fn`, `test` and `about` stand outside
 
 error[syntax] outside.ax:7:1-7:7
 builtin Thing {
 ^^^^^^^
 wrong: `builtin` can't stand outside a function
-fix: move it into a function such as `fn main() { ... }`; only `use`, `const`, `static`, `extern`, `struct`, `enum`, `interface`, `fn` and `test` stand outside
+fix: move it into a function such as `fn main() { ... }`; only `use`, `const`, `static`, `extern`, `struct`, `enum`, `interface`, `fn`, `test` and `about` stand outside
 
 error[syntax] outside.ax:20:4
 fn [](a: int) {
@@ -50,5 +50,5 @@ error[syntax] outside.ax:31:4
 pub
    ^
 wrong: the end of the line can't stand outside a function
-fix: move it into a function such as `fn main() { ... }`; only `use`, `const`, `static`, `extern`, `struct`, `enum`, `interface`, `fn` and `test` stand outside
+fix: move it into a function such as `fn main() { ... }`; only `use`, `const`, `static`, `extern`, `struct`, `enum`, `interface`, `fn`, `test` and `about` stand outside
 

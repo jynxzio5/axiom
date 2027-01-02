@@ -1,0 +1,5 @@
+// Windows needs at least a name.
+about(version: "1.2")
+
+fn main() {
+}

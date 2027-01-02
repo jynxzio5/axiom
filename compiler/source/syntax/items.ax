@@ -46,12 +46,20 @@ fn read_item(mut p: parser.Parser) -> Result[ast.Item, parser.Failed] {
                 p.error(report.change("syntax", start, "nothing can use a test, so it is never `pub`", word, ""))
             }
         }
+        ast.ItemKind.About(_) => {
+            if public {
+                let word = source.Span(file: start.file, start: start.start, end: first.start)
+                p.error(report.change("syntax", start, "nothing in the program can use `about`, so it is never `pub`", word, ""))
+            }
+        }
         _ => {}
     }
     let span = start.to(p.last_span())
     p.end_of_line("this declaration")?
     return ok(ast.Item(public: public, kind: kind, span: span))
 }
+
+const ABOUT = "`about(name: \"Notes\", version: \"1.2.0\", icon: \"notes.ico\")`"
 
 fn read_kind(mut p: parser.Parser) -> Result[ast.ItemKind, parser.Failed] {
     let start = p.span()
@@ -95,13 +103,29 @@ fn read_kind(mut p: parser.Parser) -> Result[ast.ItemKind, parser.Failed] {
             if p.is_name("test") {
                 return read_test(mut p)
             }
+            if p.is_name("about") {
+                if p.peek_at(1) != token.Kind.OpenParen {
+                    return err(p.fail(report.words("syntax", p.span(), "`about` needs its parts in `( )`", "write it as {ABOUT}")))
+                }
+                let value = expressions.read(mut p)?
+                match value.kind {
+                    ast.ExprKind.Call(callee, _) => {
+                        match callee[0].kind {
+                            ast.ExprKind.Name(_) => return ok(ast.ItemKind.About(value))
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+                return err(p.fail(report.words("syntax", value.span, "`about` stands on its own", "write only {ABOUT}")))
+            }
             if habits.foreign_item(mut p) {
                 return err(parser.Failed.Reported)
             }
         }
         _ => {}
     }
-    let fix = "move it into a function such as `fn main() {{ ... }}`; only `use`, `const`, `static`, `extern`, `struct`, `enum`, `interface`, `fn` and `test` stand outside"
+    let fix = "move it into a function such as `fn main() {{ ... }}`; only `use`, `const`, `static`, `extern`, `struct`, `enum`, `interface`, `fn`, `test` and `about` stand outside"
     return err(p.fail(report.words("syntax", p.span(), "{p.found()} can't stand outside a function", fix)))
 }
 

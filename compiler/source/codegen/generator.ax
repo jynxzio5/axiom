@@ -4,6 +4,8 @@
 use check.entry
 use check.program
 use check.types
+use codegen.codes
+use diagnostics.digest
 use codegen.freestanding
 use codegen.layout
 use codegen.units
@@ -137,6 +139,15 @@ pub struct Generator {
     pub follows: bool
     // The function of the library that is written now, such as `Map.keys`; empty in functions of the program.
     pub by: str
+    // The function that is written now, and the places that it names so far.
+    writing: str
+    places: List[str]
+    // Its whole name, how many closures it has so far, and the names of all closures.
+    around: str
+    closures_here: int
+    closure_names: Map[int, str]
+    // For a program that says nothing about its source, see `codes.ax`.
+    pub codes: codes.Codes
     // What only turns out now that all types are known.
     pub messages: List[report.Message]
     // For a program without the runtime, see `freestanding.ax`.
@@ -230,13 +241,22 @@ pub struct Generator {
 
     // ---- what the program consists of
 
+    // Has to be told before something is written. What the program consists of only has names that stay the same when
+    // something else in it changes, so that most of it can be used again, see `command/parts.ax`.
+    pub fn begin(mut self, symbol: str) {
+        self.writing = digest.short(symbol)
+        self.places = List[str]()
+        self.around = symbol.replace("@", "").replace("\"", "")
+        self.closures_here = 0
+    }
+
     pub fn define(mut self, own symbol: str, own result: str, own params: str, own body: str) {
         let known = symbol == "@main" or self.exports.contains(symbol)
         self.parts.functions.push(units.Definition(symbol: symbol, result: result, params: params, body: body, generic: self.generic, known: known))
     }
 
     fn global(mut self, symbol: str, value: str) {
-        self.parts.globals.push(units.Named(symbol: symbol.clone(), text: "{symbol} = {value}"))
+        self.parts.globals.push(units.Named(symbol: symbol.clone(), text: "{symbol} = {value}", place: ""))
     }
 
     fn global_once(mut self, symbol: str, value: str) {
@@ -417,7 +437,11 @@ pub struct Generator {
 
     // The symbol of a part of a closure.
     pub fn closure(mut self, piece: Piece, number: int, args: List[int]) -> str {
-        let name = "closure {self.files.start_of(self.closures[number].span)} {piece.name()} [{self.show_all(args)}]"
+        if not self.closure_names.contains(number) {
+            self.closures_here += 1
+            self.closure_names.set(number, "closure {self.closures_here} in {self.around}")
+        }
+        let name = "{self.closure_names[number]} {piece.name()} [{self.show_all(args)}]"
         return self.symbol("closure {number} {piece.name()} {args}", name, Work.Closure(piece, number, args.clone()))
     }
 
@@ -430,7 +454,7 @@ pub struct Generator {
             some(name) => return name.clone()
             none => {}
         }
-        let name = self.hidden("table.{self.names.len()}")
+        let name = self.hidden("table.{digest.short(key)}")
         self.global(name, "private unnamed_addr constant [2 x ptr] [ptr {free}, ptr {copy}]")
         self.names.set(key, name.clone())
         return name
@@ -472,7 +496,7 @@ pub struct Generator {
         }
         if not self.declared.contains(name) {
             self.declared.set(name.clone(), true)
-            self.parts.declarations.push(units.Named(symbol: "@{name}", text: "declare {result} @{name}({params}) {attributes}"))
+            self.parts.declarations.push(units.Named(symbol: "@{name}", text: "declare {result} @{name}({params}) {attributes}", place: ""))
         }
     }
 
@@ -542,7 +566,7 @@ pub struct Generator {
             // Any text may be the message of a bug, which the program gets as C writes them, see `freestanding.write`.
             bytes = "{text}\0"
         }
-        let name = self.hidden("text.{self.fixed_texts.len()}")
+        let name = self.hidden("text.{digest.short(bytes)}")
         self.global(name, "private unnamed_addr constant [{bytes.len()} x i8] c\"{escaped(bytes)}\", align 1")
         self.fixed_texts.set(text.clone(), name.clone())
         return name
@@ -561,21 +585,51 @@ pub struct Generator {
                 return Embedded(symbol: "", size: 0)
             }
         }
-        let name = self.hidden("file.{self.files_inside.len()}")
+        let name = self.hidden("file.{digest.short(path)}")
         self.global(name, "private unnamed_addr constant [{content.len()} x i8] c\"{escaped_bytes(content)}\", align 1")
         let found = Embedded(symbol: name, size: content.len())
         self.files_inside.set(path.clone(), found.clone())
         return found
     }
 
-    // A fixed text that ends with a zero, for messages.
+    pub fn embedded_files(self) -> List[str] {
+        return self.files_inside.keys()
+    }
+
+    // A fixed text that ends with a zero, for messages about bugs.
     pub fn message(mut self, text: str) -> str {
+        if self.codes.wanted {
+            let code = self.codes.of(text)
+            return self.fixed("{code}\0")
+        }
         return self.fixed("{text}\0")
+    }
+
+    // Whether the texts about bugs that are written now belong to Axiom and not to the program.
+    pub fn hides_words(self) -> bool {
+        return self.codes.wanted and (self.runtime or self.by != "")
     }
 
     // `main.ax:12:9`
     pub fn place(mut self, span: source.Span) -> str {
-        return self.message("{self.files.files[span.file].path}:{self.files.start_of(span)}")
+        var text = "{self.files.files[span.file].path}:{self.files.start_of(span)}"
+        if self.runtime {
+            return self.message(text)
+        }
+        if self.codes.wanted {
+            text = self.codes.of(text)
+        }
+        // A line more at the start of a file moves all places behind it. So that this doesn't change the code, it only
+        // has the number of the place in its function.
+        for i in 0..self.places.len() {
+            if self.places[i] == text {
+                return "@place.{self.writing}.{i}"
+            }
+        }
+        let symbol = "@place.{self.writing}.{self.places.len()}"
+        self.places.push(text.clone())
+        self.parts.globals.push(units.Named(symbol: symbol.clone(), text: "", place: "constant [{text.len() + 1} x i8] c\"{escaped(text)}\\00\", align 1"))
+        return symbol
     }
 
     // Zeros that empty lists point to when C asks for their address.
@@ -685,6 +739,12 @@ pub fn new_generator(p: program.Program, known: types.Types, files: source.Files
         here: source.no_span(),
         follows: false,
         by: "",
+        writing: "",
+        places: List[str](),
+        around: "",
+        closures_here: 0,
+        closure_names: Map[int, str](),
+        codes: codes.none_wanted(),
         messages: List[report.Message](),
         freestanding: none,
         stubs: List[str](),

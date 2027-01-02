@@ -1,0 +1,66 @@
+// What `axiom check` remembers for the next time: the keys of the modules in which it found no mistakes, see
+// `check/clean.ax`. They lie in `%LOCALAPPDATA%\Axiom\checked`, because checking a program writes nothing into its folder.
+// Anybody may delete them at any time.
+
+use command.parts
+use command.paths
+use diagnostics.digest
+use std.env
+use std.fs
+
+// So many files at most. Programs with the same one only take it from each other.
+const DIGITS = 2
+
+fn place(program: str) -> Option[str] {
+    let folder = paths.join(paths.shown(env.variable("LOCALAPPDATA")?), "Axiom/checked")
+    return some(paths.join(folder, digest.of_text(program.to_lower())[0..DIGITS]))
+}
+
+// Another compiler may find other mistakes.
+fn by() -> str {
+    return parts.state(paths.shown(env.program()))
+}
+
+// The keys from the last check of this program.
+pub fn keys(program: str) -> Map[str, bool] {
+    var found = Map[str, bool]()
+    if parts.is_fresh() {
+        return found
+    }
+    let lines = match fs.read_text(place(program).unwrap_or("")) {
+        ok(text) => text.lines()
+        err(_) => return found
+    }
+    if lines.len() > 0 and lines[0] == by() {
+        for line in lines[1..lines.len()] {
+            found.set(line.clone(), true)
+        }
+    }
+    return found
+}
+
+pub fn remember(program: str, keys_now: List[str]) {
+    let path = match place(program) {
+        some(found) => found.clone()
+        none => return
+    }
+    // Several checks may run at the same time, and each has a name of its own until the file is complete.
+    let text = "{by()}\n{keys_now.join("\n")}"
+    let unfinished = "{path}.{digest.short("{program} {text}")}"
+    match fs.create_folder(paths.folder_of(path)) {
+        ok(_) => {}
+        err(_) => return
+    }
+    match fs.write_text(unfinished, text) {
+        ok(_) => {}
+        err(_) => return
+    }
+    match fs.move(unfinished, path) {
+        ok(_) => {}
+        // Without it, the next check only takes longer.
+        err(_) => match fs.remove(unfinished) {
+            ok(_) => {}
+            err(_) => {}
+        }
+    }
+}

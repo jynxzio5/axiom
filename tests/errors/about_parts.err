@@ -1,0 +1,18 @@
+error[about] about_parts.ax:2:16-2:25
+about(version: "1.2-beta", icon: "about.ax", company: " ")
+               ^^^^^^^^^^
+wrong: "1.2-beta" is no version for Windows
+fix: write one to four numbers up to 65535 without zeros in front, such as "1.2.0"
+
+error[unknown-file] about_parts.ax:2:34-2:43
+about(version: "1.2-beta", icon: "about.ax", company: " ")
+                                 ^^^^^^^^^^
+wrong: about.ax is not an icon for Windows
+fix: name an `.ico` file; its path starts in the folder of this source file
+
+error[about] about_parts.ax:2:55-2:57
+about(version: "1.2-beta", icon: "about.ax", company: " ")
+                                                      ^^^
+wrong: the company is empty
+fix: write it here, or leave out `company`
+

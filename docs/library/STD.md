@@ -14,7 +14,7 @@ Everything the alpha has. The source is in `std/`, and that of the larger parts 
 | Numbers | `int(x)`, `float(x)`, `u8(x)` and so on convert |
 | `int` | `.abs()`, `.min(n)`, `.max(n)`, `.pow(n)` |
 | All whole numbers | `.wrapping_add(n)`, `.wrapping_sub(n)`, `.wrapping_mul(n)` go on at the other end when the result doesn't fit, instead of stopping the program |
-| `float` | `.abs()`, `.min(x)`, `.max(x)`, `.pow(x)`, `.sqrt()`, `.floor()`, `.ceil()`, `.round()`, `.exp()`, `.ln()`, `.sin()`, `.cos()`, `.tan()`, `.atan2(x)`, `.is_nan()`, `.fixed(digits)` (to a text) |
+| `float` | `.abs()`, `.min(x)`, `.max(x)`, `.pow(x)`, `.sqrt()`, `.floor()`, `.ceil()`, `.round()`, `.exp()`, `.ln()`, `.sin()`, `.cos()`, `.tan()`, `.atan2(x)`, `.is_nan()`, `.nearest_u8()` (from 0 to 255, never stops the program), `.fixed(digits)` (to a text) |
 | `str` | `.len()` (bytes), `.contains(s)`, `.starts_with(s)`, `.ends_with(s)`, `.find(s) -> Option[int]`, `.trim()`, `.to_upper()`, `.to_lower()`, `.replace(old, new)`, `.repeat(n)`, `.split(s)`, `.lines()`, `.chars()`, `.bytes()`, `.parse_int()`, `.parse_float()` (errors: `ParseError`), `.to_c()`, `.to_c16()`, `.ptr()` (the address of its bytes, without a zero at the end) |
 | `List[T]` | `List[T]()` or `[a, b]`; `xs[i]`, `xs[a..b]`, `.len()`, `.get(i) -> Option[T]`, `.contains(x)`, `.push(x)`, `.pop() -> Option[T]`, `.insert(i, x)`, `.remove(i) -> T`, `.clear()`, `.swap(i, j)`, `.reverse()`, `.sort()`, `.sort_by(key)`, `.join(separator)`, `.ptr()` |
 | `Map[K, V]` | `Map[K, V]()`; `m[key]` (the key must be there), `.get(key) -> Option[V]`, `.set(key, value)` (adds or replaces), `.contains(key)`, `.remove(key) -> Option[V]`, `.keys() -> List[K]`, `.len()`, `.clear()`; `for entry in m` gives `entry.key` and `entry.value` in the order in which the keys were added |
@@ -24,6 +24,7 @@ Everything the alpha has. The source is in `std/`, and that of the larger parts 
 | `Ptr[T]` | `.offset(items)`, `.address()`; with `unsafe`: `.read()`, `.write(x)`, `.read_volatile()`, `.write_volatile(x)`, `.copy_to(to, count)`, `.fill(byte, count)` for plain data, `.cast[U]() -> Ptr[U]`, `Ptr[T].from_address(address) -> Option[Ptr[T]]` |
 | Sizes | `size_of[T]()` and, for an `extern struct`, `offset_of[T](field)` in bytes; both can stand in a `const` |
 | Files | `embed("logo.png") -> List[u8]`: the content of a file, which becomes a part of the program when it is built. The path starts in the folder of the source file |
+| The program itself | `about(name: "Notes", version: "1.2.0", company: "...", copyright: "...", icon: "notes.ico")` outside of functions: what Windows shows of the finished `.exe`, see [the language](../spec/SPEC.md#the-finished-program) |
 | Statics | `static NAME = AtomicBool(false)` with `.get()`, `.set(x)`, `.swap(x)` (gives the old value); `static NAME = AtomicI64(0)` also with `.add(n)` (gives the new number) and `.replace(old, new) -> bool` (only when it is `old`) |
 | Every type | `.clone()`, `==`, `!=` |
 

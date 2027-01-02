@@ -1,0 +1,9 @@
+// What Windows shows of a program.
+
+const VERSION = "1.2.0"
+
+about(name: "Nötes", version: VERSION, company: "Me & Co", copyright: "© 2027", icon: "art/app.ico")
+
+fn main() {
+    print("started")
+}

@@ -1,0 +1,5 @@
+use parts.counters
+
+pub fn latest() -> int {
+    return counters.count()
+}

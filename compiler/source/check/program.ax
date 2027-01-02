@@ -15,6 +15,7 @@ pub struct Program {
     pub tests: List[Test]
     // The function `main`, or -1.
     pub main: int
+    pub about: Option[About]
 
     // Whether the program has windows of its own, and so no console.
     pub fn is_windowed(self) -> bool {
@@ -25,6 +26,16 @@ pub struct Program {
         }
         return false
     }
+}
+
+// `about(...)`: what Windows shows of the program. What isn't there is empty.
+pub struct About {
+    pub name: str
+    pub version: str
+    pub company: str
+    pub copyright: str
+    // The path of an `.ico` file.
+    pub icon: str
 }
 
 // `test "name" { ... }`

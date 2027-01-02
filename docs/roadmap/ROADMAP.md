@@ -15,7 +15,7 @@ On 1 January 2027, `examples/calculator` with its 160 lines takes 7 ms to check 
 ## Steps
 
 <p align="center">
-  <img src="../../assets/readme/roadmap.svg" alt="The steps of the table below as layers of a pyramid: ten are done, checking only what changed is next" width="100%">
+  <img src="../../assets/readme/roadmap.svg" alt="The steps of the table below as layers of a pyramid: eleven are done, Linux is next" width="100%">
 </p>
 
 In this order. A step is finished when the spec describes it and its tests pass.
@@ -32,8 +32,8 @@ In this order. A step is finished when the spec describes it and its tests pass.
 | **Self-hosting**: the compiler and the runtime rewritten in Axiom itself, see below | done |
 | **Low-level programming**: file formats, drivers, programs without the runtime, see below | done |
 | **Tests in the language** (`axiom test`), see below | done |
-| **Checking only what changed**, see below | next |
-| **Linux**, see below | planned |
+| **Checking only what changed**, see below | done |
+| **Linux**, see below | next |
 | **Mac**, see below | later |
 | **Licence** for the public repository | last |
 
@@ -155,11 +155,24 @@ Goal: an agent finds its own mistakes without building test tools first.
 
 ## Checking only what changed
 
-Goal: a small change in a large program is checked at once. Today `axiom check` starts over each time. That takes 66 ms for the 18,500 lines of the compiler, but it grows with the program.
+Goal: a small change in a large program is checked at once, and the messages are exactly the same as from a full check.
 
-- Results of files that didn't change, and that don't depend on a change, are used again.
-- The messages are exactly the same as from a full check.
+- Modules without mistakes aren't checked again, as long as they and everything they use stay the same.
+- LLVM only works on the parts of a program that changed. If nothing did, a build does nothing.
 - Tests whose result can't have changed are not run again.
+- A build after any number of changes gives the same file, byte for byte, as a fresh one. That was tried with random changes: the messages of 3,700 checks and 89 finished programs were all the same.
+
+Measured on 2 January 2027, on a Core i5-12400F, with the command started anew each time:
+
+| | Everything anew | One statement changed | Nothing changed |
+|---|---|---|---|
+| `axiom check`, the 23,700 lines of the compiler | 90 ms | 44 ms | 43 ms |
+| `axiom build`, the same | 2.2 s | 0.43 s | 12 ms |
+| `axiom build`, a painted app of 820 lines and its library | 0.6 s | 0.15 to 0.3 s | 9 ms |
+
+What is left of a check is reading and parsing all files, and what they declare. A change in a file that most others use, such as the one with all types, still takes nearly as long as everything.
+
+[How it works](../architecture/COMPILER.md#only-what-changed).
 
 ## Linux and Mac
 

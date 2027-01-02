@@ -206,6 +206,10 @@ fn named(mut c: checker.Checker, mut f: scope.Scope, callee: ast.Expr, word: str
         }
         none => {}
     }
+    if word == "about" {
+        c.words("about", callee.span, "`about` stands outside of functions", "move it in front of the first function of the main file")
+        return skip(mut c, mut f, args, span)
+    }
     if asserts.reports_other_form(mut c, f, word, args, span) {
         return skip(mut c, mut f, args, span)
     }

@@ -1,0 +1,270 @@
+// What `axiom build` makes besides the program itself: what Windows shows of it, private programs, and the parts that the
+// next build uses again. The programs are in `tests/building/`.
+
+use programs
+use setup
+use std.fs
+use std.process
+use std.unicode
+
+extern "version" {
+    fn GetFileVersionInfoSizeW(file: Ptr[u16], mut unused: u32) -> u32
+    fn GetFileVersionInfoW(file: Ptr[u16], unused: u32, size: u32, out: Ptr[u8]) -> i32
+    fn VerQueryValueW(all: Ptr[u8], name: Ptr[u16], mut value: u64, mut count: u32) -> i32
+}
+
+extern "shell32" {
+    fn ExtractIconExW(file: Ptr[u16], which: i32, large: u64, small: u64, count: u32) -> u32
+}
+
+extern "kernel32" {
+    fn RtlMoveMemory(to: Ptr[u16], from: u64, count: u64)
+}
+
+fn prepared(s: setup.Setup, name: str) -> str {
+    let folder = s.folder(name)
+    setup.copy_folder("{s.root}/tests/building", folder)
+    return folder
+}
+
+// ---- `about`
+
+pub fn about(s: setup.Setup) -> List[str] {
+    let folder = prepared(s, "about")
+    var problems = List[str]()
+    for name in ["plain", "about"] {
+        // From another folder, because the path of the icon starts at the source file.
+        let output = s.axiom(s.work, ["build", "about/{name}.ax"])
+        if output.code != 0 {
+            return ["{name}.ax isn't built\n{output.errors}"]
+        }
+        let path = "{folder}/build/{name}.exe".to_c16()
+        let count = unsafe ExtractIconExW(path.ptr(), -1, 0, 0, 0)
+        if (count == 1) != (name == "about") {
+            problems.push("{name}.exe has {count} icons")
+        }
+    }
+    let program = "{folder}/build/about.exe"
+    for pair in ["FileDescription=Nötes", "ProductName=Nötes", "FileVersion=1.2.0", "ProductVersion=1.2.0", "CompanyName=Me & Co", "LegalCopyright=© 2027", "OriginalFilename=about.exe"] {
+        let parts = pair.split("=")
+        let found = shown(program, parts[0])
+        if found != parts[1] {
+            problems.push("Windows shows \"{found}\" as the {parts[0]}, and not \"{parts[1]}\"")
+        }
+    }
+    let output = setup.finished(process.command(program, List[str]()))
+    if output.text.trim() != "started" {
+        problems.push("the program with an icon says {output.text}{output.errors}")
+    }
+    // A new icon is a new program.
+    let before = setup.bytes(program)
+    var icon = setup.bytes("{folder}/art/app.ico")
+    icon[100] = 77
+    setup.needed(fs.write_bytes("{folder}/art/app.ico", icon))
+    s.axiom(folder, ["build", "about.ax"])
+    if setup.bytes(program) == before {
+        problems.push("a new icon doesn't get into the program")
+    }
+    return problems
+}
+
+// One of the texts that Windows knows about a program.
+fn shown(program: str, name: str) -> str {
+    let path = program.to_c16()
+    var unused = u32(0)
+    let size = unsafe GetFileVersionInfoSizeW(path.ptr(), mut unused)
+    var all = List[u8]()
+    for _ in 0..int(size) {
+        all.push(0)
+    }
+    if size == 0 or unsafe GetFileVersionInfoW(path.ptr(), 0, size, all.ptr()) == 0 {
+        return "nothing"
+    }
+    let wanted = "\\StringFileInfo\\040904B0\\{name}".to_c16()
+    var value = u64(0)
+    var count = u32(0)
+    if unsafe VerQueryValueW(all.ptr(), wanted.ptr(), mut value, mut count) == 0 {
+        return "nothing"
+    }
+    var units = List[u16]()
+    for _ in 0..int(count) {
+        units.push(0)
+    }
+    unsafe RtlMoveMemory(units.ptr(), value, u64(count) * 2)
+    // With a zero at its end.
+    units.pop()
+    return unicode.decode16(units)
+}
+
+// ---- `--private`
+
+// What a program with the word must not have in it: names of files, of Axiom, of the program's own things, and messages.
+const GIVEAWAYS = ".ax,axiom,secret_name,fit into,outside,division,stands still"
+
+pub fn private(s: setup.Setup) -> List[str] {
+    let folder = prepared(s, "private")
+    var problems = List[str]()
+    let program = "{folder}/out/private.exe"
+    let output = s.axiom(folder, ["build", "--private", "--output", "out/private.exe", "private.ax"])
+    if output.code != 0 {
+        return ["the private program isn't built\n{output.errors}"]
+    }
+    for word in GIVEAWAYS.split(",") {
+        if has(setup.bytes(program), word) {
+            problems.push("the private program has the word {word} in it")
+        }
+    }
+    // The map stays with the source, and never next to what is published.
+    if setup.names("{folder}/out") != ["private.exe"] or setup.names("{folder}/build") != ["private.places"] {
+        problems.push("a private build leaves {setup.names("{folder}/out")} and {setup.names("{folder}/build")}")
+    }
+    var said = ""
+    for number in 1..14 {
+        let found = setup.finished(process.command(program, ["{number}"]).with_time_limit(10000))
+        let text = "{found.text}{found.errors}".trim().clone()
+        said = "{said}{number}: "
+        if not text.starts_with("error ") {
+            said = "{said}{text}\n"
+            continue
+        }
+        // The codes depend on the whole source, so they aren't in the expected text, but what they mean.
+        let code = text.split(":")[0].clone()
+        let meaning = s.axiom(folder, ["where", "private.ax", code.clone()])
+        said = "{said}error{text[code.len()..text.len()]} = {meaning.text.trim()}{meaning.errors}\n"
+    }
+    let same = programs.compare(s, "{s.root}/tests/building/private.out", setup.same(said))
+    for problem in same {
+        problems.push(problem.clone())
+    }
+    // The same source gives the same program, and another one other codes.
+    let before = setup.bytes(program)
+    s.axiom(folder, ["build", "--private", "--output", "out/private.exe", "private.ax"])
+    if setup.bytes(program) != before {
+        problems.push("the same source gives another private program")
+    }
+    let old = setup.read("{folder}/build/private.places")
+    setup.write("{folder}/private.ax", "// one line more\n{setup.read("{folder}/private.ax")}")
+    s.axiom(folder, ["build", "--private", "private.ax"])
+    let new = setup.read("{folder}/build/private.places")
+    for line in old.lines() {
+        let code = line.split(" ")[0].clone()
+        if line.contains(" private.ax:") and new.contains("\n{code} ") {
+            problems.push("the code {code} is also in the map of the next version")
+        }
+    }
+    let unknown = s.axiom(folder, ["where", "private.ax", "000000"])
+    if unknown.code != 1 or not unknown.errors.contains("has no code `000000`") {
+        problems.push("an unknown code gives {unknown.text}{unknown.errors}")
+    }
+    return problems
+}
+
+fn has(content: List[u8], word: str) -> bool {
+    let wanted = word.bytes()
+    for i in 0..content.len() - wanted.len() {
+        if lower(content[i]) == wanted[0] {
+            var same = true
+            for j in 0..wanted.len() {
+                same = same and lower(content[i + j]) == wanted[j]
+            }
+            if same {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+fn lower(byte: u8) -> u8 {
+    if byte >= 65 and byte <= 90 {
+        return byte + 32
+    }
+    return byte
+}
+
+// ---- what is kept for the next build
+
+pub fn kept(s: setup.Setup) -> List[str] {
+    let folder = prepared(s, "kept")
+    var problems = List[str]()
+    let words = setup.read("{folder}/parts/words.ax")
+    let main = setup.read("{folder}/kept.ax")
+    let program = "{folder}/build/kept.exe"
+    let changes = [
+        ["the first time", "parts/words.ax", words.clone()],
+        ["nothing new", "parts/words.ax", words.clone()],
+        ["a line more", "parts/words.ax", "// one line more\n{words}"],
+        ["other code", "parts/words.ax", words.replace(">", ">=")],
+        ["a new function", "parts/words.ax", "{words}\npub fn first(text: str) -> str {{\n    return text[0..1].clone()\n}}\n"],
+        ["its first use", "kept.ax", main.replace("words.longest(", "words.first(")],
+        ["a mistake", "parts/words.ax", words.replace("word.len()", "word.len")],
+        ["as at the start", "kept.ax", main.clone()],
+        ["no mistake", "parts/words.ax", words.clone()],
+    ]
+    for change in changes {
+        setup.write("{folder}/{change[1]}", change[2])
+        let found = s.axiom(folder, ["build", "kept.ax"])
+        let fresh = setup.finished(process.command(s.command, ["build", "--output", "build/fresh.exe", "kept.ax"]).with_folder(folder).with_variable("AXIOM_FRESH", "1"))
+        if found.errors != fresh.errors or found.code != fresh.code {
+            problems.push("{change[0]}: the messages are\n{found.errors}and not\n{fresh.errors}")
+        } else if found.code == 0 and setup.bytes(program) != setup.bytes("{folder}/build/fresh.exe") {
+            problems.push("{change[0]}: the program is another one than a fresh one")
+        }
+    }
+    return problems
+}
+
+// Whatever happens to the files that are kept, the program is right.
+pub fn damaged_parts(s: setup.Setup) -> List[str] {
+    let folder = prepared(s, "damaged_parts")
+    let program = "{folder}/build/kept.exe"
+    let parts = "{folder}/build/kept.parts"
+    s.axiom(folder, ["build", "kept.ax"])
+    let right = setup.bytes(program)
+    var problems = List[str]()
+    for name in setup.names(parts) {
+        for content in ["", "nonsense\n\n -"] {
+            setup.write("{parts}/{name}", content)
+            setup.write(program, content)
+            let output = s.axiom(folder, ["build", "kept.ax"])
+            if output.code != 0 or setup.bytes(program) != right {
+                problems.push("with a damaged {name}, the build ends with {output.code}\n{output.errors}")
+            }
+        }
+    }
+    return problems
+}
+
+pub fn same_tests(s: setup.Setup) -> List[str] {
+    let folder = prepared(s, "same_tests")
+    let path = "{folder}/parts/words.ax"
+    let words = setup.read(path)
+    var said = List[str]()
+    for text in [words.clone(), words.clone(), "// one line more\n{words}", words.replace("word.len() > best.len()", "best == \"\""), words.replace("> best", ">= best"), words.clone()] {
+        setup.write(path, text)
+        let output = s.axiom(folder, ["test", "kept.ax"])
+        let lines = output.text.trim().lines()
+        said.push(lines[lines.len() - 1].clone())
+    }
+    let again = "nothing has changed for them"
+    let wanted = ["2 tests passed", "2 tests passed; 2 of them did so before, and {again}", "2 tests passed; 2 of them did so before, and {again}", "1 of 2 tests failed", "2 tests passed; 1 of them did so before, and {again}", "2 tests passed; 1 of them did so before, and {again}"]
+    if said != wanted {
+        return ["axiom test says\n{said.join("\n")}"]
+    }
+    return List[str]()
+}
+
+// The tests next to the code of the compiler and of the library.
+pub fn inside(s: setup.Setup) -> List[str] {
+    var problems = List[str]()
+    let folder = s.folder("inside")
+    setup.copy_folder("{s.root}/compiler/source", folder)
+    setup.write("{folder}/shape.ax", setup.read("{s.root}/packages/canvas/shape.ax"))
+    for file in ["axiom.ax", "shape.ax"] {
+        let output = s.axiom(folder, ["test", file.clone()])
+        if output.code != 0 or not output.text.contains("passed") {
+            problems.push("{file}: {output.text}{output.errors}")
+        }
+    }
+    return problems
+}

@@ -3,6 +3,7 @@
 
 use codegen.tests
 use command.build
+use command.parts
 use std.env
 use std.fs
 use std.process
@@ -16,28 +17,43 @@ const MOST_SHOWN = 4000
 
 // Returns whether all tests have passed.
 pub fn run(built: build.Tests) -> bool {
-    var numbers = List[int]()
-    for i in 0..built.names.len() {
-        numbers.push(i)
-    }
+    let numbers = built.to_run()
     let limit = env.variable("AXIOM_TEST_LIMIT").unwrap_or("").parse_int().unwrap_or(LIMIT)
     let problems = thread.map(numbers, fn(number: int) -> str { return problem_of(built.program, number, limit) })
-    remove(built.program)
-    var failed = 0
+    var failed = Map[int, bool]()
     for i in 0..problems.len() {
         if problems[i] != "" {
-            failed += 1
-            print("failed: {built.names[i]}\n{problems[i]}\n")
+            failed.set(numbers[i], true)
+            print("failed: {built.names[numbers[i]]}\n{problems[i]}\n")
         }
     }
-    if failed > 0 {
-        print("{failed} of {problems.len()} tests failed")
-    } else if problems.len() == 1 {
-        print("1 test passed")
-    } else {
-        print("{problems.len()} tests passed")
+    if numbers.len() > 0 {
+        remove(built.program)
+        remember(built, failed)
     }
-    return failed == 0
+    let count = built.names.len()
+    var others = ""
+    if numbers.len() < count {
+        others = "; {count - numbers.len()} of them did so before, and nothing has changed for them"
+    }
+    if failed.len() > 0 {
+        print("{failed.len()} of {count} tests failed")
+    } else if count == 1 {
+        print("1 test passed{others.replace("1 of them did", "it did").replace("for them", "for it")}")
+    } else {
+        print("{count} tests passed{others}")
+    }
+    return failed.len() == 0
+}
+
+fn remember(built: build.Tests, failed: Map[int, bool]) {
+    var passed = List[str]()
+    for i in 0..built.names.len() {
+        if built.depends_on[i] != "" and not failed.contains(i) {
+            passed.push(built.depends_on[i].clone())
+        }
+    }
+    parts.remember_passed(built.output, built.by, passed)
 }
 
 // Windows holds the file of a program a little longer than the program runs.

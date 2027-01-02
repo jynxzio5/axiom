@@ -1,0 +1,23 @@
+// What Windows shows of a program, with mistakes.
+about(
+    name: "",
+    version: 1.2,
+    company: "{1 + 1}",
+    name: "Twice",
+    versoin: "1.2",
+    publisher: "me",
+    copyright: 5 == 5,
+    icon: "missing.ico",
+    "nameless",
+)
+
+about(name: "Another one")
+
+about(version: "1.2-beta", icon: "about.ax")
+
+pub about(name: "Public")
+
+fn main() {
+    about(name: "Inside")
+    print("{inner.radius()}")
+}

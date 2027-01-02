@@ -1,0 +1,40 @@
+// Built with `--private`: says nothing about its source. `private.out` has what it says for each number, and what that means.
+use std.env
+use std.fs
+use std.thread
+
+struct Hidden {
+    secret_name: int
+}
+
+fn main() {
+    let xs = [1, 2, 3]
+    let n = env.args()[0].parse_int().expect("a number is needed")
+    let text = "añb"
+    match n {
+        1 => print("{xs[n + 4]}")
+        2 => print("{9223372036854775807 + n}")
+        3 => panic("The file is broken.")
+        4 => print("{xs[2..n - 3]}")
+        5 => print(text[0..n - 3])
+        6 => {
+            let c = thread.Channel[int]()
+            c.receive()
+        }
+        7 => print("{u8(n * 100)}")
+        8 => print("{n / (n - 8)}")
+        9 => print("{Hidden(secret_name: 5).secret_name}")
+        10 => {
+            let m = Map[str, int]()
+            print("{m["key"]}")
+        }
+        11 => print("{float(n).sqrt() / 0.0 - float(n)} {int(1.0e300)}")
+        12 => deep(n)
+        _ => print(fs.read_text("nothing.txt").expect("no file"))
+    }
+}
+
+fn deep(n: int) {
+    deep(n + 1)
+    print("{n}")
+}

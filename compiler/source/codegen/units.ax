@@ -4,12 +4,21 @@
 // together with the functions that only it calls. Small functions are copied into every unit that calls them, because
 // they are worth being built into their callers; the linker keeps one copy of those that weren't.
 //
-// The split depends on the program only and not on the computer, so the same program always gives the same result.
+// The split depends on the program only and not on the computer, so the same program always gives the same result. A small
+// change in the program changes few units, because only these are compiled again, see `command/parts.ax`. For the same
+// reason the places for messages are in a unit of their own.
+
+use diagnostics.digest
 
 // A program up to this many lines of LLVM IR stays in one piece.
 const WHOLE = 3000
 // About how many lines a unit of a larger program gets.
 const UNIT = 1200
+// A unit ends where the name of a function decides it, from this many lines on. So a change only moves the ends near it.
+const LEAST = 600
+const MOST = 2000
+// One of so many names ends a unit.
+const ONE_OF = 8
 // Functions up to this many lines are copied ...
 const SMALL = 40
 // ... and up to this many if their code depends on a type, such as the methods of `Map`.
@@ -37,6 +46,8 @@ pub struct Definition {
 pub struct Named {
     pub symbol: str
     pub text: str
+    // For a place in the source, its value; otherwise empty.
+    pub place: str
 }
 
 pub struct Parts {
@@ -64,7 +75,7 @@ fn is_name(byte: int) -> bool {
 }
 
 // The items a piece of LLVM IR names, as `@name` or `@"any name"`, from `start` on.
-fn items_in(text: str, start: int, numbers: Map[str, int]) -> List[int] {
+pub fn items_in(text: str, start: int, numbers: Map[str, int]) -> List[int] {
     let bytes = text.bytes()
     var found = Map[int, bool]()
     var at = start
@@ -106,18 +117,24 @@ fn lines_of(text: str) -> int {
     return count
 }
 
+// The number of each item by its symbol.
+pub fn numbered(parts: Parts) -> Map[str, int] {
+    var numbers = Map[str, int]()
+    for i in 0..parts.functions.len() {
+        numbers.set(parts.functions[i].symbol.clone(), i)
+    }
+    for i in 0..parts.globals.len() {
+        numbers.set(parts.globals[i].symbol.clone(), parts.functions.len() + i)
+    }
+    for i in 0..parts.declarations.len() {
+        numbers.set(parts.declarations[i].symbol.clone(), parts.functions.len() + parts.globals.len() + i)
+    }
+    return numbers
+}
+
 // Writes the units. `end` belongs into each of them.
 pub fn split(parts: Parts, end: str) -> List[str] {
-    var numbers = Map[str, int]()
-    for f in parts.functions {
-        numbers.set(f.symbol.clone(), numbers.len())
-    }
-    for global in parts.globals {
-        numbers.set(global.symbol.clone(), numbers.len())
-    }
-    for declaration in parts.declarations {
-        numbers.set(declaration.symbol.clone(), numbers.len())
-    }
+    let numbers = numbered(parts)
     var s = Splitter(functions: parts.functions.len(), globals: parts.globals.len(), needs: List[List[int]](), lines: List[int](), copied: List[bool]())
     var total = 0
     for f in parts.functions {
@@ -219,14 +236,9 @@ fn find_owners(s: Splitter, parts: Parts) -> List[int] {
     for _ in 0..s.functions {
         sizes.push(0)
     }
-    var total = 0
     for i in 0..s.functions {
         sizes[group_of(mut groups, i)] += s.lines[i]
-        if not s.copied[i] {
-            total += s.lines[i]
-        }
     }
-    let size = total / ((total + UNIT - 1) / UNIT).max(1)
     var units = List[int]()
     for _ in 0..s.functions {
         units.push(-1)
@@ -238,7 +250,7 @@ fn find_owners(s: Splitter, parts: Parts) -> List[int] {
         if s.copied[function] or units[group] >= 0 {
             continue
         }
-        if filled > 0 and filled + sizes[group] / 2 > size {
+        if filled > 0 and (filled + sizes[group] > MOST or filled >= LEAST and ends_unit(parts.functions[function].symbol)) {
             unit += 1
             filled = 0
         }
@@ -250,6 +262,10 @@ fn find_owners(s: Splitter, parts: Parts) -> List[int] {
         owners.push(units[group_of(mut groups, i)])
     }
     return owners
+}
+
+fn ends_unit(symbol: str) -> bool {
+    return int(digest.short(symbol).bytes()[0]) % ONE_OF == 0
 }
 
 // A function with a single caller is worth being built into it, so both get the same group.
@@ -334,7 +350,10 @@ fn write(parts: Parts, s: Splitter, owners: List[int], end: str) -> List[str] {
     }
     var units = List[str]()
     for unit in 0..contents.len() {
-        units.push(write_unit(parts, s, owners, users, unit, contents[unit], end))
+        units.push(write_unit(parts, s, owners, users, unit, contents.len(), contents[unit], end))
+    }
+    if contents.len() > 1 {
+        units.push(places_of(parts))
     }
     return units
 }
@@ -368,14 +387,21 @@ fn contents_of(s: Splitter, owners: List[int], unit: int) -> List[int] {
     return items
 }
 
-fn write_unit(parts: Parts, s: Splitter, owners: List[int], users: List[int], unit: int, items: List[int], end: str) -> str {
+fn write_unit(parts: Parts, s: Splitter, owners: List[int], users: List[int], unit: int, contents_count: int, items: List[int], end: str) -> str {
     var head = [SYSTEM]
     var functions = List[str]()
     for item in items {
         if item >= s.functions + s.globals {
             head.push("{parts.declarations[item - s.functions - s.globals].text}\n")
         } else if item >= s.functions {
-            head.push("{parts.globals[item - s.functions].text}\n")
+            let global = parts.globals[item - s.functions]
+            if global.place == "" {
+                head.push("{global.text}\n")
+            } else if contents_count > 1 {
+                head.push("{global.symbol} = external hidden global i8\n")
+            } else {
+                head.push("{global.symbol} = private unnamed_addr {global.place}\n")
+            }
         } else if parts.functions[item].known and owners[item] == unit {
             functions.push(defined(parts.functions[item], "", ""))
         } else if s.copied[item] and users[item] > 1 {
@@ -392,6 +418,26 @@ fn write_unit(parts: Parts, s: Splitter, owners: List[int], users: List[int], un
         }
     }
     return "{head.join("")}{functions.join("")}{end}"
+}
+
+// The unit with all places. Equal ones are there once, and the linker leaves out those that no code needs any more.
+fn places_of(parts: Parts) -> str {
+    var texts = [SYSTEM]
+    var first = Map[str, str]()
+    for global in parts.globals {
+        if global.place == "" {
+            continue
+        }
+        match first.get(global.place) {
+            some(other) => texts.push("{global.symbol} = hidden alias i8, ptr {other}\n")
+            none => {
+                first.set(global.place.clone(), global.symbol.clone())
+                texts.push(comdat(global.symbol))
+                texts.push("{global.symbol} = weak_odr hidden unnamed_addr {global.place.replace(", align", ", comdat, align")}\n")
+            }
+        }
+    }
+    return texts.join("")
 }
 
 fn defined(f: Definition, kind: str, comdat: str) -> str {

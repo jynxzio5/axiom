@@ -1,0 +1,75 @@
+// What stands in a program that is built with `--private` in place of the texts about its bugs: a code for each place, such
+// as `main.ax:12:9`, and for each message that the compiler, the library or the runtime brings. Only the map, which stays
+// with its programmer, says what they mean, see `command/places.ax`.
+//
+// Every code depends on the whole source of the program. So the same source always gives the same program, and a code from
+// another version is not in the map, instead of meaning something else there.
+
+use codegen.generator
+use diagnostics.source
+
+const LENGTH = 6
+// From the hash function FNV-1a.
+const START = u64(14695981039346656037)
+const STEP = u64(1099511628211)
+
+pub struct Codes {
+    pub wanted: bool
+    start: u64
+    known: Map[str, str]
+    taken: Map[str, bool]
+    // For the map: a line for each code, with the text behind it.
+    pub lines: List[str]
+
+    // The code for a text about a bug.
+    pub fn of(mut self, text: str) -> str {
+        match self.known.get(text) {
+            some(code) => return code.clone()
+            none => {}
+        }
+        var hash = added(self.start, text.bytes())
+        var code = last_digits(hash)
+        // Two texts never share one.
+        while self.taken.contains(code) {
+            hash = added(hash, text.bytes())
+            code = last_digits(hash)
+        }
+        self.taken.set(code.clone(), true)
+        self.known.set(text.clone(), code.clone())
+        self.lines.push("{code} {text.replace("\n", " ")}")
+        return code
+    }
+}
+
+fn last_digits(hash: u64) -> str {
+    // The upper bits depend on everything, the lowest ones only on the lowest ones.
+    return generator.hexadecimal(hash >> u64(64 - 4 * LENGTH), LENGTH)
+}
+
+fn added(start: u64, bytes: List[u8]) -> u64 {
+    var hash = start
+    for byte in bytes {
+        hash = (hash ^ u64(byte)).wrapping_mul(STEP)
+    }
+    // Short texts that differ only at the end would otherwise start with the same digits.
+    hash = (hash ^ (hash >> u64(32))).wrapping_mul(STEP)
+    return (hash ^ (hash >> u64(29))).wrapping_mul(STEP)
+}
+
+pub fn none_wanted() -> Codes {
+    return Codes(wanted: false, start: START, known: Map[str, str](), taken: Map[str, bool](), lines: List[str]())
+}
+
+// Codes for a program with these files. `others` are the lines of the runtime, whose codes mean something already.
+pub fn codes(files: source.Files, others: List[str]) -> Codes {
+    var new = none_wanted()
+    new.wanted = true
+    for file in files.files {
+        new.start = added(new.start, file.bytes)
+    }
+    for line in others {
+        new.taken.set(line.split(" ")[0].clone(), true)
+        new.lines.push(line.clone())
+    }
+    return new
+}

@@ -11,17 +11,19 @@ pub struct Options {
     pub args: List[str]
     // Where the finished program is written; empty for the usual place.
     pub output: str
+    // The program says nothing about its source, see `codegen/codes.ax`.
+    pub private: bool
     pub freestanding: Option[entry.Freestanding]
 }
 
 const SUBSYSTEMS = "console windows native"
 // These stand in front of a word of their own.
 const WITH_VALUE = "--subsystem --entry --output --libpath --lib"
-const ALONE = "--json --freestanding --driver"
+const ALONE = "--json --private --freestanding --driver"
 
 // Returns what is wrong as text.
 pub fn read(command: str, words: List[str]) -> Result[Options, str] {
-    var found = Options(json: false, file: "", args: List[str](), output: "", freestanding: none)
+    var found = Options(json: false, file: "", args: List[str](), output: "", private: false, freestanding: none)
     var wanted = entry.Freestanding(subsystem: "", entry: "", driver: false, libraries: List[str](), folders: List[str]())
     var is_freestanding = false
     // The first option that only such a program has.
@@ -56,6 +58,9 @@ pub fn read(command: str, words: List[str]) -> Result[Options, str] {
         } else if word == "--json" {
             found.json = true
             continue
+        } else if word == "--private" {
+            found.private = true
+            continue
         } else if word == "--freestanding" {
             is_freestanding = true
             continue
@@ -70,6 +75,9 @@ pub fn read(command: str, words: List[str]) -> Result[Options, str] {
     }
     if found.file == "" {
         return err("write `axiom {command} <file.ax>`")
+    }
+    if found.private and command != "build" and command != "run" {
+        return err("`--private` changes the finished program, so it is only for `axiom build` and `axiom run`")
     }
     if command == "test" and (special != "" or is_freestanding or found.output != "") {
         return err("`axiom test` has only the option `--json`: tests always run with Axiom's runtime, and their program is removed afterwards")

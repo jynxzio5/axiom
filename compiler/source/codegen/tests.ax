@@ -30,6 +30,14 @@ pub fn start(mut g: generator.Generator, tests: List[program.Test]) -> str {
     return "  %number = call i64 @ax_test_number()\n  switch i64 %number, label %none [ {cases.join(" ")} ]\n{blocks.join("")}{end}"
 }
 
+pub fn symbols(mut g: generator.Generator, tests: List[program.Test]) -> List[str] {
+    var found = List[str]()
+    for test in tests {
+        found.push(g.instance(test.function, List[int]()))
+    }
+    return found
+}
+
 // ---- `assert`
 
 pub fn check(mut g: generator.Generator, mut f: writer.Writer, value: program.Value) {

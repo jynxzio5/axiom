@@ -50,7 +50,7 @@ pub fn check(mut c: checker.Checker, mut f: scope.Scope, args: List[ast.Arg], sp
 }
 
 // The folder of a source file, with `/` at its end.
-fn folder(c: checker.Checker, file: int) -> str {
+pub fn folder(c: checker.Checker, file: int) -> str {
     let parts = c.files.files[file].path.split("/")
     var start = ""
     if parts.len() > 1 {

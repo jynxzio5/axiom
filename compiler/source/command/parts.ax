@@ -1,0 +1,181 @@
+// What a build keeps for the next one, in `build/main.parts`: the object files, so that LLVM only works on what has
+// changed, and what the program was made of, so that nothing is done when nothing has changed.
+//
+// An object file has the digest of everything it depends on as its name, so a wrong one is never taken. Anybody may
+// delete the folder at any time.
+
+use diagnostics.digest
+use codegen.llvm
+use command.paths
+use std.env
+use std.fs
+
+const ENDING = ".parts"
+const OBJECT = ".obj"
+// The file that says what the program was made of.
+const MADE = "made"
+// In place of the digest of a file that isn't there.
+const NO_FILE = "-"
+
+extern "kernel32" {
+    fn GetFileAttributesExW(path: Ptr[u16], level: u32, out: Ptr[u32]) -> i32
+}
+
+pub struct Objects {
+    pub paths: List[str]
+    // How many of them are from an earlier build.
+    pub kept: int
+}
+
+pub fn folder(output: str) -> str {
+    return "{output}{ENDING}"
+}
+
+// People who work on the compiler can set `AXIOM_FRESH`, and then nothing is used again.
+pub fn is_fresh() -> bool {
+    return env.variable("AXIOM_FRESH") != none
+}
+
+// The object files for these units. `fresh` builds all of them, also those that are there.
+pub fn compile(units: List[str], output: str, driver: bool, fresh: bool) -> Result[Objects, str] {
+    let place = folder(output)
+    fs.create_folder(place).map_err(fn(own error: fs.Error) -> str { return "{error}" })?
+    let by = "{llvm.settings(driver)} {state(llvm.library()?)}"
+    var paths_of_all = List[str]()
+    var names = Map[str, bool]()
+    var missing = List[str]()
+    var new = List[str]()
+    for unit in units {
+        let name = "{digest.of_text("{by}\n{unit}")}{OBJECT}"
+        let path = paths.join(place, name)
+        names.set(name, true)
+        if fresh or is_fresh() or not fs.exists(path) {
+            missing.push(unit.clone())
+            new.push(path.clone())
+        }
+        paths_of_all.push(path)
+    }
+    if missing.len() > 0 {
+        // An object file only gets its name when it is complete.
+        var unfinished = List[str]()
+        for path in new {
+            unfinished.push("{path}.new")
+        }
+        llvm.compile(missing, unfinished, driver)?
+        for i in 0..new.len() {
+            fs.move(unfinished[i], new[i]).map_err(fn(own error: fs.Error) -> str { return "{error}" })?
+        }
+    }
+    // What no unit needs any more.
+    for name in fs.list(place).unwrap_or(List[str]()) {
+        if not names.contains(name) and (name.ends_with(OBJECT) or name.ends_with("{OBJECT}.new")) {
+            match fs.remove(paths.join(place, name)) {
+                ok(_) => {}
+                // It is only in the way, and the next build tries again.
+                err(_) => {}
+            }
+        }
+    }
+    return ok(Objects(paths: paths_of_all, kept: units.len() - missing.len()))
+}
+
+// ---- the whole program
+
+// Writes down what the program was made of. `by` is what else it depends on, and `used` are the files.
+pub fn remember(output: str, by: str, used: List[str], program: str) {
+    var lines = [by.clone()]
+    for path in used {
+        lines.push("{content_of(path)} {path}")
+    }
+    lines.push("{content_of(program)} {program}")
+    match fs.write_text(paths.join(folder(output), MADE), lines.join("\n")) {
+        ok(_) => {}
+        // Without it, the next build only takes longer.
+        err(_) => {}
+    }
+}
+
+// Whether the program is there and was made of exactly this.
+pub fn is_same(output: str, by: str, program: str) -> bool {
+    if is_fresh() {
+        return false
+    }
+    let text = match fs.read_text(paths.join(folder(output), MADE)) {
+        ok(found) => found
+        err(_) => return false
+    }
+    let lines = text.lines()
+    if lines.len() < 2 or lines[0] != by or not lines[lines.len() - 1].ends_with(" {program}") {
+        return false
+    }
+    for line in lines[1..lines.len()] {
+        let sign = line.find(" ").unwrap_or(0)
+        if line[0..sign] != content_of(line[(sign + 1).min(line.len())..line.len()]) {
+            return false
+        }
+    }
+    return true
+}
+
+// ---- tests
+
+// The file with the tests that have passed.
+const PASSED = "passed"
+// With this variable the runtime looks for more mistakes, so a test that has passed without it may fail.
+const MORE_CHECKS = "AXIOM_CHECK_MEMORY"
+
+// What the tests depended on that have passed with the same tools.
+pub fn passed(output: str, by: str) -> Map[str, bool] {
+    var found = Map[str, bool]()
+    if is_fresh() or env.variable(MORE_CHECKS) != none {
+        return found
+    }
+    let lines = match fs.read_text(paths.join(folder(output), PASSED)) {
+        ok(text) => text.lines()
+        err(_) => return found
+    }
+    if lines.len() > 0 and lines[0] == by {
+        for line in lines[1..lines.len()] {
+            found.set(line.clone(), true)
+        }
+    }
+    return found
+}
+
+pub fn remember_passed(output: str, by: str, all: List[str]) {
+    match fs.write_text(paths.join(folder(output), PASSED), "{by}\n{all.join("\n")}") {
+        ok(_) => {}
+        // Without it, they only run again.
+        err(_) => {}
+    }
+}
+
+fn content_of(path: str) -> str {
+    return match fs.read_bytes(path) {
+        ok(content) => digest.long(content)
+        err(_) => NO_FILE.clone()
+    }
+}
+
+// The size of a file and when it was written, for files that are too large to read each time.
+pub fn state(path: str) -> str {
+    let name = path.to_c16()
+    // Flags, three times of two numbers each, of which the last is when it was written, and the size.
+    var found = List[u32]()
+    for _ in 0..9 {
+        found.push(0)
+    }
+    if unsafe GetFileAttributesExW(name.ptr(), 0, found.ptr()) == 0 {
+        return NO_FILE.clone()
+    }
+    return "{path} {found[5]}.{found[6]} {found[7]}.{found[8]}"
+}
+
+// The same for all files in a folder.
+pub fn state_of_folder(path: str) -> str {
+    var all = List[str]()
+    for name in fs.list(path).unwrap_or(List[str]()) {
+        all.push(state(paths.join(path, name)))
+    }
+    return all.join(" ")
+}

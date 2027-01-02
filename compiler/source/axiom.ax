@@ -4,6 +4,7 @@ use check.entry
 use command.build
 use command.inspect
 use command.options
+use command.places
 use command.testing
 use diagnostics.render
 use std.env
@@ -12,7 +13,7 @@ use std.process
 
 const VERSION = "0.1.0-alpha"
 
-const HELP = "The Axiom compiler (alpha)\n\n  axiom check <file.ax>             find mistakes\n  axiom build <file.ax>             write build/<file>.exe next to the program\n  axiom run <file.ax> [arguments]   build the program and start it\n  axiom <file.ax> [arguments]       the same, shorter\n  axiom test <file.ax>              run the tests in a program or module and in what it uses\n\n  axiom source <std.module>         show a module of the standard library\n  axiom inspect <file.ax> [line:column]\n                                    for editors: messages, names and outline as JSON, or what\n                                    fits at the place. Files that are open in the editor come\n                                    through the standard input: for each one a line with the\n                                    path, a line with the number of bytes, and the text\n\n  --json                            write the messages as JSON, before the file name\n  --output <file>                   for build and run: where the finished program is written\n  --freestanding                    for check, build and run: without Axiom's runtime, and only with\n                                    the libraries that the program names. Then there are also\n    --entry <function>              where the program starts, such as a `pub extern fn Start()`\n    --subsystem <console, windows or native>\n    --driver                        a driver for Windows, build/<file>.sys\n    --libpath <folder>              another folder with libraries\n    --lib <name>                    another library\n  --version                         show the version\n"
+const HELP = "The Axiom compiler (alpha)\n\n  axiom check <file.ax>             find mistakes\n  axiom build <file.ax>             write build/<file>.exe next to the program\n  axiom run <file.ax> [arguments]   build the program and start it\n  axiom <file.ax> [arguments]       the same, shorter\n  axiom test <file.ax>              run the tests in a program or module and in what it uses\n\n  axiom where <file.ax> <code>      say what a code in a message of a private program means\n  axiom source <std.module>         show a module of the standard library\n  axiom inspect <file.ax> [line:column]\n                                    for editors: messages, names and outline as JSON, or what\n                                    fits at the place. Files that are open in the editor come\n                                    through the standard input: for each one a line with the\n                                    path, a line with the number of bytes, and the text\n\n  --json                            write the messages as JSON, before the file name\n  --output <file>                   for build and run: where the finished program is written\n  --private                         for build and run: the program says nothing about its source; its\n                                    messages have codes, and build/<file>.places knows their meaning\n  --freestanding                    for check, build and run: without Axiom's runtime, and only with\n                                    the libraries that the program names. Then there are also\n    --entry <function>              where the program starts, such as a `pub extern fn Start()`\n    --subsystem <console, windows or native>\n    --driver                        a driver for Windows, build/<file>.sys\n    --libpath <folder>              another folder with libraries\n    --lib <name>                    another library\n  --version                         show the version\n"
 
 const MISTAKE = 1
 const WRONG_USE = 2
@@ -35,6 +36,7 @@ fn main() {
         "test" => run_tests(rest)
         "source" => show_source(rest)
         "runtime" => build_runtime(rest)
+        "where" => show_place(rest)
         "inspect" => answer_editor(rest)
         INSPECT_HERE => answer_here(rest)
         "--version" => print("axiom {VERSION}")
@@ -74,7 +76,7 @@ fn compile(command: str, given: List[str]) {
             err(problem) => tell(problem, json)
         }
     } else {
-        match build.build(file, read.freestanding, read.output) {
+        match build.build(file, read.freestanding, read.output, read.private) {
             ok(path) => program = path.clone()
             err(problem) => tell(problem, json)
         }
@@ -125,12 +127,23 @@ fn tell(problem: build.Problem, json: bool) -> Never {
 
 // For people who work on Axiom itself.
 fn build_runtime(args: List[str]) {
-    if args.len() != 1 {
-        wrong_use("write `axiom runtime runtime/source/axiom_runtime.ax`")
+    let private = args.len() == 2 and args[0] == "--private"
+    if args.len() != 1 and not private {
+        wrong_use("write `axiom runtime runtime/source/axiom_runtime.ax`, or `axiom runtime --private ...`")
     }
-    match build.build_runtime(args[0]) {
+    match build.build_runtime(args[args.len() - 1], private) {
         ok(path) => print(path)
         err(problem) => tell(problem, false)
+    }
+}
+
+fn show_place(args: List[str]) {
+    if args.len() != 2 {
+        wrong_use("write `axiom where main.ax 7F3A9C-1B44E0` with the code from the message")
+    }
+    match places.meaning(args[0], args[1]) {
+        ok(text) => print(text)
+        err(problem) => stop(problem)
     }
 }
 

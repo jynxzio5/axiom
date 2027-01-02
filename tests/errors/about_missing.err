@@ -1,0 +1,6 @@
+error[about] about_missing.ax:2:1-2:21
+about(version: "1.2")
+^^^^^^^^^^^^^^^^^^^^^
+wrong: the program needs a name here
+fix: write `about(name: "Notes")`, with the name that Windows shows
+

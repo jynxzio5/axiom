@@ -18,6 +18,9 @@ use syntax.ast
 pub fn check_functions(mut c: checker.Checker, trees: List[List[ast.Item]]) {
     for i in 0..c.bodies.len() {
         let place = c.bodies[i]
+        if c.clean.skipped[place.module] {
+            continue
+        }
         let tree = body_of(trees[place.module][place.item], place.method)
         if has_syntax_error(c, tree.span) {
             if c.names.wanted {

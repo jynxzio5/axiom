@@ -247,6 +247,11 @@ fn round(mut g: generator.Generator, mut f: writer.Writer, from: int, to: int, v
 }
 
 fn stop_conversion(mut g: generator.Generator, mut f: writer.Writer, bad: str, report: str, scalar: str, value: str, to: int, span: source.Span) {
+    if g.codes.wanted {
+        // The code can't have the number in it, but the type.
+        f.stop_if_with(mut g, bad, "the number doesn't fit into {g.types.show(to)}", span)
+        return
+    }
     let name = g.message(g.types.show(to))
     let place = f.place_of(mut g, span)
     let good = f.stop_if(bad)

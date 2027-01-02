@@ -525,6 +525,7 @@ fn outline_of(c: checker.Checker, trees: List[List[ast.Item]], numbers: Numbers,
             }
             ast.ItemKind.Function(tree) => add(mut outline, numbers, tree.name, item.span, List[Part]())
             ast.ItemKind.Test(tree) => add(mut outline, numbers, tree.name, item.span, List[Part]())
+            ast.ItemKind.About(_) => {}
             ast.ItemKind.Extern(tree) => add_methods(mut outline, numbers, tree.functions)
             ast.ItemKind.Builtin(tree) => {
                 var parts = List[Part]()

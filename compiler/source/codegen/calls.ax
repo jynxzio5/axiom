@@ -29,6 +29,51 @@ fn is_simple(value: program.Value) -> bool {
     }
 }
 
+// The functions that get words about a bug, and which argument these are.
+struct Telling {
+    name: str
+    at: int
+}
+
+// For a program built with `--private`: the code for the words that Axiom's own library or runtime gives to one of these
+// functions, or nothing. Words of the program itself stay, because they may be meant for its users.
+fn hidden_words(mut g: generator.Generator, callee: program.Call, value: program.Value, i: int) -> str {
+    if callee.function < 0 or not g.hides_words() {
+        return ""
+    }
+    let name = g.functions[callee.function].name.clone()
+    for one in [Telling(name: "panic", at: 0), Telling(name: "stop", at: 0), Telling(name: "Option.expect", at: 1), Telling(name: "Result.expect", at: 1)] {
+        if one.name == name and one.at == i and has_words(value) {
+            let words = g.files.text(value.span)
+            if words.len() > 2 {
+                return g.codes.of(words[1..words.len() - 1].replace("\\\"", "\""))
+            }
+        }
+    }
+    return ""
+}
+
+// Whether a part of this text is written in the source.
+fn has_words(value: program.Value) -> bool {
+    match value.kind {
+        program.ValueKind.Text(words) => return words.trim() != ""
+        program.ValueKind.Join => {
+            for part in value.parts {
+                match part.kind {
+                    program.ValueKind.Text(words) => {
+                        if words.trim() != "" {
+                            return true
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    return false
+}
+
 // A `mut` argument that lies in a packed struct, where the function couldn't use it: it gets a copy, which is written back.
 struct Copy {
     ty: int
@@ -57,7 +102,10 @@ pub fn call(mut g: generator.Generator, mut f: writer.Writer, value: program.Val
     var copies = List[Copy]()
     for i in 0..callee.modes.len() {
         let mode = callee.modes[i]
-        if callee.function >= 0 and g.functions[callee.function].name == "Array.ptr" {
+        let code = hidden_words(mut g, callee, value.parts[first + i], i)
+        if code != "" {
+            values.push(expressions.read(mut g, mut f, program.leaf(program.ValueKind.Text(code), types.STR, value.span)))
+        } else if callee.function >= 0 and g.functions[callee.function].name == "Array.ptr" {
             // The place of the array itself, never that of a copy.
             values.push(expressions.address(mut g, mut f, value.parts[i]))
         } else if mode == ast.Mode.Mut {

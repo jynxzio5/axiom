@@ -1,0 +1,84 @@
+error[about] about.ax:3:11-3:12
+    name: "",
+          ^^
+wrong: the name is empty
+fix: write the name that Windows shows
+
+error[about] about.ax:4:14-4:16
+    version: 1.2,
+             ^^^
+wrong: the version is a text, so it stands in quotes
+fix: replace 4:14-4:16 with `"1.2"`
+
+error[about] about.ax:5:14-5:22
+    company: "{1 + 1}",
+             ^^^^^^^^^
+wrong: this must be known before the program runs
+fix: write the text here without `{ }`, or name a `const`
+
+error[about] about.ax:6:5-6:8
+    name: "Twice",
+    ^^^^
+wrong: `name` is already there
+fix: delete one of them
+
+error[about] about.ax:7:5-7:11
+    versoin: "1.2",
+    ^^^^^^^
+wrong: `about` has no `versoin`
+fix: replace 7:5-7:11 with `version`
+
+error[about] about.ax:8:5-8:13
+    publisher: "me",
+    ^^^^^^^^^
+wrong: `about` has no `publisher`
+fix: these are all: name, version, company, copyright, icon
+
+error[type-mismatch] about.ax:9:16-9:21
+    copyright: 5 == 5,
+               ^^^^^^
+wrong: expected a `str`, found a `bool`
+fix: replace 9:16-9:21 with `"{5 == 5}"`
+
+error[unknown-file] about.ax:10:11-10:23
+    icon: "missing.ico",
+          ^^^^^^^^^^^^^
+wrong: there is no file missing.ico
+fix: name an `.ico` file; its path starts in the folder of this source file
+
+error[about] about.ax:11:5-11:14
+    "nameless",
+    ^^^^^^^^^^
+wrong: every part of `about` has its name in front of it
+fix: write `about(name: "Notes", version: "1.2.0", icon: "notes.ico")`
+
+error[about] about.ax:14:1-14:26
+about(name: "Another one")
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: the program already has an `about`, at 2:1
+fix: put everything into one of them
+
+error[about] about.ax:16:1-16:44
+about(version: "1.2-beta", icon: "about.ax")
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: the program already has an `about`, at 2:1
+fix: put everything into one of them
+
+error[syntax] about.ax:18:1-18:3
+pub about(name: "Public")
+^^^
+wrong: nothing in the program can use `about`, so it is never `pub`
+fix: delete 18:1-18:4
+
+error[about] about.ax:18:5-18:25
+pub about(name: "Public")
+    ^^^^^^^^^^^^^^^^^^^^^
+wrong: the program already has an `about`, at 2:1
+fix: put everything into one of them
+
+error[about] about.ax:21:5-21:9
+    about(name: "Inside")
+    ^^^^^
+wrong: `about` stands outside of functions
+fix: move it in front of the first function of the main file
+

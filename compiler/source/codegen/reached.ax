@@ -1,0 +1,77 @@
+// Finds out what a test depends on, so that one that has passed is only run again when its result can have changed.
+
+use codegen.units
+use diagnostics.digest
+
+// What the runtime offers and what gives the same result each time. With anything else, such as the input, the clock,
+// other threads or a function of C, a test may end differently although nothing in the program has changed.
+const SAME_EACH_TIME = "ax_alloc ax_codes ax_eprint ax_float_fixed ax_flush ax_free ax_hash_text ax_is_text ax_join_texts ax_list_reserve ax_list_room ax_panic ax_panic_fixed ax_panic_float ax_panic_index ax_panic_int ax_panic_key ax_panic_range ax_panic_u64 ax_pool_add ax_pool_contains ax_pool_ids ax_pool_remove ax_print ax_read_float ax_read_int ax_repair ax_seed ax_show_bool ax_show_bytes ax_show_f32 ax_show_float ax_show_int ax_show_quoted ax_show_text ax_show_u64 ax_sort ax_sort_by_numbers ax_sort_by_texts ax_sort_numbers ax_str ax_str_bytes ax_str_chars ax_str_clone ax_str_compare ax_str_contains ax_str_ends_with ax_str_equal ax_str_lines ax_str_position ax_str_repeat ax_str_replace ax_str_slice ax_str_split ax_str_starts_with ax_str_to_c ax_str_to_c16 ax_str_to_lower ax_str_to_upper ax_str_trim ax_test_failed ax_text_of ax_text_of16 ax_write"
+// What the compiler itself takes from C.
+const FROM_C = "memcmp pow exp log sin cos tan atan2"
+// LLVM's own functions.
+const OF_LLVM = "@llvm."
+
+// A digest of all the code that each of these functions can reach; empty if its result may be another one each time.
+pub fn digests(parts: units.Parts, symbols: List[str]) -> List[str] {
+    let numbers = units.numbered(parts)
+    let count = parts.functions.len() + parts.globals.len()
+    // What is known about each item so far.
+    var needs = List[List[int]]()
+    var contents = List[str]()
+    for _ in 0..count {
+        needs.push(List[int]())
+        contents.push("")
+    }
+    var harmless = Map[str, bool]()
+    for name in "{SAME_EACH_TIME} {FROM_C}".split(" ") {
+        harmless.set("@{name}", true)
+    }
+    var found = List[str]()
+    for symbol in symbols {
+        var seen = Map[int, bool]()
+        var left = [numbers[symbol]]
+        var good = true
+        while good and left.len() > 0 {
+            let item = left.pop().expect("there is one left")
+            if seen.contains(item) {
+                continue
+            }
+            seen.set(item, true)
+            if item >= count {
+                let name = parts.declarations[item - count].symbol
+                good = harmless.contains(name) or name.starts_with(OF_LLVM)
+                continue
+            }
+            if contents[item] == "" {
+                let text = text_of(parts, item)
+                needs[item] = units.items_in(text, 0, numbers)
+                contents[item] = digest.of_text(text)
+            }
+            for inner in needs[item] {
+                left.push(inner)
+            }
+        }
+        if not good {
+            found.push("")
+            continue
+        }
+        var all = List[str]()
+        for item in seen.keys() {
+            if item < count {
+                all.push(contents[item].clone())
+            }
+        }
+        all.sort()
+        found.push(digest.of_text("{symbol}\n{all.join("\n")}"))
+    }
+    return found
+}
+
+// The places for messages don't count, because a test that passes has none.
+fn text_of(parts: units.Parts, item: int) -> str {
+    if item < parts.functions.len() {
+        let f = parts.functions[item]
+        return "{f.result} {f.symbol}({f.params})\n{f.body}"
+    }
+    return parts.globals[item - parts.functions.len()].text.clone()
+}

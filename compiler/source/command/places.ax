@@ -1,0 +1,55 @@
+// The map of a program that was built with `--private`: what each code in its messages means.
+
+use command.paths
+use std.fs
+
+const HEAD = "# What the codes of this program mean, for `axiom where`. Keep one for every version that you publish, and don't publish it."
+pub const ENDING = ".places"
+
+// The program `build/main.exe` has its map in `build/main.places`, wherever the program itself is written.
+pub fn text(lines: List[str]) -> str {
+    return "{HEAD}\n{lines.join("\n")}\n"
+}
+
+// The lines with codes in the text of a map.
+pub fn lines(map: str) -> List[str] {
+    var found = List[str]()
+    for line in map.lines() {
+        if line != "" and not line.starts_with("#") {
+            found.push(line.clone())
+        }
+    }
+    return found
+}
+
+// What `7F3A9C-1B44E0` from the message `error 7F3A9C-1B44E0` stands for: `main.ax:12:9: division by zero`. `file` is the
+// program, or a map that was kept.
+pub fn meaning(file: str, code: str) -> Result[str, str] {
+    var path = paths.shown(file)
+    if path.ends_with(".ax") {
+        path = paths.join(paths.join(paths.folder_of(path), "build"), "{paths.without_ending(paths.name(path))}{ENDING}")
+    }
+    let map = match fs.read_text(path) {
+        ok(text) => text.clone()
+        err(_) => return err("there is no map {path}; `axiom build --private` writes it next to the usual place of the program")
+    }
+    var known = Map[str, str]()
+    for line in lines(map) {
+        let end = line.find(" ").unwrap_or(line.len())
+        known.set(line[0..end].clone(), line[end..line.len()].trim().clone())
+    }
+    var parts = List[str]()
+    for part in code.trim().to_upper().replace("ERROR", "").trim().split("-") {
+        match known.get(part.trim()) {
+            some(words) => parts.push(words.clone())
+            none => return err("{path} has no code `{part.trim()}`, so the message is from another version of the program; use the map of that version")
+        }
+    }
+    return ok(parts.join(": "))
+}
+
+test "a code is found in the map, also with the word in front of it" {
+    let map = "{HEAD}\n7F3A9C main.ax:12:9\n1B44E0 division by zero\n"
+    assert(lines(map) == ["7F3A9C main.ax:12:9", "1B44E0 division by zero"])
+    assert(lines(text(["A b"])) == ["A b"])
+}

@@ -144,7 +144,7 @@ pub fn reports_short_variant(mut c: checker.Checker, f: scope.Scope, word: str, 
 
 // Reports a name that means nothing here.
 pub fn unknown(mut c: checker.Checker, f: scope.Scope, word: str, span: source.Span) {
-    if c.syntax_errors.len() > 0 {
+    if c.syntax_errors.len() > 0 or c.modules[f.module].missing.contains(word) {
         return
     }
     if f.closure != none and f.declaring == word and not ["len", "HashSet", "Set", "set", "range", "input", "readline"].contains(word) {
@@ -168,6 +168,8 @@ pub fn unknown(mut c: checker.Checker, f: scope.Scope, word: str, span: source.S
         c.words("unknown-name", span, wrong, fix)
     } else if library.is_public(word) {
         c.change("unknown-name", span, wrong, written.top_of(span), "use std.{word}\n")
+    } else if written.module_ending_in(c, word) != "" {
+        c.change("unknown-name", span, wrong, written.top_of(span), "use {written.module_ending_in(c, word)}\n")
     } else {
         let found = suggestions.closest(word, known_names(c, f))
         c.unknown(span, wrong, found, "declare it first, such as with `let {word} = ...`, or correct the name")

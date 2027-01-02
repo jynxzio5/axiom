@@ -210,7 +210,7 @@ fix: replace 4:17-4:21 with `float(count)`
 | `use net.http`, then `http.get(...)`; no wildcards; `as` only when two names clash | Every outside name shows where it comes from. |
 | Everything is private unless marked `pub` | The public part of a module is always deliberate. |
 | `embed("logo.png")` is the content of a file as `List[u8]`. The path is a fixed text, starts in the folder of the source file, and is read when the program is built | Fonts and pictures travel inside the program, and a missing file is a message of the compiler instead of a surprise for the user. |
-| Top level holds only `use`, `const`, `static`, `extern`, types, functions and tests; programs start at `fn main()` | Nothing runs on import, so import order never matters. |
+| Top level holds only `use`, `const`, `static`, `extern`, types, functions, tests and [`about`](#the-finished-program); programs start at `fn main()` | Nothing runs on import, so import order never matters. |
 
 ## Tests
 
@@ -222,6 +222,7 @@ fix: replace 4:17-4:21 with `float(count)`
 | A test also fails with every bug that stops a program, such as a bad index or `.expect("...")` on an error | What can't go on needs no `assert`. |
 | `axiom test main.ax` runs all tests of a program, also those in its modules. `axiom test net/parser.ax` runs those of a module and of what it uses, and needs no `main` | One command finds them all; there is no list to keep. |
 | Every test is a process of its own, and several run at the same time. After a minute it is stopped | A test that fails or never ends doesn't hide the others, and none depends on what another one did. |
+| A test that has passed is run again only when something it uses has changed. One that asks for files, the clock, the input or threads, or calls C, is run each time | The result would be the same, so there is nothing to wait for. |
 | Only tests that failed are shown, with what they printed. The exit code is 0 if all passed, otherwise 1 | There is nothing to read when all is well. |
 | `check`, `build` and `run` find the mistakes in tests too, but leave them out of the program | A test never makes the finished program larger or slower. |
 
@@ -246,6 +247,41 @@ found: 118
 
 1 of 1 tests failed
 ```
+
+## The finished program
+
+| Choice | Why |
+|---|---|
+| `about(name: "Notes", version: "1.2.0", company: "Me & Co", copyright: "© 2027 Me & Co", icon: "notes.ico")` says what Windows shows of the program: in its properties, in the task manager, in the taskbar and as the picture of the file | It stands in the program itself, so there is no second file to keep in step. |
+| It stands at most once, outside of functions, in the file with `fn main()`. Only `name` has to be there. The texts are fixed, or the name of a `const` | Everything is known when the program is built, and a mistake in it is a message of the compiler. |
+| `version` has one to four numbers, such as `"1.2"` | Windows compares versions number by number. |
+| `icon` is an `.ico` file, and its path starts in the folder of the source file. A window of `std.ui` shows it too | The same rule as for `embed`. |
+| `axiom build --private` builds a program that says nothing about its source | Otherwise, the messages for bugs tell everybody the names of files and functions. |
+
+```axiom
+const VERSION = "1.2.0"
+
+about(name: "Notes", version: VERSION, company: "Me & Co", copyright: "© 2027 Me & Co")
+
+fn main() {
+    print("Notes {VERSION}")
+}
+```
+
+With `--private`, a bug stops the program with a code in place of the line and the message:
+
+```text
+error 1FED28-AA8642
+```
+
+What it means is in `build/shop.places`, which the build writes next to the program and which stays with the programmer:
+
+```text
+> axiom where shop.ax 1FED28-AA8642
+shop.ax:6:13: index {index} is outside the list, which has {items(len)}
+```
+
+The first half is the place, the second one the message. Texts that the program itself gives to `panic` and `expect` stay as they are, because they are written for its users. The same source always gives the same codes. After a change they are all different, so keep the `.places` file of every version that you pass on.
 
 ## Calling C
 

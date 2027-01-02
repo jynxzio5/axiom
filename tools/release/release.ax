@@ -10,6 +10,9 @@ use std.env
 use std.fs
 use std.process
 
+// The old compiler only builds the new one, with the runtime it has itself: the new runtime may need what only the new
+// compiler knows.
+//
 // The first round changes what the old compiler did differently, the second has to give the same again.
 const MOST_ROUNDS = 4
 
@@ -17,6 +20,9 @@ struct Built {
     compiler: List[u8]
     runtime: List[u8]
 }
+
+// What only the finished compiler makes: the runtime for programs that are built with `--private`.
+const PRIVATE = "axiom_runtime_private"
 
 fn stop(problem: str) -> Never {
     eprint("error: {problem}")
@@ -73,8 +79,10 @@ fn copy_folder(from: str, to: str) {
 }
 
 // The places in messages about bugs are those of the command line, so the sources always have to be named the same way.
-fn run(command: str, root: str, task: str, file: str) {
-    match process.command(command, [task.clone(), file.clone()]).with_folder(root).output() {
+fn run(command: str, root: str, words: List[str], file: str) {
+    var all = words.clone()
+    all.push(file.clone())
+    match process.command(command, all).with_folder(root).output() {
         ok(output) => {
             if output.code != 0 {
                 stop("{command} can't build {file}\n{output.errors}")
@@ -85,9 +93,28 @@ fn run(command: str, root: str, task: str, file: str) {
 }
 
 fn build(command: str, root: str) -> Built {
-    run(command, root, "runtime", "runtime/source/axiom_runtime.ax")
-    run(command, root, "build", "compiler/source/axiom.ax")
+    run(command, root, ["runtime"], "runtime/source/axiom_runtime.ax")
+    run(command, root, ["build"], "compiler/source/axiom.ax")
     return Built(compiler: read("{root}/compiler/source/build/axiom.exe"), runtime: read("{root}/runtime/source/build/axiom_runtime.obj"))
+}
+
+// The folder of a command, which may also be one in `PATH`.
+fn folder_of(command: str) -> str {
+    let parts = command.replace("\\", "/").split("/")
+    if parts.len() > 1 {
+        return parts[0..parts.len() - 1].join("/")
+    }
+    for folder in env.variable("PATH").unwrap_or("").split(";") {
+        if fs.exists("{folder}/{command}.exe") {
+            return folder.clone()
+        }
+    }
+    stop("{command} isn't in any folder of `PATH`")
+}
+
+fn first(command: str, root: str) -> Built {
+    run(command, root, ["build"], "compiler/source/axiom.ax")
+    return Built(compiler: read("{root}/compiler/source/build/axiom.exe"), runtime: read("{folder_of(command)}/axiom_runtime.obj"))
 }
 
 // Puts a finished compiler into a folder, with its runtime and the library.
@@ -119,7 +146,7 @@ fn main() {
     }
     let old = "{root}/tools/release/build/old.exe"
     let next = "{root}/tools/release/build/next"
-    var last = build(command, root)
+    var last = first(command, root)
     for round in 1..MOST_ROUNDS + 1 {
         fill(next, root, last)
         let new = build("{next}/axiom.exe", root)
@@ -132,6 +159,10 @@ fn main() {
                 needed(fs.move("{finished}/axiom.exe", old))
             }
             fill(finished, root, last)
+            run("{finished}/axiom.exe", root, ["runtime", "--private"], "runtime/source/axiom_runtime.ax")
+            for ending in ["obj", "places"] {
+                needed(fs.copy("{root}/runtime/source/build/{PRIVATE}.{ending}", "{finished}/{PRIVATE}.{ending}"))
+            }
             clear(next)
             print("{finished} is ready: a compiler with {last.compiler.len() / 1024} KB that gives itself again (round {round})")
             return

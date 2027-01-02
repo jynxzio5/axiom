@@ -1,0 +1,9 @@
+pub fn longest(text: str) -> str {
+    var best = ""
+    for word in text.split(" ") {
+        if word.len() > best.len() {
+            best = word.clone()
+        }
+    }
+    return best
+}

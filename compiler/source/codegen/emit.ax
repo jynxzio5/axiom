@@ -5,10 +5,12 @@ use check.program
 use check.types
 use codegen.c_calls
 use codegen.closures
+use codegen.codes
 use codegen.freestanding
 use codegen.functions
 use codegen.generator
 use codegen.helpers
+use codegen.reached
 use codegen.tests
 use codegen.units
 use codegen.without_c
@@ -31,6 +33,12 @@ pub struct Written {
     pub libraries: List[str]
     // It has C code and therefore starts the C library.
     pub starts_c: bool
+    // For a program that says nothing about its source: what its codes mean, see `codes.ax`.
+    pub places: List[str]
+    // The files that became a part of it with `embed`.
+    pub files: List[str]
+    // For each test, what it depends on, see `reached.ax`.
+    pub tests: List[str]
     // Mistakes that only show once all types are known. Then the program isn't complete.
     pub messages: List[report.Message]
 }
@@ -47,8 +55,9 @@ fn starts_c(libraries: List[str], own_libraries: str) -> bool {
 
 // Writes a program without mistakes. `own_libraries` is the program's own `lib` folder. With `testing` it starts one of
 // its tests instead of `main`.
-pub fn program_text(p: program.Program, known: types.Types, files: source.Files, own_libraries: str, testing: bool) -> Result[Written, str] {
+pub fn program_text(p: program.Program, known: types.Types, files: source.Files, own_libraries: str, testing: bool, hidden: codes.Codes) -> Result[Written, str] {
     var g = generator.new_generator(p, known, files)
+    g.codes = hidden.clone()
     var body = ""
     if testing {
         body = tests.start(mut g, p.tests)
@@ -70,17 +79,23 @@ pub fn program_text(p: program.Program, known: types.Types, files: source.Files,
     g.define("@main", "i32", "", "  call void @ax_start()\n{start}{body}")
     g.libraries.sort()
     let with_c = starts_c(g.libraries, own_libraries)
+    var digests = List[str]()
+    if testing {
+        let symbols = tests.symbols(mut g, p.tests)
+        digests = reached.digests(g.parts, symbols)
+    }
     var texts = units.split(g.parts, END)
     if not with_c {
         texts[0] = "{texts[0]}{without_c.text()}"
     }
-    return ok(Written(units: texts, libraries: g.libraries.clone(), starts_c: with_c, messages: g.messages.clone()))
+    return ok(Written(units: texts, libraries: g.libraries.clone(), starts_c: with_c, places: g.codes.lines.clone(), files: g.embedded_files(), tests: digests, messages: g.messages.clone()))
 }
 
 // Writes a program that is built without the runtime.
-pub fn freestanding_text(p: program.Program, known: types.Types, files: source.Files, wanted: entry.Freestanding) -> Result[Written, str] {
+pub fn freestanding_text(p: program.Program, known: types.Types, files: source.Files, wanted: entry.Freestanding, hidden: codes.Codes) -> Result[Written, str] {
     var g = generator.new_generator(p, known, files)
     g.freestanding = some(wanted.clone())
+    g.codes = hidden.clone()
     for id in 0..p.functions.len() {
         if entry.is_export(p, id) {
             g.export(id)
@@ -98,12 +113,14 @@ pub fn freestanding_text(p: program.Program, known: types.Types, files: source.F
     g.libraries.sort()
     var texts = units.split(g.parts, END)
     texts.push("{units.SYSTEM}{freestanding.helpers(g)}")
-    return ok(Written(units: texts, libraries: g.libraries.clone(), starts_c: false, messages: g.messages.clone()))
+    return ok(Written(units: texts, libraries: g.libraries.clone(), starts_c: false, places: g.codes.lines.clone(), files: g.embedded_files(), tests: List[str](), messages: g.messages.clone()))
 }
 
-// Writes the runtime, which belongs to every program.
-pub fn runtime_text(p: program.Program, known: types.Types, files: source.Files) -> Result[str, str] {
+// Writes the runtime, which belongs to every program, or its twin for private programs. Changes `hidden` to the codes it
+// needs.
+pub fn runtime_text(p: program.Program, known: types.Types, files: source.Files, mut hidden: codes.Codes) -> Result[str, str] {
     var g = generator.new_generator(p, known, files)
+    g.codes = hidden.clone()
     g.runtime = true
     for id in 0..g.functions.len() {
         if g.is_exported(id) {
@@ -111,6 +128,7 @@ pub fn runtime_text(p: program.Program, known: types.Types, files: source.Files)
         }
     }
     write_all(mut g, p)?
+    hidden = g.codes.clone()
     return ok(units.apart(g.parts, "@{generator.EXPORTED}", END))
 }
 
@@ -139,6 +157,7 @@ fn written_name(p: program.Program, id: int) -> str {
 }
 
 fn write(mut g: generator.Generator, p: program.Program, todo: generator.Todo) {
+    g.begin(todo.symbol)
     g.here = todo.span
     g.by = todo.by.clone()
     g.follows = false

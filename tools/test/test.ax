@@ -5,6 +5,7 @@
 //     axiom run tools/test/test.ax --with <axiom.exe>   another command, before the names of the tests
 //     axiom run tools/test/test.ax --accept errors      writes the messages of today into the `.err` files; read them then
 
+use building
 use damage
 use editors
 use fixes
@@ -46,6 +47,12 @@ fn tests() -> List[Test] {
         Test(name: "same_messages", job: editors.same_messages),
         Test(name: "names", job: editors.every_name),
         Test(name: "itself", job: itself.same_files),
+        Test(name: "about", job: building.about),
+        Test(name: "private", job: building.private),
+        Test(name: "kept", job: building.kept),
+        Test(name: "damaged_parts", job: building.damaged_parts),
+        Test(name: "same_tests", job: building.same_tests),
+        Test(name: "inside", job: building.inside),
         Test(name: "damaged", job: damage.programs_and_runs),
         Test(name: "unfinished", job: damage.unfinished),
     ]

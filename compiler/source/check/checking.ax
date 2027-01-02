@@ -1,6 +1,8 @@
 // Looks up names, checks types, ownership and borrows, and turns syntax trees into a checked program.
 
+use check.about
 use check.checker
+use check.clean
 use check.constants
 use check.declarations
 use check.inspection
@@ -39,7 +41,9 @@ fn everything(mut c: checker.Checker, main: int, load: fn(str) -> Option[library
     }
     declarations.declare(mut c, trees)
     constants.check(mut c)
+    about.check(mut c, trees)
     statics.check(mut c)
+    clean.decide(mut c, trees)
     statements.check_functions(mut c, trees)
     return trees
 }
@@ -56,6 +60,7 @@ fn finish(mut c: checker.Checker) {
     for message in ownership.check(mut c) {
         c.errors.push(message.clone())
     }
+    c.clean.now = clean.found(c)
     c.errors = in_order(c.errors)
 }
 

@@ -84,6 +84,7 @@
         { "name": "storage.type.axiom", "match": "^(pub )?builtin(?= )" },
         { "name": "storage.modifier.axiom", "match": "(?<![.\\p{L}\\p{N}_])packed(?= extern )" },
         { "name": "storage.type.axiom", "match": "^test(?= \")" },
+        { "name": "storage.type.axiom", "match": "^about(?=\\()" },
         { "name": "constant.language.axiom", "match": "(?<![.\\p{L}\\p{N}_])(true|false|none)(?![\\p{L}\\p{N}_])" },
         { "name": "variable.language.self.axiom", "match": "(?<![.\\p{L}\\p{N}_])self(?![\\p{L}\\p{N}_])" }
       ]

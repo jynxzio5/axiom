@@ -429,6 +429,8 @@ pub struct Canvas {
     clip: sheet.Frame
     // The sheet of the window, and above it those of the layers that are being painted.
     sheets: List[sheet.Sheet]
+    // Empty sheets for the next layers, as large as the window. New ones would cost much more time.
+    spare: List[sheet.Sheet]
     writer: text.Writer
     letters: Map[int, subpixel.Letter]
     curves: List[List[u8]]
@@ -463,7 +465,7 @@ pub struct Canvas {
             let all = sheet.Frame(left: 0, top: 0, right: shade.width, bottom: shade.height)
             let middle = sheet.Box(x: float(room), y: float(room), width: box.width, height: box.height, radius: box.radius)
             sheet.fill_box(mut shade, all, middle, sheet.plain(gpu.Ink(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)))
-            var wide = sheet.blur(shade, all, soft.max(0.01), soft.max(0.01), true)
+            var wide = sheet.blur(shade, sheet.empty(shade.width, shade.height), all, soft.max(0.01), soft.max(0.01), true)
             sheet.tint(mut wide, ink)
             self.kept.set(name.clone(), Kept(sheet: wide, left: -room, top: -room, number: self.number))
         }
@@ -583,10 +585,12 @@ pub struct Canvas {
             self.clip = self.whole()
             self.text(text, x, y, shade)
             let drawn = self.sheets.pop().expect("the layer from above")
-            var soft = sheet.blur(drawn, self.whole(), style.soft * self.scale, style.soft * self.scale, true)
+            var soft = sheet.blur(drawn, self.take(), self.whole(), style.soft * self.scale, style.soft * self.scale, true)
             sheet.tint(mut soft, ink)
             self.clip = clip
             self.kept.set(name.clone(), Kept(sheet: sheet.crop(soft), left: soft.drawn.left - int(corner_x), top: soft.drawn.top - int(corner_y), number: self.number))
+            self.give(drawn)
+            self.give(soft)
         }
         self.show_kept(name, int(corner_x), int(corner_y), 1.0)
     }
@@ -646,19 +650,24 @@ pub struct Canvas {
         paint(mut self)
         let top = self.sheets.len() - 1
         if effect.soft > 0.0 {
-            let soft = sheet.blur(self.sheets[top], self.whole(), effect.soft * self.scale * self.stretch_x, effect.soft * self.scale * self.stretch_y, false)
-            self.sheets[top] = soft
+            let empty = self.take()
+            let soft = sheet.blur(self.sheets[top], empty, self.whole(), effect.soft * self.scale * self.stretch_x, effect.soft * self.scale * self.stretch_y, false)
+            let sharp = self.sheets.pop().expect("the layer from above")
+            self.sheets.push(soft)
+            self.give(sharp)
         }
         if effect.light > 0.0 {
             sheet.glow(mut self.sheets[top], self.whole(), effect.light * self.scale * self.stretch_x, effect.light * self.scale * self.stretch_y)
         }
         match effect.shade {
             some(ink) => {
-                var shade = sheet.blur(self.sheets[top], self.whole(), effect.shadow_soft * self.scale, effect.shadow_soft * self.scale, true)
+                let empty = self.take()
+                var shade = sheet.blur(self.sheets[top], empty, self.whole(), effect.shadow_soft * self.scale, effect.shadow_soft * self.scale, true)
                 sheet.tint(mut shade, ink)
                 let x = int((effect.shadow_x * self.scale).round())
                 let y = int((effect.shadow_y * self.scale).round())
                 sheet.place(mut self.sheets[top - 1], self.clip, shade, x, y, effect.strength)
+                self.give(shade)
             }
             none => {}
         }
@@ -689,6 +698,7 @@ pub struct Canvas {
             let drawn = self.sheets.pop().expect("the layer from above")
             self.clip = clip
             self.kept.set(key.clone(), Kept(sheet: sheet.crop(drawn), left: drawn.drawn.left - x, top: drawn.drawn.top - y, number: self.number))
+            self.give(drawn)
         }
         self.show_kept(key, x, y, 1.0)
     }
@@ -701,16 +711,31 @@ pub struct Canvas {
         sheet.place(mut self.sheets[top], self.clip, self.kept[name].sheet, x + left, y + above, opacity)
     }
 
+    // An empty sheet as large as the window.
+    fn take(mut self) -> sheet.Sheet {
+        return match self.spare.pop() {
+            some(layer) => layer
+            none => sheet.empty(self.sheets[0].width, self.sheets[0].height)
+        }
+    }
+
+    // Keeps a sheet that isn't needed any more for the next one that is.
+    fn give(mut self, own layer: sheet.Sheet) {
+        var empty = layer
+        sheet.wipe(mut empty)
+        self.spare.push(empty)
+    }
+
     fn push(mut self) {
-        let width = self.sheets[0].width
-        let height = self.sheets[0].height
-        self.sheets.push(sheet.empty(width, height))
+        let layer = self.take()
+        self.sheets.push(layer)
     }
 
     fn pop(mut self, opacity: float) {
         let layer = self.sheets.pop().expect("the layer from above")
         let top = self.sheets.len() - 1
         sheet.place(mut self.sheets[top], self.clip, layer, 0, 0, opacity)
+        self.give(layer)
     }
 
     // Everything after this is larger by these factors, also the width of pens. Boxes and letters stay as they are.
@@ -902,6 +927,7 @@ pub fn canvas() -> Canvas {
         stretch_y: 1.0,
         clip: sheet.nowhere(),
         sheets: [sheet.empty(0, 0)],
+        spare: List[sheet.Sheet](),
         writer: text.writer(),
         letters: Map[int, subpixel.Letter](),
         curves: List[List[u8]](),
@@ -942,6 +968,7 @@ pub fn read_picture(name: str, data: List[u8]) -> sheet.Sheet {
 pub fn start(mut canvas: Canvas, width: int, height: int, scale: float, time: float, is_typing: bool, background: Paint) {
     if canvas.sheets[0].width != width or canvas.sheets[0].height != height {
         canvas.sheets = [sheet.empty(width, height)]
+        canvas.spare = List[sheet.Sheet]()
     }
     sheet.clear(mut canvas.sheets[0], background.ink())
     canvas.scale = scale

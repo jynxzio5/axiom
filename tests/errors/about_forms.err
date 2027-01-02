@@ -1,0 +1,12 @@
+error[syntax] about_forms.ax:2:1-2:5
+about name: "A"
+^^^^^
+wrong: `about` needs its parts in `( )`
+fix: write it as `about(name: "Notes", version: "1.2.0", icon: "notes.ico")`
+
+error[syntax] about_forms.ax:4:1-4:23
+about(name: "B").show()
+^^^^^^^^^^^^^^^^^^^^^^^
+wrong: `about` stands on its own
+fix: write only `about(name: "Notes", version: "1.2.0", icon: "notes.ico")`
+

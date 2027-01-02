@@ -1,15 +1,7 @@
 // The compiler builds itself and its runtime, and that gives exactly the files it consists of.
 
 use setup
-use std.fs
 use std.thread
-
-fn bytes(path: str) -> List[u8] {
-    match fs.read_bytes(path) {
-        ok(found) => return found
-        err(error) => panic("{error}")
-    }
-}
 
 pub fn same_files(s: setup.Setup) -> List[str] {
     let folder = s.folder("itself")
@@ -17,15 +9,18 @@ pub fn same_files(s: setup.Setup) -> List[str] {
         setup.copy_folder("{s.root}/{part}", "{folder}/{part}")
     }
     let home = s.command[0..s.command.len() - setup.name_of(s.command).len()].clone()
-    return setup.all_of(thread.map([["build", "compiler/source/axiom.ax", "axiom.exe"], ["runtime", "runtime/source/axiom_runtime.ax", "axiom_runtime.obj"]], fn(work: List[str]) -> List[str] {
-        let output = s.axiom(folder, [work[0].clone(), work[1].clone()])
+    let compiler = "compiler/source/axiom.ax"
+    let runtime = "runtime/source/axiom_runtime.ax"
+    return setup.all_of(thread.map([["build {compiler}", "axiom.exe"], ["runtime {runtime}", "axiom_runtime.obj"], ["runtime --private {runtime}", "axiom_runtime_private.obj"]], fn(work: List[str]) -> List[str] {
+        let words = work[0].split(" ")
+        let output = s.axiom(folder, words.clone())
         if output.code != 0 {
-            return ["{work[1]} isn't built\n{output.errors}"]
+            return ["`axiom {work[0]}` fails\n{output.errors}"]
         }
-        let name = setup.name_of(work[1])
-        let built = "{folder}/{work[1][0..work[1].len() - name.len()]}build/{work[2]}"
-        if bytes(built) != bytes("{home}{work[2]}") {
-            return ["{built} is not the same file as {home}{work[2]}; build the compiler first, see `tools/release`"]
+        let source = words[words.len() - 1]
+        let built = "{folder}/{source[0..source.len() - setup.name_of(source).len()]}build/{work[1]}"
+        if setup.bytes(built) != setup.bytes("{home}{work[1]}") {
+            return ["{built} is not the same file as {home}{work[1]}; build the compiler first, see `tools/release`"]
         }
         return List[str]()
     }))

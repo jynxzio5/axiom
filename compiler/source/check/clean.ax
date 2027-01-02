@@ -1,0 +1,188 @@
+// Finds the modules whose functions don't have to be checked again, because an earlier check found no mistakes in them and
+// nothing has changed that they depend on.
+//
+// What the functions of a module are checked against is their own text, and what all modules say outside of function bodies
+// that the module uses, also through others. The digest of this is the key of the module. Everything outside of function
+// bodies is checked each time, so the messages are always those of a full check.
+
+use check.checker
+use diagnostics.digest
+use diagnostics.source
+use syntax.ast
+
+// Files can come and go without a change in the text that embeds them.
+const DEPENDS_ON_FILES = "embed("
+
+// A smaller program is checked faster than the keys are made and read. In bytes of source text.
+const WORTH = 150000
+
+// What is known before a check, and what it finds out.
+pub struct Clean {
+    pub wanted: bool
+    // Reads the keys without mistakes from earlier checks.
+    read: Option[fn() -> Map[str, bool]]
+    pub before: Map[str, bool]
+    // The key of each module; empty for one that is checked each time.
+    pub keys: List[str]
+    // The key of the program as a whole, or empty.
+    pub whole: str
+    // The functions of these modules are left out.
+    pub skipped: List[bool]
+    // The files in which something was given up on. Usually there is a message about it, but not always in the same file.
+    pub failed: Map[int, bool]
+    // The keys of the modules in which this check found no mistakes. None if that isn't certain.
+    pub now: Option[List[str]]
+}
+
+pub fn not_wanted() -> Clean {
+    return Clean(wanted: false, read: none, before: Map[str, bool](), keys: List[str](), whole: "", skipped: List[bool](), failed: Map[int, bool](), now: none)
+}
+
+pub fn wanted(own read: fn() -> Map[str, bool]) -> Clean {
+    var new = not_wanted()
+    new.wanted = true
+    new.read = some(read)
+    return new
+}
+
+// Decides what is left out. The modules, types and signatures are known by now.
+pub fn decide(mut c: checker.Checker, trees: List[List[ast.Item]]) {
+    for _ in 0..c.modules.len() {
+        c.clean.skipped.push(false)
+    }
+    var size = 0
+    for file in c.files.files {
+        size += file.bytes.len()
+    }
+    c.clean.wanted = c.clean.wanted and size > WORTH
+    if not c.clean.wanted {
+        return
+    }
+    match c.clean.read {
+        some(read) => c.clean.before = read()
+        none => {}
+    }
+    read_keys(mut c, trees)
+    // Some mistakes with types that have a `free` of their own only show when the whole program is written.
+    let needs_all = c.types.has_own_free()
+    let all = c.clean.whole != "" and c.clean.before.contains(c.clean.whole)
+    for i in 0..c.modules.len() {
+        c.clean.skipped[i] = all or not needs_all and c.clean.keys[i] != "" and c.clean.before.contains(c.clean.keys[i])
+    }
+}
+
+// Whether the program was found to be without mistakes as it is now.
+pub fn is_known(c: checker.Checker) -> bool {
+    return c.clean.whole != "" and c.clean.before.contains(c.clean.whole)
+}
+
+fn read_keys(mut c: checker.Checker, trees: List[List[ast.Item]]) {
+    var texts = List[str]()
+    var outsides = List[str]()
+    var whole = List[str]()
+    for i in 0..c.modules.len() {
+        let text = c.files.files[c.modules[i].file].text.clone()
+        outsides.push("{c.modules[i].name} {digest.of_text(outside(text, trees[i]))}")
+        if text.contains(DEPENDS_ON_FILES) and i != checker.PRELUDE {
+            texts.push("")
+        } else {
+            texts.push(digest.of_text(text))
+            whole.push(texts[i].clone())
+        }
+    }
+    for i in 0..c.modules.len() {
+        if texts[i] == "" {
+            c.clean.keys.push("")
+            continue
+        }
+        var parts = [texts[i].clone()]
+        for used in reached(c, i) {
+            parts.push(outsides[used].clone())
+        }
+        c.clean.keys.push(digest.of_text(parts.join("\n")))
+    }
+    if whole.len() == texts.len() {
+        c.clean.whole = digest.of_text("whole {whole.join("\n")}")
+    }
+}
+
+// All modules that this one uses, also through others, and the prelude.
+fn reached(c: checker.Checker, module: int) -> List[int] {
+    var seen = List[bool]()
+    for _ in 0..c.modules.len() {
+        seen.push(false)
+    }
+    var left = [checker.PRELUDE, module]
+    while left.len() > 0 {
+        let next = left.pop().expect("there is one left")
+        if seen[next] {
+            continue
+        }
+        seen[next] = true
+        for entry in c.modules[next].uses {
+            left.push(entry.value.module)
+        }
+    }
+    var found = List[int]()
+    for i in 0..seen.len() {
+        if seen[i] {
+            found.push(i)
+        }
+    }
+    return found
+}
+
+// The text of a module without the bodies of its functions.
+fn outside(text: str, tree: List[ast.Item]) -> str {
+    var bodies = List[source.Span]()
+    for item in tree {
+        match item.kind {
+            ast.ItemKind.Function(f) => add_body(mut bodies, f)
+            ast.ItemKind.Struct(found) => add_bodies(mut bodies, found.methods)
+            ast.ItemKind.Enum(found) => add_bodies(mut bodies, found.methods)
+            ast.ItemKind.Builtin(found) => add_bodies(mut bodies, found.methods)
+            ast.ItemKind.Test(found) => bodies.push(found.body.span)
+            _ => {}
+        }
+    }
+    var parts = List[str]()
+    var at = 0
+    for body in bodies {
+        parts.push(text[at..body.start].clone())
+        at = body.end
+    }
+    parts.push(text[at..text.len()].clone())
+    return parts.join("")
+}
+
+fn add_bodies(mut bodies: List[source.Span], methods: List[ast.Method]) {
+    for method in methods {
+        add_body(mut bodies, method.function)
+    }
+}
+
+fn add_body(mut bodies: List[source.Span], f: ast.Function) {
+    match f.body {
+        some(body) => bodies.push(body.span)
+        none => {}
+    }
+}
+
+// The keys of the modules without mistakes. `errors` still has all messages, also those that are only shown once.
+pub fn found(c: checker.Checker) -> Option[List[str]] {
+    // A syntax error may have swallowed a declaration, so messages about unknown names are held back, in all modules.
+    if not c.clean.wanted or c.syntax_errors.len() > 0 {
+        return none
+    }
+    var wrong = c.clean.failed.clone()
+    for error in c.errors {
+        wrong.set(error.span.file, true)
+    }
+    var keys = List[str]()
+    for i in 0..c.clean.keys.len() {
+        if c.clean.keys[i] != "" and not wrong.contains(c.modules[i].file) {
+            keys.push(c.clean.keys[i].clone())
+        }
+    }
+    return some(keys)
+}

@@ -50,6 +50,8 @@ pub builtin fn own_slot(offset: u64) -> u64
 pub builtin fn set_own_slot(offset: u64, value: u64)
 // The same condition, for one that hardly ever holds. What is done then stays out of the way of everything else.
 pub builtin fn rarely(condition: bool) -> bool
+// Whether this is the runtime for programs that are built with `--private`. What is only done without it isn't there then.
+pub builtin fn is_private() -> bool
 // A short moment for a thread that looks again and again.
 pub builtin fn relax()
 

@@ -266,6 +266,8 @@ builtin float: Show, Order {
     pub fn atan2(self, x: float) -> float
     // Whether this is the result of something impossible, such as `0.0 / 0.0`.
     pub fn is_nan(self) -> bool
+    // The nearest byte, for colors and sound: 0 for what is below it or no number, 255 for what is above, and a half goes up.
+    pub fn nearest_u8(self) -> u8
     // The number with this many digits after the point.
     pub fn fixed(self, digits: int) -> str
 

@@ -267,7 +267,7 @@ fn add_types(c: checker.Checker, module: int, mut known: List[str]) {
 }
 
 pub fn unknown_module(mut c: checker.Checker, module: int, name: ast.Name) {
-    if c.syntax_errors.len() > 0 {
+    if c.syntax_errors.len() > 0 or c.modules[module].missing.contains(name.text) {
         return
     }
     let wrong = "there is no module `{name.text}` here"
@@ -276,7 +276,22 @@ pub fn unknown_module(mut c: checker.Checker, module: int, name: ast.Name) {
         c.change("unknown-name", name.span, wrong, top_of(name.span), "use std.{name.text}\n")
         return
     }
+    let other = module_ending_in(c, name.text)
+    if found == "" and other != "" {
+        c.change("unknown-name", name.span, wrong, top_of(name.span), "use {other}\n")
+        return
+    }
     c.unknown(name.span, wrong, found, "add `use {name.text}` at the top of the file")
+}
+
+// The module of the program that is called like this, such as `net.http` for `http`, or an empty text.
+pub fn module_ending_in(c: checker.Checker, word: str) -> str {
+    for module in c.modules {
+        if not module.library and (module.name == word or module.name.ends_with(".{word}")) {
+            return module.name.clone()
+        }
+    }
+    return ""
 }
 
 // The start of a file, where a line with `use` can go.

@@ -1,5 +1,6 @@
 // What the checker knows about the whole program.
 
+use check.clean
 use check.entry
 use check.hints
 use check.library
@@ -42,6 +43,8 @@ pub struct Module {
     pub names: Map[str, Declared]
     // Modules by the name they have here.
     pub uses: Map[str, Used]
+    // The names of modules that weren't found. The line with `use` has a message already, and they need no other.
+    pub missing: List[str]
 }
 
 // A type the compiler knows, as declared in the prelude.
@@ -115,6 +118,8 @@ pub struct Checker {
     pub freestanding: Option[entry.Freestanding]
     // Only its tests run, so it needs no `main`.
     pub testing: bool
+    // Which modules don't have to be checked again.
+    pub clean: clean.Clean
 
     pub fn error(mut self, own message: report.Message) {
         self.errors.push(message)
@@ -151,6 +156,7 @@ pub struct Checker {
         if self.errors.len() == 0 and self.unexplained == none {
             self.unexplained = some(span)
         }
+        self.clean.failed.set(span.file, true)
         return program.leaf(program.ValueKind.Error, types.ERROR, span)
     }
 
@@ -346,7 +352,7 @@ pub struct Checker {
 }
 
 pub fn new_checker(own files: source.Files, own texts: library.Library) -> Checker {
-    let empty = program.Program(modules: List[program.Module](), interfaces: List[program.Interface](), functions: List[program.Function](), closures: List[program.Closure](), statics: List[program.Static](), tests: List[program.Test](), main: -1)
+    let empty = program.Program(modules: List[program.Module](), interfaces: List[program.Interface](), functions: List[program.Function](), closures: List[program.Closure](), statics: List[program.Static](), tests: List[program.Test](), main: -1, about: none)
     return Checker(
         files: files,
         library: texts,
@@ -367,5 +373,6 @@ pub fn new_checker(own files: source.Files, own texts: library.Library) -> Check
         runtime: false,
         freestanding: none,
         testing: false,
+        clean: clean.not_wanted(),
     )
 }

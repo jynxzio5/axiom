@@ -115,7 +115,7 @@ fn main() {
 | | |
 |---|---|
 | `.borderless()` | only the content, without a title bar. The program draws its own buttons, and the user moves the window with a view that has `.drags_window()` |
-| `.icon(bytes)` | the content of an `.ico` file |
+| `.icon(bytes)` | the content of an `.ico` file. Without it, the window shows the icon that the program has from [`about`](../spec/SPEC.md#the-finished-program) |
 | `.font(name, bytes)` | a font for `.font(name)` and for painting: the content of a `.ttf` file |
 | `.picture(name, bytes)` | a picture for [painting](CANVAS.md): the content of a `.png` file |
 

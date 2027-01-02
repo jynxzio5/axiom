@@ -95,6 +95,7 @@ pub fn function(mut g: generator.Generator, mut f: writer.Writer, name: str, arg
             g.declare("llvm.expect.i1", "i1", "i1, i1")
             return some(f.value("call i1 @llvm.expect.i1(i1 {values[0]}, i1 false)"))
         }
+        "is_private" => return some("{g.codes.wanted}")
         "relax" => {
             g.declare("llvm.x86.sse2.pause", "void", "")
             f.line("call void @llvm.x86.sse2.pause()")

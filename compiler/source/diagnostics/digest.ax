@@ -1,0 +1,51 @@
+// Short names for contents: equal contents have the same one, and different contents never do in practice. Made with
+// SHA-256 from Windows.
+
+use std.unicode
+
+extern "bcrypt" {
+    fn BCryptHash(method: u64, secret: u64, secret_size: u32, data: Ptr[u8], size: u32, out: Ptr[u8], out_size: u32) -> i32
+}
+
+const SHA_256 = u64(65)
+const SIZE = 32
+// As hexadecimal digits.
+const SHORT = 16
+const LONG = 40
+const DIGITS = "0123456789abcdef"
+
+// For names in one program.
+pub fn short(text: str) -> str {
+    return of(text.bytes(), SHORT)
+}
+
+// For files that are kept.
+pub fn long(content: List[u8]) -> str {
+    return of(content, LONG)
+}
+
+pub fn of_text(text: str) -> str {
+    return of(text.bytes(), LONG)
+}
+
+fn of(content: List[u8], length: int) -> str {
+    var hash = List[u8].with_capacity(SIZE)
+    for _ in 0..SIZE {
+        hash.push(0)
+    }
+    if unsafe BCryptHash(SHA_256, 0, 0, content.ptr(), u32(content.len()), hash.ptr(), u32(SIZE)) != 0 {
+        panic("Windows can't make a hash")
+    }
+    let digits = DIGITS.bytes()
+    var text = List[u8].with_capacity(length)
+    for i in 0..length / 2 {
+        text.push(digits[int(hash[i]) / 16])
+        text.push(digits[int(hash[i]) % 16])
+    }
+    return unicode.decode(text).expect("digits are text")
+}
+
+test "a digest is the one that everybody knows" {
+    assert(of_text("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a3")
+    assert(short("") == "e3b0c44298fc1c14")
+}

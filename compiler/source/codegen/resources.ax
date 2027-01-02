@@ -1,0 +1,155 @@
+// What Windows shows of a program without starting it: its icon, name and version. This writes them as an `.res` file,
+// which LLVM's linker puts into the program.
+
+use check.about
+use check.program
+use std.bytes
+
+// Kinds of resources.
+const ICON = 3
+const ICONS = 14
+const VERSION = 16
+// The numbers of the resources. Windows takes the first icon for the file.
+const FIRST = 1
+// English, which Windows also takes for every other language.
+const LANGUAGE = 1033
+
+// `file` is the name of the program, and `icon` the content of its `.ico` file, or nothing.
+pub fn text(about_it: program.About, file: str, icon: List[u8]) -> List[u8] {
+    // An empty resource says that this is such a file.
+    var all = List[u8]()
+    add(mut all, 0, 0, 0, 0, List[u8]())
+    let found = about.pictures(icon)
+    if found.len() > 0 {
+        var list = List[u8]()
+        number(mut list, 0, 2)
+        number(mut list, 1, 2)
+        number(mut list, found.len(), 2)
+        for i in 0..found.len() {
+            let one = found[i]
+            add(mut all, ICON, FIRST + i, LANGUAGE, 4112, icon[one.start..one.start + one.length])
+            // The same as in the file, with the number of the picture in place of where it lies.
+            join(mut list, one.head)
+            number(mut list, FIRST + i, 2)
+        }
+        add(mut all, ICONS, FIRST, LANGUAGE, 4144, list)
+    }
+    add(mut all, VERSION, FIRST, LANGUAGE, 48, version(about_it, file))
+    return all
+}
+
+fn add(mut all: List[u8], kind: int, name: int, language: int, flags: int, content: List[u8]) {
+    number(mut all, content.len(), 4)
+    // The size of this head.
+    number(mut all, 32, 4)
+    for one in [kind, name] {
+        // It is a number and not a text.
+        number(mut all, 65535, 2)
+        number(mut all, one, 2)
+    }
+    number(mut all, 0, 4)
+    number(mut all, flags, 2)
+    number(mut all, language, 2)
+    number(mut all, 0, 8)
+    join(mut all, content)
+    fill(mut all)
+}
+
+fn version(about_it: program.About, file: str) -> List[u8] {
+    var fixed = List[u8]()
+    // How Windows knows these numbers, and their form.
+    number(mut fixed, 4277077181, 4)
+    number(mut fixed, 65536, 4)
+    let numbers = about.numbers(about_it.version).unwrap_or([0, 0, 0, 0])
+    // Of the file, and of the product.
+    for _ in 0..2 {
+        for pair in [0, 2] {
+            number(mut fixed, numbers[pair + 1], 2)
+            number(mut fixed, numbers[pair], 2)
+        }
+    }
+    number(mut fixed, 63, 4)
+    number(mut fixed, 0, 4)
+    // A program for Windows NT, and no time.
+    number(mut fixed, 262148, 4)
+    number(mut fixed, 1, 4)
+    number(mut fixed, 0, 12)
+    var words = List[List[u8]]()
+    for one in [
+        ["CompanyName", about_it.company.clone()],
+        // Windows shows this as the name of a running program.
+        ["FileDescription", about_it.name.clone()],
+        ["FileVersion", about_it.version.clone()],
+        ["LegalCopyright", about_it.copyright.clone()],
+        ["OriginalFilename", file.clone()],
+        ["ProductName", about_it.name.clone()],
+        ["ProductVersion", about_it.version.clone()],
+    ] {
+        if one[1] != "" {
+            words.push(block(one[0], in_units(one[1]), true, List[List[u8]]()))
+        }
+    }
+    let nothing = List[u8]()
+    // The language and UTF-16, as text and as numbers.
+    let table = block("040904B0", nothing, true, words)
+    var translation = List[u8]()
+    number(mut translation, LANGUAGE, 2)
+    number(mut translation, 1200, 2)
+    let strings = block("StringFileInfo", nothing, true, [table])
+    let languages = block("VarFileInfo", nothing, true, [block("Translation", translation, false, List[List[u8]]())])
+    return block("VS_VERSION_INFO", fixed, false, [strings, languages])
+}
+
+// A named part of the version with a value and smaller parts. Each begins at a multiple of four bytes.
+fn block(name: str, value: List[u8], is_text: bool, parts: List[List[u8]]) -> List[u8] {
+    var all = List[u8]()
+    number(mut all, 0, 2)
+    if is_text {
+        // Texts are counted in units of UTF-16.
+        number(mut all, value.len() / 2, 2)
+        number(mut all, 1, 2)
+    } else {
+        number(mut all, value.len(), 2)
+        number(mut all, 0, 2)
+    }
+    join(mut all, in_units(name))
+    fill(mut all)
+    join(mut all, value)
+    for part in parts {
+        fill(mut all)
+        join(mut all, part)
+    }
+    bytes.write_u16(mut all, 0, u16(all.len()))
+    return all
+}
+
+// UTF-16 that ends with a zero.
+fn in_units(text: str) -> List[u8] {
+    var all = List[u8]()
+    for unit in text.to_c16() {
+        number(mut all, int(unit), 2)
+    }
+    return all
+}
+
+fn number(mut all: List[u8], value: int, count: int) {
+    for i in 0..count {
+        if i < 8 {
+            all.push(u8((value >> (8 * i)) & 255))
+        } else {
+            all.push(0)
+        }
+    }
+}
+
+fn join(mut all: List[u8], more: List[u8]) {
+    for byte in more {
+        all.push(byte)
+    }
+}
+
+fn fill(mut all: List[u8]) {
+    while all.len() % 4 != 0 {
+        all.push(0)
+    }
+}

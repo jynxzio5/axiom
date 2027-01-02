@@ -19,6 +19,7 @@ fn main() {
     print("{(-3).abs()} {3.min(2)} {3.max(4)} {2.pow(5)} {int(2.9)} {u8(200)} {i32(-5)}")
     let x = 2.25
     print("{x.abs()} {x.min(1.0)} {x.max(3.0)} {x.pow(2.0)} {x.sqrt()} {x.floor()} {x.ceil()} {x.round()} {0.0.exp()} {1.0.ln()} {0.0.sin()} {0.0.cos()} {0.0.tan()} {0.0.atan2(1.0)} {x.is_nan()} {x.fixed(1)}")
+    print("{(-1.0).nearest_u8()} {0.49.nearest_u8()} {0.5.nearest_u8()} {254.5.nearest_u8()} {1000.0.pow(9.0).nearest_u8()} {(-1.0).sqrt().nearest_u8()}")
     let s = " Hello a,b "
     print("{s.len()} {s.contains("lo")} {s.starts_with(" H")} {s.ends_with("b")} {s.find("a").unwrap_or(-1)} [{s.trim()}] {s.to_upper()}{s.to_lower()}{s.replace("a", "z")}{"ab".repeat(3)} {s.split(",")} {"a\nb".lines()} {"hé".chars()} {"hé".bytes()} {"42".parse_int().ok().expect("number")} {"x".parse_float().map_err(text_of).unwrap_or(1.5)} {"a".to_c()} {"a".to_c16()}")
     var xs = [3, 1, 2]

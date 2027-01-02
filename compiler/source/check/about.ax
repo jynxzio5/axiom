@@ -1,0 +1,224 @@
+// Checks `about(name: "Notes", version: "1.2.0", icon: "notes.ico")`, which says what Windows shows of a finished program.
+
+use check.checker
+use check.constants
+use check.embedding
+use check.expressions
+use check.program
+use check.scope
+use check.suggestions
+use check.types
+use diagnostics.source
+use std.fs
+use syntax.ast
+
+const PARTS = "name version company copyright icon"
+// The largest number in a version, and how many there can be.
+const MOST = 65535
+const MOST_NUMBERS = 4
+
+pub fn check(mut c: checker.Checker, trees: List[List[ast.Item]]) {
+    var first = source.no_span()
+    for module in 0..trees.len() {
+        for item in trees[module] {
+            match item.kind {
+                ast.ItemKind.About(tree) => {
+                    if module != checker.MAIN or c.modules[module].name != "" {
+                        c.words("about", tree.span, "`about` stands only in the main file of a program", "move it into the file with `fn main()`")
+                    } else if c.program.about != none {
+                        c.words("about", tree.span, "the program already has an `about`, at {c.files.start_of(first)}", "put everything into one of them")
+                    } else {
+                        first = tree.span
+                        let found = read(mut c, module, tree)
+                        c.program.about = some(found)
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn read(mut c: checker.Checker, module: int, tree: ast.Expr) -> program.About {
+    var found = program.About(name: "", version: "", company: "", copyright: "", icon: "")
+    var seen = List[str]()
+    let known = c.errors.len()
+    match tree.kind {
+        ast.ExprKind.Call(_, args) => {
+            for arg in args {
+                match arg.name {
+                    some(name) => {
+                        if not PARTS.split(" ").contains(name.text) {
+                            unknown(mut c, name)
+                        } else if seen.contains(name.text) {
+                            c.words("about", name.span, "`{name.text}` is already there", "delete one of them")
+                        } else {
+                            seen.push(name.text.clone())
+                            match text(mut c, module, name.text, arg.value) {
+                                some(words) => put(mut c, mut found, name.text, words, arg.value.span)
+                                none => {}
+                            }
+                        }
+                    }
+                    none => c.words("about", arg.value.span, "every part of `about` has its name in front of it", "write `about(name: \"Notes\", version: \"1.2.0\", icon: \"notes.ico\")`")
+                }
+            }
+        }
+        _ => {}
+    }
+    if not seen.contains("name") and c.errors.len() == known {
+        c.words("about", tree.span, "the program needs a name here", "write `about(name: \"Notes\")`, with the name that Windows shows")
+    }
+    return found
+}
+
+fn unknown(mut c: checker.Checker, name: ast.Name) {
+    let wrong = "`about` has no `{name.text}`"
+    let meant = suggestions.closest(name.text, PARTS.split(" "))
+    if meant != "" {
+        c.change("about", name.span, wrong, name.span, meant)
+        return
+    }
+    c.words("about", name.span, wrong, "these are all: {PARTS.replace(" ", ", ")}")
+}
+
+// A text that is known before the program runs.
+fn text(mut c: checker.Checker, module: int, part: str, tree: ast.Expr) -> Option[str] {
+    if is_number(tree) {
+        let written = c.files.text(tree.span).clone()
+        c.change("about", tree.span, "the {part} is a text, so it stands in quotes", tree.span, "\"{written}\"")
+        return none
+    }
+    var f = scope.new_scope(module, List[types.Generic](), types.UNIT, tree.span)
+    let value = expressions.expect(mut c, mut f, tree, types.STR)
+    if c.types.has_error(value.ty) {
+        return none
+    }
+    match constants.known(value) {
+        some(pattern) => {
+            match pattern {
+                program.Pattern.Text(words) => return some(words.clone())
+                _ => {}
+            }
+        }
+        none => {}
+    }
+    c.words("about", tree.span, "this must be known before the program runs", "write the text here without `{{ }}`, or name a `const`")
+    return none
+}
+
+fn is_number(tree: ast.Expr) -> bool {
+    return match tree.kind {
+        ast.ExprKind.Int(_) => true
+        ast.ExprKind.Float(_) => true
+        _ => false
+    }
+}
+
+fn put(mut c: checker.Checker, mut found: program.About, part: str, words: str, span: source.Span) {
+    if words.trim() == "" or words.contains("\0") {
+        var fix = "write it here, or leave out `{part}`"
+        if part == "name" {
+            fix = "write the name that Windows shows"
+        }
+        c.words("about", span, "the {part} is empty", fix)
+        return
+    }
+    match part {
+        "name" => found.name = words.clone()
+        "company" => found.company = words.clone()
+        "copyright" => found.copyright = words.clone()
+        "version" => {
+            if numbers(words) == none {
+                c.words("about", span, "\"{words}\" is no version for Windows", "write one to four numbers up to {MOST} without zeros in front, such as \"1.2.0\"")
+            }
+            found.version = words.clone()
+        }
+        _ => {
+            let path = "{embedding.folder(c, span.file)}{words}"
+            match problem_of_icon(path) {
+                some(wrong) => c.words("unknown-file", span, wrong, "name an `.ico` file; its path starts in the folder of this source file")
+                none => found.icon = path
+            }
+        }
+    }
+}
+
+// The numbers of a version, always four. `none` when it isn't one.
+pub fn numbers(version: str) -> Option[List[int]] {
+    var found = List[int]()
+    for word in version.split(".") {
+        let number = word.parse_int().ok()?
+        if number < 0 or number > MOST or "{number}" != word {
+            return none
+        }
+        found.push(number)
+    }
+    if found.len() > MOST_NUMBERS {
+        return none
+    }
+    while found.len() < MOST_NUMBERS {
+        found.push(0)
+    }
+    return some(found)
+}
+
+// What is wrong with the file of an icon.
+fn problem_of_icon(path: str) -> Option[str] {
+    if not fs.exists(path) or fs.is_folder(path) {
+        return some("there is no file {path}")
+    }
+    let file = fs.read_bytes(path).unwrap_or(List[u8]())
+    if pictures(file).len() == 0 {
+        return some("{path} is not an icon for Windows")
+    }
+    return none
+}
+
+// A picture in an `.ico` file: what the file says about it, and where it lies.
+pub struct Picture {
+    pub head: List[u8]
+    pub start: int
+    pub length: int
+}
+
+const HEAD = 6
+const ENTRY = 16
+
+// All pictures in an `.ico` file; nothing when it is damaged.
+pub fn pictures(file: List[u8]) -> List[Picture] {
+    var found = List[Picture]()
+    if file.len() < HEAD or file[0..4] != [u8(0), 0, 1, 0] {
+        return found
+    }
+    for i in 0..number_at(file, 4, 2) {
+        let entry = HEAD + i * ENTRY
+        if entry + ENTRY > file.len() {
+            return List[Picture]()
+        }
+        let length = number_at(file, entry + 8, 4)
+        let start = number_at(file, entry + 12, 4)
+        if length == 0 or start + length > file.len() {
+            return List[Picture]()
+        }
+        found.push(Picture(head: file[entry..entry + 12].clone(), start: start, length: length))
+    }
+    return found
+}
+
+fn number_at(bytes: List[u8], start: int, count: int) -> int {
+    var number = 0
+    for i in 0..count {
+        number += int(bytes[start + i]) << (8 * i)
+    }
+    return number
+}
+
+test "a version has up to four numbers" {
+    assert(numbers("1.2") == some([1, 2, 0, 0]))
+    assert(numbers("1.2.3.65535") == some([1, 2, 3, 65535]))
+    assert(numbers("1.2.3.4.5") == none)
+    assert(numbers("1.65536") == none)
+    assert(numbers("1.02") == none)
+    assert(numbers("1.2-beta") == none)
+}

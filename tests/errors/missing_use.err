@@ -1,0 +1,6 @@
+error[unknown-name] missing_use.ax:5:31-5:38
+    print("{reader.latest()} {counters.count()}")
+                              ^^^^^^^^
+wrong: there is no `counters` here
+fix: insert the line `use parts.counters` at 1:1
+

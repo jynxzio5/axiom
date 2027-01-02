@@ -179,35 +179,38 @@ pub fn plain(ink: gpu.Ink) -> Tone {
     return Tone(kind: Kind.Plain, a: 0.0, b: 0.0, c: 0.0, d: 0.0, stops: [Stop(at: 0.0, ink: ink)], repeats: false, apart: false)
 }
 
-// From 0 to 255, rounded.
-fn byte(value: float) -> u8 {
-    return u8(value + 0.5)
-}
-
 // Puts a part of a color, which is multiplied by its opacity, over a pixel.
 fn put(mut pixels: List[u8], at: int, ink: gpu.Ink, part: float) {
     let rest = 1.0 - ink.alpha * part
     let much = 255.0 * part
-    pixels[at] = byte((ink.red * much + float(pixels[at]) * rest).min(255.0))
-    pixels[at + 1] = byte((ink.green * much + float(pixels[at + 1]) * rest).min(255.0))
-    pixels[at + 2] = byte((ink.blue * much + float(pixels[at + 2]) * rest).min(255.0))
-    pixels[at + 3] = byte((ink.alpha * much + float(pixels[at + 3]) * rest).min(255.0))
+    pixels[at] = (ink.red * much + float(pixels[at]) * rest).nearest_u8()
+    pixels[at + 1] = (ink.green * much + float(pixels[at + 1]) * rest).nearest_u8()
+    pixels[at + 2] = (ink.blue * much + float(pixels[at + 2]) * rest).nearest_u8()
+    pixels[at + 3] = (ink.alpha * much + float(pixels[at + 3]) * rest).nearest_u8()
 }
 
 // Fills everything with one color.
 pub fn clear(mut sheet: Sheet, ink: gpu.Ink) {
     let color = ready(ink)
-    let red = byte(color.red * 255.0)
-    let green = byte(color.green * 255.0)
-    let blue = byte(color.blue * 255.0)
-    let alpha = byte(color.alpha * 255.0)
-    for i in 0..sheet.width * sheet.height {
-        sheet.pixels[i * 4] = red
-        sheet.pixels[i * 4 + 1] = green
-        sheet.pixels[i * 4 + 2] = blue
-        sheet.pixels[i * 4 + 3] = alpha
+    let pixel = [(color.red * 255.0).nearest_u8(), (color.green * 255.0).nearest_u8(), (color.blue * 255.0).nearest_u8(), (color.alpha * 255.0).nearest_u8()]
+    var row = List[u8].zeroed(sheet.width * 4)
+    for i in 0..row.len() {
+        row[i] = pixel[i % 4]
+    }
+    for y in 0..sheet.height {
+        sheet.pixels.copy_from(y * row.len(), row, 0, row.len())
     }
     sheet.drawn = Frame(left: 0, top: 0, right: sheet.width, bottom: sheet.height)
+}
+
+// Makes a sheet empty again.
+pub fn wipe(mut sheet: Sheet) {
+    let part = sheet.drawn
+    let nothing = List[u8].zeroed((part.right - part.left) * 4)
+    for y in part.top..part.bottom {
+        sheet.pixels.copy_from((y * sheet.width + part.left) * 4, nothing, 0, nothing.len())
+    }
+    sheet.drawn = nowhere()
 }
 
 // Fills the covered part of each pixel.
@@ -322,28 +325,73 @@ fn fill_along(mut sheet: Sheet, part: Frame, box: Box, tone: Tone) {
             }
             let start = part.left + reached(ramp.from, far, step, part)
             let end = part.left + reached(ramp.to, far, step, part)
-            let red = ramp.start[0]
-            let green = ramp.start[1]
-            let blue = ramp.start[2]
-            let alpha = ramp.start[3]
-            let more_red = ramp.growth[0]
-            let more_green = ramp.growth[1]
-            let more_blue = ramp.growth[2]
-            let more_alpha = ramp.growth[3]
-            for x in start..end {
-                let here = far + step * float(x - part.left)
-                var covered = between_corners
-                if x < first or x > last {
-                    covered = box.covers(float(x) + 0.5, middle)
-                }
-                let at = (y * sheet.width + x) * 4
-                let strength = (alpha + more_alpha * here) * covered
-                let rest = 1.0 - strength / 255.0
-                sheet.pixels[at] = byte(((red + more_red * here) * covered + float(sheet.pixels[at]) * rest).min(255.0))
-                sheet.pixels[at + 1] = byte(((green + more_green * here) * covered + float(sheet.pixels[at + 1]) * rest).min(255.0))
-                sheet.pixels[at + 2] = byte(((blue + more_blue * here) * covered + float(sheet.pixels[at + 2]) * rest).min(255.0))
-                sheet.pixels[at + 3] = byte((strength + float(sheet.pixels[at + 3]) * rest).min(255.0))
+            let row = y * sheet.width
+            // At the corners, every pixel is covered differently.
+            let before = first.max(start).min(end)
+            let after = (last + 1).max(before).min(end)
+            for x in start..before {
+                ramp_over(mut sheet.pixels, (row + x) * 4, 1, x - part.left, far, step, ramp, box.covers(float(x) + 0.5, middle))
             }
+            ramp_over(mut sheet.pixels, (row + before) * 4, after - before, before - part.left, far, step, ramp, between_corners)
+            for x in after..end {
+                ramp_over(mut sheet.pixels, (row + x) * 4, 1, x - part.left, far, step, ramp, box.covers(float(x) + 0.5, middle))
+            }
+        }
+    }
+}
+
+// Puts a part of a line of colors over `count` pixels from the byte `at` on. `skipped` pixels of the row come before them,
+// whose first one is at `far`. Most of the time for a picture is spent here and in `row_over`. Nothing in these loops can
+// stop the program, so that LLVM computes several pixels at once.
+fn ramp_over(mut pixels: List[u8], at: int, count: int, skipped: int, far: float, step: float, ramp: Ramp, covered: float) {
+    if count <= 0 {
+        return
+    }
+    if at < 0 or at + count * 4 > pixels.len() {
+        panic("the pixels are outside of the sheet")
+    }
+    let red = ramp.start[0]
+    let green = ramp.start[1]
+    let blue = ramp.start[2]
+    let alpha = ramp.start[3]
+    let more_red = ramp.growth[0]
+    let more_green = ramp.growth[1]
+    let more_blue = ramp.growth[2]
+    let more_alpha = ramp.growth[3]
+    let first = i32(skipped)
+    let to = pixels.ptr().offset(at)
+    for i in 0..i32(count) {
+        let here = far + step * float(first.wrapping_add(i))
+        let strength = (alpha + more_alpha * here) * covered
+        let rest = 1.0 - strength / 255.0
+        let pixel = to.offset(int(i).wrapping_mul(4))
+        unsafe pixel.write(((red + more_red * here) * covered + float(unsafe pixel.read()) * rest).nearest_u8())
+        unsafe pixel.offset(1).write(((green + more_green * here) * covered + float(unsafe pixel.offset(1).read()) * rest).nearest_u8())
+        unsafe pixel.offset(2).write(((blue + more_blue * here) * covered + float(unsafe pixel.offset(2).read()) * rest).nearest_u8())
+        unsafe pixel.offset(3).write((strength + float(unsafe pixel.offset(3).read()) * rest).nearest_u8())
+    }
+}
+
+// Puts `count` pixels of one sheet over those of another. Where there is nothing above, nothing changes.
+fn row_over(mut pixels: List[u8], at: int, above: List[u8], from: int, count: int, opacity: float) {
+    if count <= 0 {
+        return
+    }
+    if at < 0 or from < 0 or at + count * 4 > pixels.len() or from + count * 4 > above.len() {
+        panic("the pixels are outside of the sheet")
+    }
+    let to = pixels.ptr().offset(at)
+    let source = above.ptr().offset(from)
+    for i in 0..i32(count) {
+        let pixel = to.offset(int(i).wrapping_mul(4))
+        let other = source.offset(int(i).wrapping_mul(4))
+        let alpha = unsafe other.offset(3).read()
+        if alpha != 0 {
+            let rest = 1.0 - float(alpha) / 255.0 * opacity
+            unsafe pixel.write((float(unsafe other.read()) * opacity + float(unsafe pixel.read()) * rest).nearest_u8())
+            unsafe pixel.offset(1).write((float(unsafe other.offset(1).read()) * opacity + float(unsafe pixel.offset(1).read()) * rest).nearest_u8())
+            unsafe pixel.offset(2).write((float(unsafe other.offset(2).read()) * opacity + float(unsafe pixel.offset(2).read()) * rest).nearest_u8())
+            unsafe pixel.offset(3).write((float(alpha) * opacity + float(unsafe pixel.offset(3).read()) * rest).nearest_u8())
         }
     }
 }
@@ -405,23 +453,13 @@ pub fn place(mut sheet: Sheet, clip: Frame, from: Sheet, x: int, y: int, opacity
     }
     sheet.drawn = sheet.drawn.with(part)
     for row in part.top..part.bottom {
-        var to = (row * sheet.width + part.left) * 4
-        var at = ((row - y) * from.width + part.left - x) * 4
+        let to = (row * sheet.width + part.left) * 4
+        let at = ((row - y) * from.width + part.left - x) * 4
         if opacity == 1.0 and is_opaque(from, at, part.right - part.left) {
             sheet.pixels.copy_from(to, from.pixels, at, (part.right - part.left) * 4)
             continue
         }
-        for _ in part.left..part.right {
-            let alpha = from.pixels[at + 3]
-            if alpha != 0 {
-                let rest = 1.0 - float(alpha) / 255.0 * opacity
-                for i in 0..4 {
-                    sheet.pixels[to + i] = byte((float(from.pixels[at + i]) * opacity + float(sheet.pixels[to + i]) * rest).min(255.0))
-                }
-            }
-            to += 4
-            at += 4
-        }
+        row_over(mut sheet.pixels, to, from.pixels, at, part.right - part.left, opacity)
     }
 }
 
@@ -470,7 +508,7 @@ fn scale_pixel(mut pixels: List[u8], at: int, part: float) {
         return
     }
     for i in at..at + 4 {
-        pixels[i] = byte(float(pixels[i]) * part)
+        pixels[i] = (float(pixels[i]) * part).nearest_u8()
     }
 }
 
@@ -539,8 +577,8 @@ fn mix(from: List[u8], width: int, height: int, step: int, count: int, weights: 
     return to
 }
 
-// A copy of what was drawn with soft edges, which reach further than before.
-pub fn blur(sheet: Sheet, clip: Frame, soft_x: float, soft_y: float, only_opacity: bool) -> Sheet {
+// Puts a copy of what was drawn into an empty sheet of the same size, with soft edges, which reach further than before.
+pub fn blur(sheet: Sheet, own into: Sheet, clip: Frame, soft_x: float, soft_y: float, only_opacity: bool) -> Sheet {
     let part = sheet.drawn.wider(int((3.0 * soft_x).ceil()), int((3.0 * soft_y).ceil())).shared(clip)
     let width = part.right - part.left
     let height = part.bottom - part.top
@@ -555,7 +593,7 @@ pub fn blur(sheet: Sheet, clip: Frame, soft_x: float, soft_y: float, only_opacit
     // The first round cuts off parts of a step and the second one rounds.
     small = mix(small, width, height, width, height, bell(soft_y), first, 0.0)
     small = mix(small, width, height, 1, width, bell(soft_x), first, 0.5)
-    var soft = empty(sheet.width, sheet.height)
+    var soft = into
     soft.drawn = part
     for y in 0..height {
         soft.pixels.copy_from(((part.top + y) * sheet.width + part.left) * 4, small, y * width * 4, width * 4)
@@ -571,10 +609,10 @@ pub fn tint(mut sheet: Sheet, ink: gpu.Ink) {
         for x in part.left..part.right {
             let at = (y * sheet.width + x) * 4
             let alpha = float(sheet.pixels[at + 3])
-            sheet.pixels[at] = byte(color.red * alpha)
-            sheet.pixels[at + 1] = byte(color.green * alpha)
-            sheet.pixels[at + 2] = byte(color.blue * alpha)
-            sheet.pixels[at + 3] = byte(color.alpha * alpha)
+            sheet.pixels[at] = (color.red * alpha).nearest_u8()
+            sheet.pixels[at + 1] = (color.green * alpha).nearest_u8()
+            sheet.pixels[at + 2] = (color.blue * alpha).nearest_u8()
+            sheet.pixels[at + 3] = (color.alpha * alpha).nearest_u8()
         }
     }
 }
@@ -604,7 +642,7 @@ fn convert(mut sheet: Sheet, change: fn(float) -> float) {
             let alpha = float(sheet.pixels[at + 3])
             if alpha > 0.0 {
                 for i in at..at + 3 {
-                    sheet.pixels[i] = byte(change((float(sheet.pixels[i]) / alpha).min(1.0)) * alpha)
+                    sheet.pixels[i] = (change((float(sheet.pixels[i]) / alpha).min(1.0)) * alpha).nearest_u8()
                 }
             }
         }
@@ -614,7 +652,7 @@ fn convert(mut sheet: Sheet, change: fn(float) -> float) {
 // A light around everything that was drawn, like the filters of vector graphics do it: with amounts of light.
 pub fn glow(mut sheet: Sheet, clip: Frame, soft_x: float, soft_y: float) {
     convert(mut sheet, to_light)
-    var all = blur(sheet, clip, soft_x, soft_y, false)
+    var all = blur(sheet, empty(sheet.width, sheet.height), clip, soft_x, soft_y, false)
     place(mut all, clip, sheet, 0, 0, 1.0)
     convert(mut all, from_light)
     sheet = all
@@ -677,9 +715,9 @@ pub fn stamp(mut sheet: Sheet, clip: Frame, letter: subpixel.Letter, x: int, y: 
             let much_red = float(int(curves[0][red]) / 8) / 31.0 * ink.alpha
             let much_green = float(int(curves[1][green]) / 4) / 63.0 * ink.alpha
             let much_blue = float(int(curves[2][blue]) / 8) / 31.0 * ink.alpha
-            sheet.pixels[at] = byte(float(sheet.pixels[at]) * (1.0 - much_red) + colors[0] * much_red)
-            sheet.pixels[at + 1] = byte(float(sheet.pixels[at + 1]) * (1.0 - much_green) + colors[1] * much_green)
-            sheet.pixels[at + 2] = byte(float(sheet.pixels[at + 2]) * (1.0 - much_blue) + colors[2] * much_blue)
+            sheet.pixels[at] = (float(sheet.pixels[at]) * (1.0 - much_red) + colors[0] * much_red).nearest_u8()
+            sheet.pixels[at + 1] = (float(sheet.pixels[at + 1]) * (1.0 - much_green) + colors[1] * much_green).nearest_u8()
+            sheet.pixels[at + 2] = (float(sheet.pixels[at + 2]) * (1.0 - much_blue) + colors[2] * much_blue).nearest_u8()
         }
     }
 }
@@ -709,7 +747,7 @@ pub fn resize(from: Sheet, width: int, height: int) -> Sheet {
             for i in 0..4 {
                 let high = float(source.pixels[(top * source.width + left) * 4 + i]) * (1.0 - across + float(left)) + float(source.pixels[(top * source.width + right) * 4 + i]) * (across - float(left))
                 let low = float(source.pixels[(bottom * source.width + left) * 4 + i]) * (1.0 - across + float(left)) + float(source.pixels[(bottom * source.width + right) * 4 + i]) * (across - float(left))
-                to.pixels[(y * width + x) * 4 + i] = byte((high * (1.0 - down + float(top)) + low * (down - float(top))).max(0.0).min(255.0))
+                to.pixels[(y * width + x) * 4 + i] = ((high * (1.0 - down + float(top)) + low * (down - float(top)))).nearest_u8()
             }
         }
     }

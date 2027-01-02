@@ -291,6 +291,8 @@ pub enum ItemKind {
     Function(Function)
     // `test "name" { ... }`
     Test(Test)
+    // `about(name: "Notes")`, as a call.
+    About(Expr)
     // `extern "library" { ... }`
     Extern(ExternBlock)
     // `builtin str { ... }`: the methods of a type the compiler knows. Only in the standard library.

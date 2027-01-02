@@ -1,0 +1,15 @@
+// Built again and again with small changes, see `tools/test/building.ax`.
+use parts.counting
+use parts.words
+
+fn main() {
+    print("{counting.total([1, 2, 3])} {words.longest("one three five")}")
+}
+
+test "the sum" {
+    assert(counting.total([1, 2, 3]) == 6)
+}
+
+test "the longest word" {
+    assert(words.longest("one three five") == "three")
+}

@@ -129,6 +129,12 @@ fn float_method(mut g: generator.Generator, mut f: writer.Writer, name: str, val
     if name == "is_nan" {
         return f.value("fcmp uno double {values[0]}, {values[0]}")
     }
+    if name == "nearest_u8" {
+        // It never stops, so LLVM can do several at once.
+        let more = f.value("fadd double {values[0]}, 0.5")
+        g.declare("llvm.fptoui.sat.i8.f64", "i8", "double")
+        return f.value("call i8 @llvm.fptoui.sat.i8.f64(double {more})")
+    }
     if name == "ln" {
         return numbers.intrinsic(mut g, mut f, "log", "double", "double", values)
     }

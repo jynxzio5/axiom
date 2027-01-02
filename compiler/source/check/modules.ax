@@ -4,7 +4,9 @@ use check.checker
 use check.library
 use check.names
 use check.suggestions
+use diagnostics.report
 use diagnostics.source
+use std.thread
 use syntax.ast
 use syntax.items
 use syntax.lexer
@@ -15,41 +17,63 @@ use syntax.parser
 pub fn load(mut c: checker.Checker, main: int, load_file: fn(str) -> Option[library.Text]) -> List[List[ast.Item]] {
     var trees = List[List[ast.Item]]()
     let prelude = c.files.add(library.PRELUDE_PATH, c.library.read(library.PRELUDE_PATH).expect("the standard library is missing"))
-    trees.push(add_module(mut c, "std.prelude", prelude, true))
-    trees.push(add_module(mut c, "", main, false))
+    add_modules(mut c, mut trees, [Found(name: "std.prelude", file: prelude, library: true), Found(name: "", file: main, library: false)])
     var known = Map[str, int]()
     var next = checker.MAIN
     while next < trees.len() {
-        for used in uses_of(trees[next]) {
-            var words = List[str]()
-            for part in used.path {
-                words.push(part.text.clone())
-            }
-            let name = words.join(".")
-            let is_library = c.modules[next].library
-            var key = name.clone()
-            // For a program the private modules of the library don't exist, also when the library itself has loaded them.
-            if not is_library and name.starts_with("std.") and not library.is_public(name[4..name.len()]) {
-                key = "{name} of a program"
-            }
-            if not known.contains(key) {
-                match load_module(mut c, name, used.span, is_library, load_file) {
-                    some(text) => {
-                        known.set(key.clone(), trees.len())
-                        let file = c.files.add(text.path, text.text.clone())
-                        trees.push(add_module(mut c, name, file, name.starts_with("std.")))
-                    }
-                    none => known.set(key.clone(), -1)
-                }
-            }
-            let target = known[key]
-            if target >= 0 {
-                add_use(mut c, next, used, name, target, same_ending(trees[next], used))
-            }
+        // The modules that these use are read together.
+        let end = trees.len()
+        var found = List[Found]()
+        while next < end {
+            follow(mut c, trees, next, mut known, mut found, load_file)
+            next += 1
         }
-        next += 1
+        add_modules(mut c, mut trees, found)
     }
     return trees
+}
+
+// A module of which only the text is known.
+struct Found {
+    name: str
+    file: int
+    library: bool
+}
+
+// Adds the modules that this one is the first to use to `found`.
+fn follow(mut c: checker.Checker, trees: List[List[ast.Item]], next: int, mut known: Map[str, int], mut found: List[Found], load_file: fn(str) -> Option[library.Text]) {
+    for used in uses_of(trees[next]) {
+        var words = List[str]()
+        for part in used.path {
+            words.push(part.text.clone())
+        }
+        let name = words.join(".")
+        let is_library = c.modules[next].library
+        var key = name.clone()
+        // For a program the private modules of the library don't exist, also when the library itself has loaded them.
+        if not is_library and name.starts_with("std.") and not library.is_public(name[4..name.len()]) {
+            key = "{name} of a program"
+        }
+        if not known.contains(key) {
+            match load_module(mut c, name, used.span, is_library, load_file) {
+                some(text) => {
+                    known.set(key.clone(), trees.len() + found.len())
+                    found.push(Found(name: name.clone(), file: c.files.add(text.path, text.text.clone()), library: name.starts_with("std.")))
+                }
+                none => known.set(key.clone(), -1)
+            }
+        }
+        let target = known[key]
+        if target >= 0 {
+            add_use(mut c, next, used, name, target, same_ending(trees[next], used))
+        } else {
+            let short = match used.alias {
+                some(alias) => alias.text.clone()
+                none => last(used.path).text.clone()
+            }
+            c.modules[next].missing.push(short)
+        }
+    }
 }
 
 fn uses_of(items_here: List[ast.Item]) -> List[ast.Use] {
@@ -147,13 +171,47 @@ fn load_module(mut c: checker.Checker, name: str, span: source.Span, is_library:
     return text
 }
 
-fn add_module(mut c: checker.Checker, name: str, file: int, is_library: bool) -> List[ast.Item] {
-    var p = parser.start(lexer.read(c.files, file), is_library or c.runtime)
+// What the parser makes of a file. An enum gives its tree away, which would be expensive to copy.
+enum Parsed {
+    File(List[ast.Item], List[report.Message])
+}
+
+fn parse(c: checker.Checker, one: Found) -> Parsed {
+    var p = parser.start(lexer.read(c.files, one.file), one.library or c.runtime)
     let tree = items.read(mut p)
-    for message in parser.messages(p) {
-        c.syntax_errors.push(message.span)
-        c.errors.push(message.clone())
+    return Parsed.File(tree, parser.messages(p))
+}
+
+// For less text than this, starting threads takes longer than reading it.
+const WORTH_THREADS = 100000
+
+fn add_modules(mut c: checker.Checker, mut trees: List[List[ast.Item]], found: List[Found]) {
+    var size = 0
+    for one in found {
+        size += c.files.files[one.file].bytes.len()
     }
-    c.modules.push(checker.Module(name: name.clone(), library: is_library, file: file, names: Map[str, checker.Declared](), uses: Map[str, checker.Used]()))
-    return tree
+    var parsed = List[Parsed]()
+    if size > WORTH_THREADS {
+        // Files say nothing about each other before this, so every processor core can take one.
+        parsed = thread.map(found, fn(one: Found) -> Parsed { return parse(c, one) })
+    } else {
+        for one in found {
+            parsed.push(parse(c, one))
+        }
+    }
+    parsed.reverse()
+    while parsed.len() > 0 {
+        match parsed.pop().expect("there is one left") {
+            Parsed.File(tree, messages) => {
+                for message in messages {
+                    c.syntax_errors.push(message.span)
+                    c.errors.push(message.clone())
+                }
+                trees.push(tree)
+            }
+        }
+    }
+    for one in found {
+        c.modules.push(checker.Module(name: one.name.clone(), library: one.library, file: one.file, names: Map[str, checker.Declared](), uses: Map[str, checker.Used](), missing: List[str]()))
+    }
 }

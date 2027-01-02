@@ -1,0 +1,13 @@
+1: error = private.ax:15:22: index {index} is outside the list, which has {items(len)}
+2: error = private.ax:16:22: the result of `+` doesn't fit into int
+3: error: The file is broken. = private.ax:17:14
+4: error = private.ax:18:22: the range {start}..{end} doesn't fit into the list, which has {items(len)}
+5: error = private.ax:19:20: byte {at} is in the middle of a character; cut at a position from `find`, or use `chars()`
+6: error = private.ax:22:13: every thread waits for another one, so the program stands still
+7: error = private.ax:24:22: the number doesn't fit into u8
+8: error = private.ax:25:22: division by zero
+9: 5
+10: error = private.ax:29:21: the map has no key "{key}"
+11: error = private.ax:31:58: the number doesn't fit into int
+12: error = the stack is full; a function probably calls itself without an end
+13: error: no file: nothing.txt does not exist = private.ax:33:20

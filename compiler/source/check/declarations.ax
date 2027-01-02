@@ -10,6 +10,7 @@ use check.signatures
 use check.suggestions
 use check.types
 use check.written
+use diagnostics.digest
 use diagnostics.source
 use syntax.ast
 
@@ -84,6 +85,7 @@ fn declare_name(mut c: checker.Checker, module: int, item: ast.Item) {
         }
         ast.ItemKind.Use(_) => {}
         ast.ItemKind.Test(_) => {}
+        ast.ItemKind.About(_) => {}
         ast.ItemKind.Builtin(_) => {}
     }
 }
@@ -106,7 +108,7 @@ fn declare_test(mut c: checker.Checker, module: int, at: int, tree: ast.Test) {
         let wrong = "the test at {c.files.start_of(c.program.functions[same].span)} has the same name"
         c.words("duplicate-name", tree.name.span, wrong, "say in the name what is different here")
     }
-    let id = signatures.add_function(mut c, module, false, "test {c.program.functions.len()}", tree.name.span)
+    let id = signatures.add_function(mut c, module, false, "test {digest.short("{c.modules[module].name} {tree.name.text}")}", tree.name.span)
     c.bodies.push(checker.Body(function: id, module: module, item: at, method: 0))
     if not c.modules[module].library {
         c.program.tests.push(program.Test(name: tree.name.text.clone(), function: id))
@@ -304,6 +306,7 @@ fn declare_contents(mut c: checker.Checker, module: int, at: int, item: ast.Item
         }
         ast.ItemKind.Builtin(tree) => declare_builtin(mut c, module, at, tree)
         ast.ItemKind.Test(tree) => declare_test(mut c, module, at, tree)
+        ast.ItemKind.About(_) => {}
         ast.ItemKind.Use(_) => {}
         ast.ItemKind.Const(_) => {}
         ast.ItemKind.Static(_) => {}

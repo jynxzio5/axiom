@@ -1,5 +1,8 @@
 // Bugs stop the program and name the line: `panic at main.ax:12:9: division by zero`.
 //
+// In a program built with `--private` the message only has codes: `error 7F3A9C-1B44E0`. The compiler puts them where the
+// words would be, see its `codegen/codes.ax`.
+//
 // A place is the address of a text such as `main.ax:12:9` that ends with a zero, or 0.
 
 use local
@@ -36,10 +39,36 @@ pub fn message() -> str {
 
 pub fn stop(message: str, place: u64) -> Never {
     begin()
+    if raw.is_private() {
+        end(hidden(message, place))
+    }
     if place == 0 {
         end("panic: {message}")
     }
     end("panic at {raw.fixed(place)}: {message}")
+}
+
+// The message of a private program. A program's own words stand behind the code of their place.
+fn hidden(message: str, place: u64) -> str {
+    var text = "error"
+    var sign = " "
+    if place != 0 {
+        text = "error {raw.fixed(place)}"
+        sign = "-"
+    }
+    if is_code(message) {
+        return "{text}{sign}{message}"
+    }
+    return "{text}: {message}"
+}
+
+fn is_code(text: str) -> bool {
+    for byte in text.bytes() {
+        if byte < 48 or byte > 57 and (byte < 65 or byte > 70) {
+            return false
+        }
+    }
+    return text.len() == 6
 }
 
 // The same with a text that says everything.

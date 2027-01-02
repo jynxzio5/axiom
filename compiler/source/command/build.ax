@@ -2,13 +2,20 @@
 
 use check.checker
 use check.checking
+use check.clean
 use check.entry
 use check.library
+use codegen.codes
+use diagnostics.digest
 use codegen.emit
 use codegen.link
 use codegen.llvm
+use codegen.resources
+use command.checked
 use command.homes
+use command.parts
 use command.paths
+use command.places
 use diagnostics.report
 use diagnostics.source
 use std.env
@@ -18,6 +25,11 @@ extern "kernel32" {
     fn QueryPerformanceCounter(mut now: int) -> i32
     fn QueryPerformanceFrequency(mut per_second: int) -> i32
 }
+
+// How the files in `build/main.parts` are made and read.
+const VERSION = "1"
+// Behind the name of the runtime for private programs.
+const PRIVATE = "_private"
 
 pub enum Problem {
     // Mistakes in the program.
@@ -47,33 +59,67 @@ pub fn library_folder() -> Result[str, str] {
 
 // Finds all mistakes. `wanted` is there for a program without the runtime.
 pub fn check(file: str, wanted: Option[entry.Freestanding]) -> Result[Unit, Problem] {
-    return check_written(check_as(file, false, wanted, false)?)
+    let program = paths.shown(fs.full_path(file))
+    var known = clean.not_wanted()
+    if wanted == none {
+        let asked = program.clone()
+        known = clean.wanted(own fn() -> Map[str, bool] { return checked.keys(asked) })
+    }
+    let c = look(file, false, wanted, false, known)?
+    if c.errors.len() > 0 {
+        remember(c, program, "")
+        return err(Problem.Messages(c.files.clone(), c.errors.clone()))
+    }
+    if not clean.is_known(c) {
+        check_written(c)?
+    }
+    remember(c, program, c.clean.whole)
+    return ok()
+}
+
+// Writes down for the next check what this one has found to be clean. `whole` is the key of a program without mistakes, or
+// empty.
+fn remember(c: checker.Checker, program: str, whole: str) {
+    var keys = match c.clean.now {
+        some(found) => found.clone()
+        none => return
+    }
+    if whole != "" {
+        keys.push(whole.clone())
+    }
+    var is_new = keys.len() != c.clean.before.len()
+    for key in keys {
+        is_new = is_new or not c.clean.before.contains(key)
+    }
+    if is_new {
+        checked.remember(program, keys)
+    }
 }
 
 // What needs the runtime, and what copies a value that can't be copied, only shows when a program is written. This does
 // it for those where that can happen.
 pub fn check_written(c: checker.Checker) -> Result[Unit, Problem] {
     if c.freestanding != none or c.types.has_own_free() {
-        write(c, "", false)?
+        write(c, "", false, codes.none_wanted())?
         if c.program.tests.len() > 0 {
-            write(c, "", true)?
+            write(c, "", true, codes.none_wanted())?
         }
     }
     return ok()
 }
 
 // Writes a program as LLVM IR, or its tests, which always have the runtime. `own_libraries` is its own `lib` folder.
-fn write(c: checker.Checker, own_libraries: str, testing: bool) -> Result[emit.Written, Problem] {
+fn write(c: checker.Checker, own_libraries: str, testing: bool, hidden: codes.Codes) -> Result[emit.Written, Problem] {
     var written = nothing_written()
     match c.freestanding {
         some(wanted) => {
             if testing {
-                written = emit.program_text(c.program, c.types, c.files, own_libraries, true).map_err(other)?
+                written = emit.program_text(c.program, c.types, c.files, own_libraries, true, hidden).map_err(other)?
             } else {
-                written = emit.freestanding_text(c.program, c.types, c.files, wanted).map_err(other)?
+                written = emit.freestanding_text(c.program, c.types, c.files, wanted, hidden).map_err(other)?
             }
         }
-        none => written = emit.program_text(c.program, c.types, c.files, own_libraries, testing).map_err(other)?
+        none => written = emit.program_text(c.program, c.types, c.files, own_libraries, testing, hidden).map_err(other)?
     }
     if written.messages.len() > 0 {
         return err(Problem.Messages(c.files.clone(), checking.in_order(written.messages)))
@@ -82,10 +128,20 @@ fn write(c: checker.Checker, own_libraries: str, testing: bool) -> Result[emit.W
 }
 
 fn nothing_written() -> emit.Written {
-    return emit.Written(units: List[str](), libraries: List[str](), starts_c: false, messages: List[report.Message]())
+    return emit.Written(units: List[str](), libraries: List[str](), starts_c: false, places: List[str](), files: List[str](), tests: List[str](), messages: List[report.Message]())
 }
 
+// A program without mistakes, with all of its functions.
 fn check_as(file: str, runtime: bool, wanted: Option[entry.Freestanding], testing: bool) -> Result[checker.Checker, Problem] {
+    let c = look(file, runtime, wanted, testing, clean.not_wanted())?
+    if c.errors.len() > 0 {
+        return err(Problem.Messages(c.files.clone(), c.errors.clone()))
+    }
+    return ok(c)
+}
+
+// Reads and checks a program. `known` says what doesn't have to be checked again.
+fn look(file: str, runtime: bool, wanted: Option[entry.Freestanding], testing: bool, own known: clean.Clean) -> Result[checker.Checker, Problem] {
     if not file.ends_with(".ax") {
         return err(Problem.Other("{file} is not an Axiom file; their names end in .ax"))
     }
@@ -107,13 +163,11 @@ fn check_as(file: str, runtime: bool, wanted: Option[entry.Freestanding], testin
     c.runtime = runtime
     c.freestanding = wanted.clone()
     c.testing = testing
+    c.clean = known
     checking.check(mut c, main, fn(module: str) -> Option[library.Text] {
         let place = paths.join(folder, "{module.replace(".", "/")}.ax")
         return some(library.Text(path: place.clone(), text: read(place).ok()?))
     })
-    if c.errors.len() > 0 {
-        return err(Problem.Messages(c.files.clone(), c.errors.clone()))
-    }
     return ok(c)
 }
 
@@ -145,23 +199,53 @@ fn now() -> int {
 }
 
 // Builds `build/<name>.exe` next to the program, or the file `place` if that isn't empty, and returns its path.
-pub fn build(file: str, wanted: Option[entry.Freestanding], place: str) -> Result[str, Problem] {
-    return ok(build_as(file, wanted, place, false)?.program.clone())
+pub fn build(file: str, wanted: Option[entry.Freestanding], place: str, private: bool) -> Result[str, Problem] {
+    return ok(build_as(file, wanted, place, private, false)?.program.clone())
 }
 
 pub struct Tests {
     // The path of the program that runs them, and their names in the order of its numbers.
     pub program: str
     pub names: List[str]
+    // What each of them depends on, or an empty text for those that always run.
+    pub depends_on: List[str]
+    // The tests that have passed before, and nothing of this has changed.
+    pub passed: Map[str, bool]
+    // Where the next ones are written down, and for which tools they count.
+    pub output: str
+    pub by: str
+
+    // The numbers of the tests whose result isn't known.
+    pub fn to_run(self) -> List[int] {
+        var numbers = List[int]()
+        for i in 0..self.names.len() {
+            if self.depends_on[i] == "" or not self.passed.contains(self.depends_on[i]) {
+                numbers.push(i)
+            }
+        }
+        return numbers
+    }
 }
 
 // Builds a program that runs one of the tests in this file and in the modules it uses.
 pub fn build_tests(file: str) -> Result[Tests, Problem] {
-    return build_as(file, none, "", true)
+    return build_as(file, none, "", false, true)
 }
 
-fn build_as(file: str, wanted: Option[entry.Freestanding], place: str, testing: bool) -> Result[Tests, Problem] {
+fn build_as(file: str, wanted: Option[entry.Freestanding], place: str, private: bool, testing: bool) -> Result[Tests, Problem] {
     var watch = Watch(wanted: env.variable("AXIOM_TIMES") != none, last: now())
+    let keeps_ir = env.variable("AXIOM_KEEP_IR") != none
+    // A private program and one without the runtime are seldom built again without a change.
+    let is_plain = wanted == none and not private and not testing
+    if is_plain and not keeps_ir {
+        match same(file, place) {
+            some(program) => {
+                watch.tell("nothing has changed")
+                return ok(only(program))
+            }
+            none => {}
+        }
+    }
     let c = check_as(file, false, wanted, testing)?
     watch.tell("check")
     var names = List[str]()
@@ -177,7 +261,20 @@ fn build_as(file: str, wanted: Option[entry.Freestanding], place: str, testing: 
         folder = homes.find(path, read(file).map_err(other)?).root.clone()
     }
     let own_libraries = paths.join(folder, "lib")
-    let written = write(c, own_libraries, testing)?
+    // A program without the runtime has none, not even one that is missing.
+    var found_runtime = ""
+    if wanted == none {
+        found_runtime = runtime(private).map_err(other)?
+    }
+    var hidden = codes.none_wanted()
+    if private {
+        var of_runtime = List[str]()
+        if wanted == none {
+            of_runtime = places.lines(fs.read_text("{paths.without_ending(found_runtime)}{places.ENDING}").map_err(of_file)?)
+        }
+        hidden = codes.codes(c.files, of_runtime)
+    }
+    let written = write(c, own_libraries, testing, hidden)?
     let build = paths.join(folder, "build")
     fs.create_folder(build).map_err(of_file)?
     var output = paths.join(build, paths.without_ending(paths.name(path)))
@@ -185,7 +282,7 @@ fn build_as(file: str, wanted: Option[entry.Freestanding], place: str, testing: 
         output = "{output}.test"
     }
     // For people who work on the compiler.
-    if env.variable("AXIOM_KEEP_IR") != none {
+    if keeps_ir {
         for i in 0..written.units.len() {
             var ending = "ll"
             if i > 0 {
@@ -195,31 +292,59 @@ fn build_as(file: str, wanted: Option[entry.Freestanding], place: str, testing: 
         }
     }
     watch.tell("write LLVM IR, {written.units.len()} units")
+    var tests = only("")
+    if testing {
+        let by = tools(found_runtime, own_libraries, "").map_err(other)?
+        tests = Tests(program: "", names: names, depends_on: written.tests.clone(), passed: parts.passed(output, by), output: output.clone(), by: by)
+        if tests.to_run().len() == 0 {
+            return ok(tests)
+        }
+    }
     let driver = match wanted {
         some(options) => options.driver
         none => false
     }
-    let objects = llvm.compile(written.units, output, driver).map_err(other)?
-    watch.tell("LLVM")
+    var objects = List[str]()
+    var kept = 0
+    if private {
+        // Nothing stays of it.
+        for i in 0..written.units.len() {
+            objects.push("{output}.{i}.obj")
+        }
+        llvm.compile(written.units, objects, driver).map_err(other)?
+    } else {
+        let compiled = parts.compile(written.units, output, driver, false).map_err(other)?
+        objects = compiled.paths.clone()
+        kept = compiled.kept
+    }
+    watch.tell("LLVM, {written.units.len() - kept} units")
     var program = "{output}.exe"
     if place != "" {
         program = paths.shown(fs.full_path(place))
     } else if driver {
         program = "{output}.sys"
     }
+    match c.program.about {
+        some(about) => {
+            if not testing {
+                var icon = List[u8]()
+                if about.icon != "" {
+                    icon = fs.read_bytes(about.icon).map_err(of_file)?
+                }
+                fs.write_bytes("{output}.res", resources.text(about, paths.name(program), icon)).map_err(of_file)?
+                objects.push("{output}.res")
+            }
+        }
+        none => {}
+    }
     let program_folder = paths.folder_of(program)
     if not fs.is_folder(program_folder) {
         fs.create_folder(program_folder).map_err(of_file)?
     }
-    // A program without the runtime has none, not even one that is missing.
-    var found_runtime = ""
-    if wanted == none {
-        found_runtime = runtime().map_err(other)?
-    }
-    let input = link.Input(
+    var input = link.Input(
         objects: objects.clone(),
         output: program.clone(),
-        runtime: found_runtime,
+        runtime: found_runtime.clone(),
         libraries: written.libraries.clone(),
         own_libraries: own_libraries.clone(),
         windows: windows_libraries(),
@@ -227,28 +352,115 @@ fn build_as(file: str, wanted: Option[entry.Freestanding], place: str, testing: 
         windowed: c.program.is_windowed() and not testing,
         freestanding: wanted.clone(),
     )
-    link.link(input).map_err(other)?
+    match link.link(input) {
+        ok(_) => {}
+        err(problem) => {
+            if kept == 0 {
+                return err(other(problem.clone()))
+            }
+            // A kept object file may be damaged. If that isn't it, the message is the same again.
+            parts.compile(written.units, output, driver, true).map_err(other)?
+            link.link(input).map_err(other)?
+        }
+    }
+    if private {
+        // Never next to a program that is written somewhere else, because that place may be published.
+        fs.write_text("{output}{places.ENDING}", places.text(written.places)).map_err(of_file)?
+    }
     watch.tell("link")
-    for object in objects {
-        fs.remove(object).map_err(of_file)?
+    if private {
+        for object in objects {
+            fs.remove(object).map_err(of_file)?
+        }
+    }
+    if is_plain {
+        parts.remember(output, tools(found_runtime, own_libraries, program).map_err(other)?, used_files(c, written.files), program)
     }
     copy_libraries(own_libraries, program_folder).map_err(of_file)?
-    return ok(Tests(program: program, names: names))
+    tests.program = program
+    return ok(tests)
 }
 
-// Builds the runtime, which is linked into every program, and returns the path of its object file.
-pub fn build_runtime(file: str) -> Result[str, Problem] {
+fn only(program: str) -> Tests {
+    return Tests(program: program.clone(), names: List[str](), depends_on: List[str](), passed: Map[str, bool](), output: "", by: "")
+}
+
+// The full paths of all files that are in the program.
+fn used_files(c: checker.Checker, embedded: List[str]) -> List[str] {
+    var used = List[str]()
+    for module in c.modules {
+        let path = c.files.files[module.file].path
+        if module.library {
+            // The files of the library are named from its own folder.
+            used.push("{c.library.folder}{path}")
+        } else {
+            used.push(paths.shown(fs.full_path(path)))
+        }
+    }
+    for path in embedded {
+        used.push(paths.shown(fs.full_path(path)))
+    }
+    match c.program.about {
+        some(about) => {
+            if about.icon != "" {
+                used.push(paths.shown(fs.full_path(about.icon)))
+            }
+        }
+        none => {}
+    }
+    return used
+}
+
+// The program, if it is already there and everything it was made of is the same.
+fn same(file: str, place: str) -> Option[str] {
+    let path = paths.shown(fs.full_path(file))
+    let folder = paths.folder_of(path)
+    let output = paths.join(paths.join(folder, "build"), paths.without_ending(paths.name(path)))
+    var program = "{output}.exe"
+    if place != "" {
+        program = paths.shown(fs.full_path(place))
+    }
+    let own_libraries = paths.join(folder, "lib")
+    if not parts.is_same(output, tools(runtime(false).ok()?, own_libraries, program).ok()?, program) {
+        return none
+    }
+    copy_libraries(own_libraries, paths.folder_of(program)).ok()?
+    return some(program)
+}
+
+// Everything besides the source that decides what a program is like.
+fn tools(of_runtime: str, own_libraries: str, program: str) -> Result[str, str] {
+    let compiler = match fs.read_bytes(env.program()) {
+        ok(content) => digest.long(content)
+        err(error) => return err("{error}")
+    }
+    let linker = parts.state("{llvm.folder()?}/bin/lld-link.exe")
+    let all = [VERSION.clone(), compiler, parts.state(llvm.library()?), linker, parts.state(of_runtime), parts.state_of_folder(windows_libraries()), parts.state_of_folder(own_libraries), program.clone()]
+    return ok(digest.of_text(all.join("\n")))
+}
+
+// Builds the runtime, which is linked into every program, or its twin for private programs, and returns the path of the
+// object file.
+pub fn build_runtime(file: str, private: bool) -> Result[str, Problem] {
     let c = check_as(file, true, none, false)?
     let path = paths.shown(fs.full_path(file))
     let build = paths.join(paths.folder_of(path), "build")
-    let text = emit.runtime_text(c.program, c.types, c.files).map_err(other)?
+    var hidden = codes.none_wanted()
+    var output = paths.join(build, paths.without_ending(paths.name(path)))
+    if private {
+        hidden = codes.codes(c.files, List[str]())
+        output = "{output}{PRIVATE}"
+    }
+    let text = emit.runtime_text(c.program, c.types, c.files, mut hidden).map_err(other)?
     fs.create_folder(build).map_err(of_file)?
-    let output = paths.join(build, paths.without_ending(paths.name(path)))
+    if private {
+        fs.write_text("{output}{places.ENDING}", places.text(hidden.lines)).map_err(of_file)?
+    }
     if env.variable("AXIOM_KEEP_IR") != none {
         fs.write_text("{output}.ll", text).map_err(of_file)?
     }
-    let objects = llvm.compile([text], output, false).map_err(other)?
-    return ok(objects[0].clone())
+    llvm.compile([text], ["{output}.obj"], false).map_err(other)?
+    return ok("{output}.obj")
 }
 
 fn of_file(own error: fs.Error) -> Problem {
@@ -256,8 +468,12 @@ fn of_file(own error: fs.Error) -> Problem {
 }
 
 // The runtime lies next to the `axiom` command.
-fn runtime() -> Result[str, str] {
-    let path = paths.join(paths.folder_of(paths.shown(env.program())), "axiom_runtime.obj")
+fn runtime(private: bool) -> Result[str, str] {
+    var name = "axiom_runtime"
+    if private {
+        name = "{name}{PRIVATE}"
+    }
+    let path = paths.join(paths.folder_of(paths.shown(env.program())), "{name}.obj")
     if fs.exists(path) {
         return ok(path)
     }

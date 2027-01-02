@@ -43,7 +43,8 @@ fn compare(s: setup.Setup, source: str, folder: str, name: str) -> List[str] {
     return programs.compare(s, "{source}/{setup.without_ending(name)}.out", "{setup.same(output.text)}exit code {output.code}\n")
 }
 
-// A module finds the others from every folder, and nothing is left of the program that ran the tests.
+// A module finds the others from every folder, and nothing is left of the program that ran the tests, except what the next
+// build can use.
 fn from_inside(s: setup.Setup, folder: str) -> List[str] {
     var problems = List[str]()
     let output = test(s, "{folder}/net", ["test", "--json", "parser.ax"])
@@ -52,7 +53,9 @@ fn from_inside(s: setup.Setup, folder: str) -> List[str] {
         problems.push("axiom test parser.ax in its own folder ended with {output.code}\n{text}{output.errors}")
     }
     for name in setup.names("{folder}/build") {
-        problems.push("axiom test has left {name}")
+        if not name.ends_with(".parts") {
+            problems.push("axiom test has left {name}")
+        }
     }
     return problems
 }

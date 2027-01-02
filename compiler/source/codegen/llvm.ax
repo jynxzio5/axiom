@@ -143,24 +143,31 @@ fn text_at(message: Option[Ptr[u8]]) -> str {
     return unicode.repair(bytes)
 }
 
+// The library that does the work.
+pub fn library() -> Result[str, str] {
+    return ok("{folder()?}/bin/LLVM-C.dll")
+}
+
+// Everything besides the text and the library that decides what an object file is like.
+pub fn settings(driver: bool) -> str {
+    if driver {
+        return "{SYSTEM} {DRIVER_PROCESSOR} {DRIVER_FEATURES} {PASSES} {OPTIMISE} {RELOCATABLE} {DEFAULT_MODEL}"
+    }
+    return "{SYSTEM} {PROCESSOR} {PASSES} {OPTIMISE} {RELOCATABLE} {DEFAULT_MODEL}"
+}
+
 // Checks and optimises units of LLVM IR, as many at the same time as the processor can, and writes an object file for
-// each. Returns their paths, which start with `path`.
-pub fn compile(units: List[str], path: str, driver: bool) -> Result[List[str], str] {
-    let llvm = load("{folder()?}/bin/LLVM-C.dll")?
+// each.
+pub fn compile(units: List[str], objects: List[str], driver: bool) -> Result[Unit, str] {
+    let llvm = load(library()?)?
     unsafe llvm.start_information.expect(MISSING)()
     unsafe llvm.start_target.expect(MISSING)()
     unsafe llvm.start_machine_code.expect(MISSING)()
     unsafe llvm.start_printer.expect(MISSING)()
     unsafe llvm.start_reader.expect(MISSING)()
-    var objects = List[str]()
     var numbers = List[int]()
     for i in 0..units.len() {
         numbers.push(i)
-        if i == 0 {
-            objects.push("{path}.obj")
-        } else {
-            objects.push("{path}.{i}.obj")
-        }
     }
     let problems = thread.map(numbers, fn(i: int) -> str {
         return match compile_unit(llvm, units[i], objects[i], driver) {
@@ -173,7 +180,7 @@ pub fn compile(units: List[str], path: str, driver: bool) -> Result[List[str], s
             return err(problem.clone())
         }
     }
-    return ok(objects)
+    return ok()
 }
 
 // Nothing is given back, because the compiler ends right after this.
