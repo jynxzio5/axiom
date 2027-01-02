@@ -1,0 +1,6 @@
+# GitHub doesn't know Axiom. Without these lines it calls the whole project JavaScript, because of the VS Code extension.
+# Axiom files get the colors of Rust there, which come close, but don't count as Rust.
+*.ax linguist-language=Rust linguist-detectable=false
+*.js linguist-detectable=false
+*.rs linguist-detectable=false
+*.c linguist-detectable=false
