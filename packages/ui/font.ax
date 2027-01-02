@@ -16,7 +16,7 @@ pub struct Font {
     long_locations: bool
     outlines: int
     characters: int
-    pairs: List[int]
+    pairs: List[List[int]]
     known_pairs: Map[int, float]
     known_glyphs: Map[int, int]
 
@@ -48,12 +48,15 @@ pub struct Font {
             none => {}
         }
         var distance = 0.0
-        for table in self.pairs {
-            match pair_distance(self.data, table, left, right) {
-                none => {}
-                some(units) => {
-                    distance = float(units) / self.units
-                    break
+        // The distances of all groups add up. In each of them, the first table that knows the pair counts.
+        for group in self.pairs {
+            for table in group {
+                match pair_distance(self.data, table, left, right) {
+                    none => {}
+                    some(units) => {
+                        distance += float(units) / self.units
+                        break
+                    }
                 }
             }
         }
@@ -65,9 +68,17 @@ pub struct Font {
     pub fn draw(self, glyph: int, size: float, shift: float) -> Picture {
         var lines = List[Line]()
         let scale = size / self.units
-        let place = Placing(xx: scale, xy: 0.0, yx: 0.0, yy: scale, x: shift, y: 0.0)
+        let place = Placing(xx: scale, xy: 0.0, yx: 0.0, yy: scale, x: shift, y: 0.0, on_grid: false)
         self.collect(glyph, place, 0, mut lines)
         return fill(lines)
+    }
+
+    // The outline of a letter in pixels, with the points where Windows puts them: on whole 64ths of a pixel.
+    pub fn outline(self, glyph: int, size: float) -> List[Line] {
+        var lines = List[Line]()
+        let scale = size / self.units
+        self.collect(glyph, Placing(xx: scale, xy: 0.0, yx: 0.0, yy: scale, x: 0.0, y: 0.0, on_grid: true), 0, mut lines)
+        return lines
     }
 
     // Adds the outline of a letter as straight lines. Letters can be made of other letters, such as "ä".
@@ -145,6 +156,7 @@ pub struct Font {
                 yy: place.yx * own_xy + place.yy * own_yy,
                 x: place.x + place.xx * x + place.xy * y,
                 y: place.y + place.yx * x + place.yy * y,
+                on_grid: place.on_grid,
             )
             self.collect(part, inner, depth + 1, mut lines)
         }
@@ -168,9 +180,15 @@ struct Placing {
     yy: float
     x: float
     y: float
+    // Whether points are moved to the next 64th of a pixel.
+    on_grid: bool
 
     fn apply(self, x: float, y: float) -> Point {
-        return Point(x: self.xx * x + self.xy * y + self.x, y: self.yx * x + self.yy * y + self.y)
+        let point = Point(x: self.xx * x + self.xy * y + self.x, y: self.yx * x + self.yy * y + self.y)
+        if self.on_grid {
+            return Point(x: (point.x * 64.0 + 0.5).floor() / 64.0, y: (point.y * 64.0 + 0.5).floor() / 64.0)
+        }
+        return point
     }
 }
 
@@ -179,16 +197,20 @@ struct Point {
     y: float
 }
 
-struct Line {
-    from_x: float
-    from_y: float
-    to_x: float
-    to_y: float
+pub struct Line {
+    pub from_x: float
+    pub from_y: float
+    pub to_x: float
+    pub to_y: float
 }
 
 // Opens a font file. `none` when it is missing or not a TrueType font.
 pub fn open(path: str) -> Option[Font] {
-    let data = fs.read_bytes(path).ok()?
+    return read(fs.read_bytes(path).ok()?)
+}
+
+// The font in the content of a font file. `none` when it is not a TrueType font.
+pub fn read(own data: List[u8]) -> Option[Font] {
     if data.len() < 12 {
         return none
     }
@@ -207,7 +229,7 @@ pub fn open(path: str) -> Option[Font] {
     let units = float(u16_at(data, head + 18))
     let pairs = match table(data, start, "GPOS") {
         some(at) => pair_tables(data, at)
-        none => List[int]()
+        none => List[List[int]]()
     }
     return some(Font(
         units: units,
@@ -336,13 +358,39 @@ fn find_glyph(data: List[u8], map: int, character: int) -> int {
     return 0
 }
 
-// The tables with distances between pairs of letters.
-fn pair_tables(data: List[u8], positions: int) -> List[int] {
+// Where the rules for Latin letters are, or those for all others when there are none.
+fn language(data: List[u8], positions: int) -> Option[int] {
+    let scripts = positions + u16_at(data, positions + 4)
+    var found = 0
+    for i in 0..u16_at(data, scripts) {
+        let entry = scripts + 2 + i * 6
+        let script = scripts + u16_at(data, entry + 4)
+        let is_latin = has_name(data, entry, "latn")
+        if u16_at(data, script) != 0 and (is_latin or found == 0 or has_name(data, entry, "DFLT")) {
+            found = script + u16_at(data, script)
+            if is_latin {
+                break
+            }
+        }
+    }
+    if found == 0 {
+        return none
+    }
+    return some(found)
+}
+
+// The tables with distances between pairs of letters, in groups.
+fn pair_tables(data: List[u8], positions: int) -> List[List[int]] {
+    var groups = List[List[int]]()
     let features = positions + u16_at(data, positions + 6)
     let lookups = positions + u16_at(data, positions + 8)
+    let used = match language(data, positions) {
+        some(at) => at
+        none => return groups
+    }
     var wanted = List[int]()
-    for i in 0..u16_at(data, features) {
-        let entry = features + 2 + i * 6
+    for i in 0..u16_at(data, used + 4) {
+        let entry = features + 2 + u16_at(data, used + 6 + i * 2) * 6
         if not has_name(data, entry, "kern") {
             continue
         }
@@ -354,8 +402,8 @@ fn pair_tables(data: List[u8], positions: int) -> List[int] {
             }
         }
     }
-    var tables = List[int]()
     for index in wanted {
+        var tables = List[int]()
         let lookup = lookups + u16_at(data, lookups + 2 + index * 2)
         let kind = u16_at(data, lookup)
         for i in 0..u16_at(data, lookup + 4) {
@@ -366,8 +414,9 @@ fn pair_tables(data: List[u8], positions: int) -> List[int] {
                 tables.push(at + u32_at(data, at + 4))
             }
         }
+        groups.push(tables)
     }
-    return tables
+    return groups
 }
 
 // The distance in units of the font, or `none` when this table says nothing about the pair.
@@ -504,7 +553,7 @@ fn outline(data: List[u8], start: int, contours: int, place: Placing, mut lines:
             points.push(place.apply(float(xs[j]), float(ys[j])))
             on_line.push((flags[j] & 1) != 0)
         }
-        contour(points, on_line, mut lines)
+        contour(points, on_line, place.on_grid, mut lines)
         first = last + 1
     }
 }
@@ -536,7 +585,7 @@ fn between(a: Point, b: Point) -> Point {
 }
 
 // One closed line. Points that aren't on it bend it; between two of them lies a point that isn't written down.
-fn contour(points: List[Point], on_line: List[bool], mut lines: List[Line]) {
+fn contour(points: List[Point], on_line: List[bool], exact: bool, mut lines: List[Line]) {
     let count = points.len()
     if count < 2 {
         return
@@ -556,7 +605,7 @@ fn contour(points: List[Point], on_line: List[bool], mut lines: List[Line]) {
         let point = points[i]
         if on_line[i] {
             if bent {
-                curve(at, bend, point, mut lines)
+                curve(at, bend, point, exact, mut lines)
             } else {
                 lines.push(Line(from_x: at.x, from_y: at.y, to_x: point.x, to_y: point.y))
             }
@@ -565,7 +614,7 @@ fn contour(points: List[Point], on_line: List[bool], mut lines: List[Line]) {
         } else {
             if bent {
                 let middle = between(bend, point)
-                curve(at, bend, middle, mut lines)
+                curve(at, bend, middle, exact, mut lines)
                 at = middle
             }
             bend = point
@@ -573,17 +622,20 @@ fn contour(points: List[Point], on_line: List[bool], mut lines: List[Line]) {
         }
     }
     if bent {
-        curve(at, bend, start, mut lines)
+        curve(at, bend, start, exact, mut lines)
     } else {
         lines.push(Line(from_x: at.x, from_y: at.y, to_x: start.x, to_y: start.y))
     }
 }
 
 // A curve as so many straight lines that the eye can't see the difference.
-fn curve(a: Point, bend: Point, b: Point, mut lines: List[Line]) {
+fn curve(a: Point, bend: Point, b: Point, exact: bool, mut lines: List[Line]) {
     let x = a.x - 2.0 * bend.x + b.x
     let y = a.y - 2.0 * bend.y + b.y
-    let steps = 1 + int((3.0 * (x * x + y * y)).sqrt().sqrt())
+    let steps = match exact {
+        true => 32
+        false => 1 + int((3.0 * (x * x + y * y)).sqrt().sqrt())
+    }
     var from = a
     for i in 1..steps + 1 {
         let t = float(i) / float(steps)

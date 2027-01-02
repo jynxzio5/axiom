@@ -104,7 +104,7 @@ fn questions() -> List[Question] {
         others(in_main("    |", "user maybe json User print main some while int")),
         others(outside("fn f[T](x: |) {{\n}}\n", "T int List Map")),
         outside("fn f[T: |](x: T) {{\n}}\n", "Hash Order Show"),
-        outside("use std.|\n", "bytes env fs http io json net process random thread time ui unicode"),
+        outside("use std.|\n", "bytes canvas env fs http io json net process random thread time ui unicode"),
         others(outside("|\n", "struct test")),
         others(outside("test \"one\" {{\n    |\n}}\n", "assert print")),
         outside("static STOPPED = |\n", "AtomicBool AtomicI64"),

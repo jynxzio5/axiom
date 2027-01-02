@@ -1,0 +1,15 @@
+use parts.every
+use std.unicode
+
+fn main() {
+    print(unicode.decode(embed("hello.txt")).expect("the text is whole"))
+    print("{embed("empty.txt").len()}")
+    // The path starts in the folder of the file that names it.
+    print("{every.bytes().len()} {every.sum()}")
+    // A value like any other, which can change.
+    var copy = embed("hello.txt")
+    copy[0] = 104
+    copy.push(33)
+    print(unicode.decode(copy).expect("the text is still whole"))
+    print("{embed("hello.txt") == embed("hello.txt")} {copy == embed("hello.txt")}")
+}

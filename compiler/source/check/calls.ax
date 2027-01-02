@@ -4,6 +4,7 @@ use check.checker
 use check.asserts
 use check.closures
 use check.creation
+use check.embedding
 use check.expressions
 use check.fields
 use check.hints
@@ -231,6 +232,9 @@ fn definition(mut c: checker.Checker, mut f: scope.Scope, found: checker.Definit
         checker.Definition.Function(id) => {
             if sizes.is_field_offset(c, id) {
                 return sizes.field_offset(mut c, f, id, given, args, span)
+            }
+            if embedding.is_embed(c, id) {
+                return embedding.check(mut c, mut f, args, span)
             }
             match slots_of(mut c, id, List[int](), given, callee.span) {
                 some(slots) => {

@@ -239,6 +239,8 @@ pub enum ValueKind {
     Variant(int)
     // The items of a new list. Also `List[T]()`, `Pool[T]()` and `Map[K, V]()`, without items.
     List
+    // The content of the file with this path, as a list of bytes.
+    File(str)
     // The arguments. Without a function, the first part is a function in a variable.
     Call(Call)
     // A function used as a value, and its type arguments.

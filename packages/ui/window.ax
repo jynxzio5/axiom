@@ -53,6 +53,36 @@ extern struct Place {
     y: i32
 }
 
+// A screen, and the part of it that the taskbar leaves free.
+extern struct Monitor {
+    size: u32
+    all: Area
+    free: Area
+    flags: u32
+}
+
+// A picture in memory for the system: one number for each color and the opacity.
+extern struct PictureKind {
+    size: u32
+    width: i32
+    height: i32
+    layers: u16
+    bits: u16
+    packing: u32
+    bytes: u32
+    wide: i32
+    high: i32
+    used: u32
+    important: u32
+}
+
+extern struct Mixing {
+    how: u8
+    flags: u8
+    strength: u8
+    has_opacity: u8
+}
+
 extern struct Tracking {
     size: u32
     what: u32
@@ -93,6 +123,13 @@ extern "user32" {
     fn GetClientRect(window: Ptr[Handle], mut area: Area) -> i32
     fn SetWindowPos(window: Ptr[Handle], after: u64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32
     fn AdjustWindowRectExForDpi(mut area: Area, style: u32, menu: i32, extended: u32, dpi: u32) -> i32
+    fn MonitorFromWindow(window: Ptr[Handle], what: u32) -> u64
+    fn GetMonitorInfoW(monitor: u64, mut found: Monitor) -> i32
+    fn GetSystemMetricsForDpi(what: i32, dpi: u32) -> i32
+    fn CreateIconFromResourceEx(data: Ptr[u8], size: u32, is_icon: i32, version: u32, width: i32, height: i32, flags: u32) -> u64
+    fn SendMessageW(window: Ptr[Handle], kind: u32, w: u64, l: int) -> int
+    fn GetCursorPos(mut place: Place) -> i32
+    fn UpdateLayeredWindow(window: Ptr[Handle], screen: u64, mut place: Place, mut size: Place, from: u64, mut start: Place, key: u32, mut mixing: Mixing, flags: u32) -> i32
     fn CopyRect(mut area: Area, from: int) -> i32
     fn GetDpiForWindow(window: Ptr[Handle]) -> u32
     fn GetDpiForSystem() -> u32
@@ -128,6 +165,11 @@ extern "kernel32" {
 }
 
 extern "gdi32" {
+    fn CreateCompatibleDC(screen: u64) -> u64
+    fn DeleteDC(screen: u64) -> i32
+    fn CreateDIBSection(screen: u64, mut kind: PictureKind, colors: u32, pixels: Ptr[u64], file: u64, offset: u32) -> u64
+    fn SelectObject(screen: u64, what: u64) -> u64
+    fn DeleteObject(what: u64) -> i32
     fn ChoosePixelFormat(screen: Ptr[Screen], mut pixels: Pixels) -> i32
     fn SetPixelFormat(screen: Ptr[Screen], format: i32, mut pixels: Pixels) -> i32
     fn SwapBuffers(screen: Ptr[Screen]) -> i32
@@ -142,6 +184,7 @@ extern "opengl32" {
 
 extern "dwmapi" {
     fn DwmSetWindowAttribute(window: Ptr[Handle], what: u32, mut value: u32, size: u32) -> i32
+    fn DwmFlush() -> i32
 }
 
 extern "advapi32" {
@@ -161,6 +204,8 @@ const CLOSE = 16
 const ERASE = 20
 const SETTING_CHANGED = 26
 const SET_CURSOR = 32
+const SET_ICON = 128
+const TITLE_BAR_DOWN = 161
 const KEY_DOWN = 256
 const CHARACTER = 258
 const MOUSE_MOVED = 512
@@ -173,19 +218,34 @@ const WHEEL = 522
 const SIDE_WHEEL = 526
 const MOUSE_LEFT = 675
 const DPI_CHANGED = 736
-// Ours: close the window for good, start or stop its clock, show it, and put a text on the clipboard.
+// Ours: close the window for good, start or stop its clock, show it, put a text on the clipboard, give it another
+// size, move it along with the mouse, and show or hide a tip next to the mouse.
 const FINISH = 32769
 const CLOCK = 32770
 const SHOW = 32771
 const COPY = 32772
+const RESIZE = 32773
+const DRAG = 32774
+const TIP = 32775
 
 // Places behind a window where it keeps the numbers of its channels and the cursor it should show.
 const EVENTS_AT = i32(0)
 const DRAWN_AT = i32(16)
 const CURSOR_AT = i32(32)
+const TIP_AT = i32(40)
 
 const OVERLAPPED_WINDOW = u32(13565952)
+// A window without a border and a title bar, which the taskbar can still hide and show.
+const BARE_WINDOW = u32(2148139008)
 const TOOL_WINDOW = 128
+// Without a border, a window has to ask for its place in the taskbar.
+const TASKBAR_WINDOW = 262144
+// Above all others, never active, nothing for the mouse, not in the taskbar, and painted by `UpdateLayeredWindow`.
+const TIP_WINDOW = u32(134742184)
+// What `ShowWindow` can do.
+const HIDDEN = 0
+const SHOWN = 1
+const MINIMIZED = 6
 const UNICODE_TEXT = u32(13)
 
 // Something that happened in the window. Places are in pixels.
@@ -201,8 +261,9 @@ pub enum Event {
     Key(Key, bool, bool)
     // One half of a character in UTF-16.
     Typed(int)
-    // From the program itself: text for the clipboard, and a message that has arrived.
-    Copy(str)
+    // The program itself wants something from its window, and the window has the size it was given.
+    Wanted
+    Placed
     // The work with this number, which `ui.Window.start` began, has ended.
     Done(int)
     // Twice a second while the window wants it.
@@ -359,6 +420,30 @@ extern fn on_message(window: Ptr[Handle], kind: u32, w: u64, l: int) -> int {
         }
         return 0
     }
+    if int(kind) == RESIZE {
+        resize(window, i32(w), i32(l))
+        match events_of(window) {
+            some(events) => events.send(Event.Placed)
+            none => {}
+        }
+        return 0
+    }
+    if int(kind) == DRAG {
+        // Unless the button is up again by now, the window behaves as if this was its title bar.
+        if is_down(1) {
+            unsafe ReleaseCapture()
+            unsafe DefWindowProcW(window, u32(TITLE_BAR_DOWN), 2, 0)
+        }
+        return 0
+    }
+    if int(kind) == TIP {
+        if w == 0 {
+            hide_tip(window)
+        } else {
+            show_tip(window, w, i32(low(l)), i32(high(l)))
+        }
+        return 0
+    }
     match events_of(window) {
         none => {}
         some(events) => {
@@ -443,25 +528,154 @@ fn hold_mouse(window: Ptr[Handle], event: Event) {
     }
 }
 
+// Gives the window room for a picture of this size, and puts it in the middle of the screen it is on.
+fn resize(window: Ptr[Handle], width: i32, height: i32) {
+    let style = u32(unsafe GetWindowLongPtrW(window, -16) & 4294967295)
+    var area = Area(left: 0, top: 0, right: width, bottom: height)
+    unsafe AdjustWindowRectExForDpi(mut area, style, 0, 0, unsafe GetDpiForWindow(window))
+    let wide = area.right - area.left
+    let high = area.bottom - area.top
+    var screen = Monitor(size: 40, all: Area(left: 0, top: 0, right: 0, bottom: 0), free: Area(left: 0, top: 0, right: 0, bottom: 0), flags: 0)
+    unsafe GetMonitorInfoW(unsafe MonitorFromWindow(window, 2), mut screen)
+    let x = screen.all.left + (screen.all.right - screen.all.left - wide) / 2
+    let y = screen.all.top + (screen.all.bottom - screen.all.top - high) / 2
+    unsafe SetWindowPos(window, 0, x, y, wide, high, 20)
+}
+
+extern fn on_tip_message(tip: Ptr[Handle], kind: u32, w: u64, l: int) -> int {
+    return unsafe DefWindowProcW(tip, kind, w, l)
+}
+
+// Shows a picture in a small window of its own next to the mouse, which takes the picture over.
+fn show_tip(window: Ptr[Handle], picture: u64, width: i32, height: i32) {
+    hide_tip(window)
+    let name = "AxiomTip".to_c16()
+    let program = unsafe GetModuleHandleW(none)
+    var class = Class(size: 80, style: 0, on_message: on_tip_message, class_bytes: 0, window_bytes: 0, program: program, icon: 0, cursor: 0, background: 0, menu: 0, name: name.ptr(), small_icon: 0)
+    // The second time, the name is already there.
+    unsafe RegisterClassExW(mut class)
+    match unsafe CreateWindowExW(TIP_WINDOW, name.ptr(), name.ptr(), u32(2147483648), 0, 0, width, height, u64(window.address()), 0, program, 0) {
+        none => {}
+        some(tip) => {
+            unsafe SetWindowLongPtrW(window, TIP_AT, int(tip.address()))
+            var mouse = Place(x: 0, y: 0)
+            unsafe GetCursorPos(mut mouse)
+            var screen = Monitor(size: 40, all: Area(left: 0, top: 0, right: 0, bottom: 0), free: Area(left: 0, top: 0, right: 0, bottom: 0), flags: 0)
+            unsafe GetMonitorInfoW(unsafe MonitorFromWindow(window, 2), mut screen)
+            let scale = float(unsafe GetDpiForWindow(window)) / 96.0
+            var place = Place(x: mouse.x + i32((10.0 * scale).round()), y: mouse.y + i32((15.0 * scale).round()))
+            if place.x + width > screen.free.right {
+                place.x = screen.free.right - width
+            }
+            if place.y + height > screen.free.bottom {
+                place.y = mouse.y - height
+            }
+            var size = Place(x: width, y: height)
+            var start = Place(x: 0, y: 0)
+            var mixing = Mixing(how: 0, flags: 0, strength: 255, has_opacity: 1)
+            let from = unsafe CreateCompatibleDC(0)
+            let before = unsafe SelectObject(from, picture)
+            unsafe UpdateLayeredWindow(tip, 0, mut place, mut size, from, mut start, 0, mut mixing, 2)
+            unsafe SelectObject(from, before)
+            unsafe DeleteDC(from)
+            // Without taking the keyboard from the window.
+            unsafe ShowWindow(tip, 4)
+        }
+    }
+    unsafe DeleteObject(picture)
+}
+
+fn hide_tip(window: Ptr[Handle]) {
+    match unsafe Ptr[Handle].from_address(u64(unsafe GetWindowLongPtrW(window, TIP_AT))) {
+        none => {}
+        some(tip) => {
+            unsafe SetWindowLongPtrW(window, TIP_AT, 0)
+            unsafe DestroyWindow(tip)
+        }
+    }
+}
+
+// The picture of an `.ico` file that fits this size best: the smallest one that is large enough, or the largest.
+fn icon(file: List[u8], size: i32) -> u64 {
+    var start = 0
+    var length = 0
+    var best = 0
+    for i in 0..number_at(file, 4, 2) {
+        let entry = 6 + i * 16
+        // One byte can't say 256, so 0 means that.
+        let width = (number_at(file, entry, 1) + 255) % 256 + 1
+        let fits = width >= int(size)
+        if best == 0 or fits and (width < best or best < int(size)) or not fits and width > best {
+            best = width
+            length = number_at(file, entry + 8, 4)
+            start = number_at(file, entry + 12, 4)
+        }
+    }
+    if length == 0 or start + length > file.len() {
+        panic("the data of the icon is not that of an .ico file")
+    }
+    return unsafe CreateIconFromResourceEx(file.ptr().offset(start), u32(length), 1, 196608, size, size, 0)
+}
+
+fn number_at(bytes: List[u8], start: int, count: int) -> int {
+    var number = 0
+    for i in 0..count {
+        if start + i < bytes.len() {
+            number += int(bytes[start + i]) << (8 * i)
+        }
+    }
+    return number
+}
+
+// How a window looks from outside. Sizes are in units of the layout.
+pub struct Look {
+    pub title: str
+    pub width: float
+    pub height: float
+    pub has_border: bool
+    pub is_visible: bool
+    // The content of an `.ico` file, or nothing.
+    pub icon: List[u8]
+}
+
 // What the window's own thread does: create the window, tell its address, and pass on messages until the end.
 // It has its own copies of the channels, so that they exist as long as the window.
-fn live(title: str, width: float, height: float, visible: bool, events: thread.Channel[Event], drawn: thread.Channel[bool], born: thread.Channel[Ptr[Handle]]) {
+fn live(look: Look, events: thread.Channel[Event], drawn: thread.Channel[bool], born: thread.Channel[Ptr[Handle]]) {
     let program = unsafe GetModuleHandleW(none)
     let name = "AxiomWindow".to_c16()
-    var class = Class(size: 80, style: 32, on_message: on_message, class_bytes: 0, window_bytes: 40, program: program, icon: 0, cursor: 0, background: 0, menu: 0, name: name.ptr(), small_icon: 0)
+    var class = Class(size: 80, style: 32, on_message: on_message, class_bytes: 0, window_bytes: 48, program: program, icon: 0, cursor: 0, background: 0, menu: 0, name: name.ptr(), small_icon: 0)
     unsafe RegisterClassExW(mut class)
-    let text = title.to_c16()
+    let text = look.title.to_c16()
     let dpi = unsafe GetDpiForSystem()
     let scale = float(dpi) / 96.0
-    var area = Area(left: 0, top: 0, right: i32((width * scale).round()), bottom: i32((height * scale).round()))
-    unsafe AdjustWindowRectExForDpi(mut area, OVERLAPPED_WINDOW, 0, 0, dpi)
-    let extended = match visible {
-        true => 0
-        false => TOOL_WINDOW
+    var area = Area(left: 0, top: 0, right: i32((look.width * scale).round()), bottom: i32((look.height * scale).round()))
+    let inner = area
+    var style = OVERLAPPED_WINDOW
+    var extended = 0
+    if not look.has_border {
+        style = BARE_WINDOW
+        extended = TASKBAR_WINDOW
     }
+    if not look.is_visible {
+        extended = TOOL_WINDOW
+    }
+    unsafe AdjustWindowRectExForDpi(mut area, style, 0, 0, dpi)
     let anywhere = -2147483648
-    let window = unsafe CreateWindowExW(u32(extended), name.ptr(), text.ptr(), OVERLAPPED_WINDOW, i32(anywhere), i32(anywhere), area.right - area.left, area.bottom - area.top, 0, 0, program, 0).expect("Windows can't create a window")
+    let window = unsafe CreateWindowExW(u32(extended), name.ptr(), text.ptr(), style, i32(anywhere), i32(anywhere), area.right - area.left, area.bottom - area.top, 0, 0, program, 0).expect("Windows can't create a window")
     unsafe SetWindowLongPtrW(window, CURSOR_AT, 32512)
+    if look.icon.len() > 0 {
+        // The large one is for the taskbar, the small one for the title bar.
+        unsafe SendMessageW(window, u32(SET_ICON), 1, int(icon(look.icon, unsafe GetSystemMetricsForDpi(11, dpi))))
+        unsafe SendMessageW(window, u32(SET_ICON), 0, int(icon(look.icon, unsafe GetSystemMetricsForDpi(49, dpi))))
+    }
+    if not look.has_border {
+        resize(window, inner.right, inner.bottom)
+        // Round corners, and no line around the window.
+        var corners = u32(2)
+        unsafe DwmSetWindowAttribute(window, 33, mut corners, 4)
+        var line = u32(4294967294)
+        unsafe DwmSetWindowAttribute(window, 34, mut line, 4)
+    }
     keep_channel(window, DRAWN_AT, drawn)
     keep_channel(window, EVENTS_AT, events)
     born.send(window)
@@ -483,11 +697,49 @@ pub struct OpenWindow {
 
     // Shows the window, when its first picture is ready.
     pub fn show(self) {
-        unsafe PostMessageW(self.window, u32(SHOW), 1, 0)
+        unsafe PostMessageW(self.window, u32(SHOW), u64(SHOWN), 0)
     }
 
     pub fn hide(self) {
-        unsafe PostMessageW(self.window, u32(SHOW), 0, 0)
+        unsafe PostMessageW(self.window, u32(SHOW), u64(HIDDEN), 0)
+    }
+
+    pub fn minimize(self) {
+        unsafe PostMessageW(self.window, u32(SHOW), u64(MINIMIZED), 0)
+    }
+
+    // Gives the window another size in pixels. `Resized` tells when it has it.
+    pub fn resize(self, width: int, height: int) {
+        unsafe PostMessageW(self.window, u32(RESIZE), u64(width), height)
+    }
+
+    // Shows a picture next to the mouse: red, green, blue and opacity of each pixel.
+    pub fn show_tip(self, pixels: List[u8], width: int, height: int) {
+        // Negative, because the first row is at the top.
+        var kind = PictureKind(size: 40, width: i32(width), height: i32(-height), layers: 1, bits: 32, packing: 0, bytes: 0, wide: 0, high: 0, used: 0, important: 0)
+        let memory = [u64(0)]
+        let picture = unsafe CreateDIBSection(0, mut kind, 0, memory.ptr(), 0, 0)
+        match unsafe Ptr[u8].from_address(memory[0]) {
+            none => {}
+            some(target) => {
+                // The system has blue first.
+                for i in 0..width * height {
+                    for j in 0..4 {
+                        unsafe target.offset(i * 4 + j).write(pixels[i * 4 + [2, 1, 0, 3][j]])
+                    }
+                }
+                unsafe PostMessageW(self.window, u32(TIP), picture, width + height * 65536)
+            }
+        }
+    }
+
+    pub fn hide_tip(self) {
+        unsafe PostMessageW(self.window, u32(TIP), 0, 0)
+    }
+
+    // Moves the window along with the mouse until the button is up again.
+    pub fn drag(self) {
+        unsafe PostMessageW(self.window, u32(DRAG), 0, 0)
     }
 
     // The size of the picture in pixels.
@@ -505,6 +757,8 @@ pub struct OpenWindow {
     // Puts the finished picture on the screen, in step with it.
     pub fn present(self) {
         unsafe SwapBuffers(self.screen)
+        // Waits for the system to show it. Graphics drivers wait as well, but some keep the processor busy with it.
+        unsafe DwmFlush()
     }
 
     // Lets the window go on after it changed its size.
@@ -586,18 +840,18 @@ pub struct OpenWindow {
     }
 }
 
-// Opens a window that isn't shown yet. Sizes are in units of the layout.
-pub fn open(title: str, width: float, height: float, visible: bool) -> OpenWindow {
+// Opens a window that isn't shown yet.
+pub fn open(look: Look) -> OpenWindow {
     // Sharp pictures on every screen, instead of pictures that Windows enlarges.
     unsafe SetProcessDpiAwarenessContext(-4)
     let events = thread.Channel[Event]()
     let drawn = thread.Channel[bool]()
     let born = thread.Channel[Ptr[Handle]]()
-    let name = title.clone()
+    let look2 = look.clone()
     let events2 = events.clone()
     let drawn2 = drawn.clone()
     let born2 = born.clone()
-    let life = thread.start(own fn() { live(name, width, height, visible, events2, drawn2, born2) })
+    let life = thread.start(own fn() { live(look2, events2, drawn2, born2) })
     let window = born.receive().expect("the window sends its address")
     let screen = unsafe GetDC(window).expect("a window has a screen")
     var pixels = Pixels(size: 40, version: 1, flags: 37, kind: 0, color_bits: 32, other1: 0, other2: 0, other3: 0, other4: 0, other5: 0, other6: 0, layers: 0, other7: 0, other8: 0)
@@ -605,6 +859,15 @@ pub fn open(title: str, width: float, height: float, visible: bool) -> OpenWindo
     unsafe SetPixelFormat(screen, format, mut pixels)
     let connection = unsafe wglCreateContext(screen).expect("the graphics driver doesn't support OpenGL")
     unsafe wglMakeCurrent(screen, some(connection))
+    let name = "wglSwapIntervalEXT".to_c()
+    match unsafe wglGetProcAddress(name.ptr()) {
+        some(function) => {
+            // No waiting in the driver, see `present`.
+            let set_interval = function_at[extern fn(i32) -> i32](function)
+            unsafe set_interval(0)
+        }
+        none => {}
+    }
     return OpenWindow(window: window, screen: screen, connection: connection, events: events, drawn: drawn, life: life)
 }
 

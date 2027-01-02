@@ -1,0 +1,85 @@
+// Views that the program paints itself, and what the window does over time.
+
+use std.canvas
+use std.ui
+
+struct App {
+    log: List[str]
+    is_large: bool
+}
+
+enum Message {
+    Under
+    Over
+    Later(int)
+    Grow
+}
+
+fn view(app: App) -> ui.View[Message] {
+    return ui.stack([
+        ui.drawing[Message](fn(mut c: canvas.Canvas) {
+            c.box(0.0, 0.0, c.width, c.height, canvas.surface(canvas.rgb(10, 20, 30)))
+        }).width(200.0).height(200.0),
+        ui.button("Under", Message.Under).at(20.0, 20.0).width(80.0).height(30.0).tip("Below"),
+        // Lies over the left half of the button.
+        ui.drawing[Message](fn(mut c: canvas.Canvas) {}).at(20.0, 20.0).width(40.0).height(30.0).covers(),
+        ui.button("Over", Message.Over).at(20.0, 100.0).width(80.0).height(30.0),
+        ui.button("Grow", Message.Grow).at(20.0, 150.0).paint(fn(mut c: canvas.Canvas) {
+            c.box(0.0, 0.0, c.width, c.height, canvas.surface(canvas.rgb(200, 0, 0)))
+        }).width(80.0).height(30.0),
+    ])
+}
+
+fn update(mut app: App, message: Message, window: ui.Window[Message]) {
+    match message {
+        Message.Under => app.log.push("under")
+        Message.Over => {
+            app.log.push("over")
+            window.after(2.0, Message.Later(2))
+            window.after(1.0, Message.Later(1))
+        }
+        Message.Later(number) => app.log.push("{number} at {window.time.fixed(1)}")
+        Message.Grow => {
+            app.is_large = true
+            window.resize(300.0, 400.0)
+        }
+    }
+}
+
+fn click_at[A, M](mut test: ui.Test[A, M], x: float, y: float) {
+    test.move_to(x, y)
+    test.press()
+    test.release()
+}
+
+fn main() {
+    var test = ui.test(200.0, 200.0, App(log: List[str](), is_large: false), view, update)
+    click_at(mut test, 30.0, 35.0)
+    print("covered {test.app().log}")
+    click_at(mut test, 80.0, 35.0)
+    print("free {test.app().log}")
+
+    // A tip comes after half a second, and not again after a click.
+    test.move_to(150.0, 180.0)
+    test.move_to(80.0, 35.0)
+    print("tip \"{test.tip()}\"")
+    test.wait_for(0.6)
+    print("tip \"{test.tip()}\"")
+    test.move_to(30.0, 35.0)
+    print("tip \"{test.tip()}\"")
+    test.move_to(80.0, 35.0)
+    test.press()
+    test.release()
+    test.wait_for(0.6)
+    print("tip \"{test.tip()}\"")
+
+    // Messages come in the order of their time.
+    test.click("Over")
+    test.wait_for(0.5)
+    print("{test.app().log.len()}")
+    test.wait_for(3.0)
+    print("{test.app().log}")
+
+    test.click("Grow")
+    print("{test.app().is_large} {test.texts()}")
+}

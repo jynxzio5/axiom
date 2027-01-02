@@ -1,0 +1,13 @@
+fn main() {
+    let name = "embedding.ax"
+    print("{embed("missing.png").len()}")
+    print("{embed("").len()}")
+    print("{embed("parts").len()}")
+    print("{embed(name).len()}")
+    print("{embed("{name}").len()}")
+    print("{embed().len()}")
+    print("{embed("a", "b").len()}")
+    print("{embed(5).len()}")
+    let text = embed("embedding.ax")
+    print(text.trim())
+}

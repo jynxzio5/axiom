@@ -1,0 +1,11 @@
+pub fn bytes() -> List[u8] {
+    return embed("every.bin")
+}
+
+pub fn sum() -> int {
+    var sum = 0
+    for byte in embed("every.bin") {
+        sum += int(byte)
+    }
+    return sum
+}

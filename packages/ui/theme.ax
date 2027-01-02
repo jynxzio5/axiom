@@ -17,6 +17,10 @@ pub struct Theme {
     pub danger: gpu.Ink
     pub danger_hover: gpu.Ink
     pub shadow: gpu.Ink
+    // What stands next to the mouse.
+    pub tip: gpu.Ink
+    pub tip_line: gpu.Ink
+    pub tip_text: gpu.Ink
 }
 
 // From the usual way to write colors: `hex(0x5B7CFF)`.
@@ -54,6 +58,9 @@ pub fn dark() -> Theme {
         danger: hex(0xD5414A),
         danger_hover: hex(0xE5545D),
         shadow: faded(hex(0x000000), 0.35),
+        tip: hex(0x292929),
+        tip_line: hex(0xFFFFFF),
+        tip_text: hex(0xFFFFFF),
     )
 }
 
@@ -73,5 +80,8 @@ pub fn light() -> Theme {
         danger: hex(0xCE2C31),
         danger_hover: hex(0xBB2228),
         shadow: faded(hex(0x101828), 0.1),
+        tip: hex(0xFFFFFF),
+        tip_line: hex(0x767676),
+        tip_text: hex(0x1A1A1A),
     )
 }

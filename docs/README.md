@@ -71,7 +71,7 @@ fix: give away a copy there: insert `.clone()` at 3:23
 | **Nothing hidden** | No exceptions and no null: errors and missing values are in the type. A number that doesn't fit stops the program instead of going on with a wrong one. |
 | **Safe memory, no lifetimes** | The compiler checks who owns a value. Borrows are never stored, so there is nothing to annotate, and there is no garbage collector. |
 | **One small file** | `axiom build` writes one `.exe` that needs nothing but Windows. What a program doesn't use isn't in it. |
-| **All in one place** | [User interfaces](library/UI.md), [web servers and requests, WebSockets, JSON](library/NET.md), [threads, files and other programs](library/STD.md) come with the language. C libraries can be [called directly](spec/SPEC.md#calling-c). |
+| **All in one place** | [User interfaces](library/UI.md), [painting](library/CANVAS.md), [web servers and requests, WebSockets, JSON](library/NET.md), [threads, files and other programs](library/STD.md) come with the language. C libraries can be [called directly](spec/SPEC.md#calling-c). |
 
 ## Apps, drawn on the graphics card
 
@@ -79,7 +79,7 @@ fix: give away a copy there: insert `.clone()` at 3:23
   <img src="../assets/readme/tasks.png" alt="A list of tasks with an input, a filter and checkboxes, drawn by Axiom" width="480">
 </p>
 
-Axiom draws every control itself. This is [`examples/tasks`](../examples/tasks/main.ax): 107 lines of Axiom, one file of 197 KB. A program can test its own window without opening it.
+Axiom draws every control itself. This is [`examples/tasks`](../examples/tasks/main.ax): 107 lines of Axiom, one file of 229 KB. A program can test its own window without opening it.
 
 ## Fast
 

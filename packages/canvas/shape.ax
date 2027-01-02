@@ -1,0 +1,504 @@
+// Lines and curves, and which pixels they cover. Every pixel is asked at four places, as browsers do it, so that a
+// drawing looks the same here and there.
+
+pub struct Point {
+    pub x: float
+    pub y: float
+}
+
+pub enum Step {
+    Start(Point)
+    Line(Point)
+    // Bent towards the first point, up to the second.
+    Curve(Point, Point)
+    Close
+}
+
+const HALF_TURN = 3.141592653589793
+
+// What a line is drawn with.
+pub struct Pen {
+    pub width: float
+    pub is_round: bool
+    // The lengths of the strokes and of the gaps between them; 0 for a line without gaps.
+    pub stroke: float
+    pub gap: float
+}
+
+// How the units of a path become pixels.
+pub struct Placing {
+    pub x: float
+    pub y: float
+    pub width: float
+    pub height: float
+
+    fn apply(self, point: Point) -> Point {
+        return Point(x: self.x + point.x * self.width, y: self.y + point.y * self.height)
+    }
+}
+
+pub struct Edge {
+    pub from: Point
+    pub to: Point
+}
+
+// A straight or bent piece of a path.
+struct Piece {
+    from: Point
+    bend: Point
+    to: Point
+    is_bent: bool
+    // Whether another piece comes before or after it.
+    begins: bool
+    ends: bool
+}
+
+fn same(a: Point, b: Point) -> bool {
+    return a.x == b.x and a.y == b.y
+}
+
+// The pieces of every line in a path.
+fn pieces(steps: List[Step]) -> List[List[Piece]] {
+    var all = List[List[Piece]]()
+    var line = List[Piece]()
+    var start = Point(x: 0.0, y: 0.0)
+    var at = start
+    for step in steps {
+        match step {
+            Step.Start(point) => {
+                if line.len() > 0 {
+                    all.push(line.clone())
+                    line.clear()
+                }
+                start = point
+                at = point
+            }
+            Step.Line(point) => {
+                if not same(at, point) {
+                    line.push(Piece(from: at, bend: at, to: point, is_bent: false, begins: line.len() == 0, ends: true))
+                }
+                at = point
+            }
+            Step.Curve(bend, point) => {
+                line.push(Piece(from: at, bend: bend, to: point, is_bent: true, begins: line.len() == 0, ends: true))
+                at = point
+            }
+            Step.Close => {
+                if not same(at, start) {
+                    line.push(Piece(from: at, bend: at, to: start, is_bent: false, begins: line.len() == 0, ends: true))
+                }
+                if line.len() > 0 {
+                    line[0].begins = false
+                    line[line.len() - 1].ends = false
+                }
+                at = start
+            }
+        }
+    }
+    if line.len() > 0 {
+        all.push(line)
+    }
+    for i in 0..all.len() {
+        for j in 0..all[i].len() - 1 {
+            all[i][j].ends = false
+        }
+    }
+    return all
+}
+
+// How many straight lines a curve needs so that it is less than a quarter of a pixel wrong.
+fn straight(piece: Piece, place: Placing) -> float {
+    let x = (piece.from.x - 2.0 * piece.bend.x + piece.to.x) * place.width
+    let y = (piece.from.y - 2.0 * piece.bend.y + piece.to.y) * place.height
+    return (x * x + y * y).sqrt().sqrt()
+}
+
+fn on_curve(piece: Piece, t: float) -> Point {
+    let s = 1.0 - t
+    return Point(x: s * s * piece.from.x + 2.0 * s * t * piece.bend.x + t * t * piece.to.x, y: s * s * piece.from.y + 2.0 * s * t * piece.bend.y + t * t * piece.to.y)
+}
+
+// The corners of the smallest box around a path.
+pub fn bounds(steps: List[Step]) -> Edge {
+    var low = Point(x: 1000000000.0, y: 1000000000.0)
+    var high = Point(x: -1000000000.0, y: -1000000000.0)
+    for line in pieces(steps) {
+        for piece in line {
+            var points = [piece.from, piece.to]
+            if piece.is_bent {
+                // A curve reaches furthest where it turns around.
+                for t in [turn(piece.from.x, piece.bend.x, piece.to.x), turn(piece.from.y, piece.bend.y, piece.to.y)] {
+                    points.push(on_curve(piece, t))
+                }
+            }
+            for point in points {
+                low = Point(x: low.x.min(point.x), y: low.y.min(point.y))
+                high = Point(x: high.x.max(point.x), y: high.y.max(point.y))
+            }
+        }
+    }
+    return Edge(from: low, to: high)
+}
+
+fn turn(from: float, bend: float, to: float) -> float {
+    let all = from - 2.0 * bend + to
+    if all == 0.0 {
+        return 0.0
+    }
+    return ((from - bend) / all).max(0.0).min(1.0)
+}
+
+// The edges of the area inside a path, in pixels.
+pub fn inside(steps: List[Step], place: Placing) -> List[Edge] {
+    return divided(steps, place, true)
+}
+
+// A path as straight lines, in pixels.
+pub fn along(steps: List[Step], place: Placing) -> List[Edge] {
+    return divided(steps, place, false)
+}
+
+fn divided(steps: List[Step], place: Placing, is_closed: bool) -> List[Edge] {
+    var edges = List[Edge]()
+    for line in pieces(steps) {
+        let start = place.apply(line[0].from)
+        var at = start
+        for piece in line {
+            var count = 1
+            if piece.is_bent {
+                let least = straight(piece, place)
+                while float(count) < least {
+                    count *= 2
+                }
+            }
+            for i in 1..count + 1 {
+                let next = place.apply(match piece.is_bent {
+                    true => on_curve(piece, float(i) / float(count))
+                    false => piece.to
+                })
+                edges.push(Edge(from: at, to: next))
+                at = next
+            }
+        }
+        if is_closed and not same(at, start) {
+            edges.push(Edge(from: at, to: start))
+        }
+    }
+    return edges
+}
+
+// The edges of a line drawn with a pen, in pixels.
+pub fn drawn(steps: List[Step], pen: Pen, place: Placing) -> List[Edge] {
+    var edges = List[Edge]()
+    for line in pieces(steps) {
+        if pen.stroke > 0.0 {
+            for piece in strokes(line, pen, place) {
+                thick(piece, pen, place, mut edges)
+            }
+        } else {
+            for piece in line {
+                thick(piece, pen, place, mut edges)
+            }
+        }
+    }
+    return edges
+}
+
+// Cuts a line into strokes with gaps between them.
+fn strokes(line: List[Piece], pen: Pen, place: Placing) -> List[Piece] {
+    var found = List[Piece]()
+    let all = pen.stroke + pen.gap
+    var done = 0.0
+    for piece in line {
+        let count = match piece.is_bent {
+            true => int((straight(piece, place) * 2.0).ceil()).max(1)
+            false => 1
+        }
+        var from = piece.from
+        for i in 1..count + 1 {
+            let to = match piece.is_bent {
+                true => on_curve(piece, float(i) / float(count))
+                false => piece.to
+            }
+            let length = ((to.x - from.x) * (to.x - from.x) + (to.y - from.y) * (to.y - from.y)).sqrt()
+            var at = 0.0
+            while at < length {
+                let round = done - (done / all).floor() * all
+                let is_on = round < pen.stroke
+                let left = match is_on {
+                    true => pen.stroke - round
+                    false => all - round
+                }
+                let next = (at + left.max(0.000001)).min(length)
+                if is_on {
+                    let a = Point(x: from.x + (to.x - from.x) * at / length, y: from.y + (to.y - from.y) * at / length)
+                    let b = Point(x: from.x + (to.x - from.x) * next / length, y: from.y + (to.y - from.y) * next / length)
+                    found.push(Piece(from: a, bend: a, to: b, is_bent: false, begins: round == 0.0 or done == 0.0, ends: next < length or i == count))
+                }
+                done += next - at
+                at = next
+            }
+            from = to
+        }
+    }
+    return found
+}
+
+// Adds the outline of one piece with the width of the pen. Where two pieces meet, the corner is round.
+fn thick(piece: Piece, pen: Pen, place: Placing, mut edges: List[Edge]) {
+    let count = match piece.is_bent {
+        true => int(straight(piece, place).ceil()).max(1)
+        false => 1
+    }
+    let half = pen.width / 2.0
+    var right = List[Point]()
+    var left = List[Point]()
+    var first = 0.0
+    var last = 0.0
+    for i in 0..count + 1 {
+        let t = float(i) / float(count)
+        var x = piece.to.x - piece.from.x
+        var y = piece.to.y - piece.from.y
+        var middle = match i == 0 {
+            true => piece.from
+            false => piece.to
+        }
+        if piece.is_bent {
+            middle = on_curve(piece, t)
+            x = (1.0 - t) * (piece.bend.x - piece.from.x) + t * (piece.to.x - piece.bend.x)
+            y = (1.0 - t) * (piece.bend.y - piece.from.y) + t * (piece.to.y - piece.bend.y)
+        }
+        let length = (x * x + y * y).sqrt().max(0.000000001)
+        x *= half / length
+        y *= half / length
+        right.push(Point(x: middle.x - y, y: middle.y + x))
+        left.push(Point(x: middle.x + y, y: middle.y - x))
+        last = y.atan2(x)
+        if i == 0 {
+            first = last
+        }
+    }
+    var around = right
+    if pen.is_round or not piece.ends {
+        cap(piece.to, half, last + HALF_TURN / 2.0, mut around)
+    }
+    for i in 0..left.len() {
+        around.push(left[left.len() - 1 - i])
+    }
+    if pen.is_round or not piece.begins {
+        cap(piece.from, half, first - HALF_TURN / 2.0, mut around)
+    }
+    for i in 0..around.len() {
+        edges.push(Edge(from: place.apply(around[i]), to: place.apply(around[(i + 1) % around.len()])))
+    }
+}
+
+// Half a circle, from this angle backwards.
+fn cap(middle: Point, radius: float, angle: float, mut around: List[Point]) {
+    for i in 1..16 {
+        let turn = angle - HALF_TURN * float(i) / 16.0
+        around.push(Point(x: middle.x + radius * turn.cos(), y: middle.y + radius * turn.sin()))
+    }
+}
+
+// The edges of a box with round corners, in pixels.
+pub fn round_box(x: float, y: float, width: float, height: float, radius: float) -> List[Edge] {
+    let r = radius.min(width / 2.0).min(height / 2.0).max(0.0)
+    var around = List[Point]()
+    if r == 0.0 {
+        around = [Point(x: x, y: y), Point(x: x + width, y: y), Point(x: x + width, y: y + height), Point(x: x, y: y + height)]
+    } else {
+        let right = x + width
+        let bottom = y + height
+        corner(Point(x: right - r, y: y), Point(x: right, y: y), Point(x: right, y: y + r), r, mut around)
+        corner(Point(x: right, y: bottom - r), Point(x: right, y: bottom), Point(x: right - r, y: bottom), r, mut around)
+        corner(Point(x: x + r, y: bottom), Point(x: x, y: bottom), Point(x: x, y: bottom - r), r, mut around)
+        corner(Point(x: x, y: y + r), Point(x: x, y: y), Point(x: x + r, y: y), r, mut around)
+    }
+    var edges = List[Edge]()
+    for i in 0..around.len() {
+        edges.push(Edge(from: around[i], to: around[(i + 1) % around.len()]))
+    }
+    return edges
+}
+
+const QUARTER = 0.7071067811865476
+
+// A quarter of a circle as straight lines, divided like browsers divide it.
+fn corner(a: Point, bend: Point, b: Point, radius: float, mut around: List[Point]) {
+    let far = radius * QUARTER
+    let least = ((8.0 * QUARTER * far + (4.0 * far - 1.0).max(0.0) * (2.0 - 2.0 * QUARTER)) / (4.0 * QUARTER)).sqrt()
+    var count = 1
+    while float(count) < least {
+        count *= 2
+    }
+    for i in 0..count + 1 {
+        let t = float(i) / float(count)
+        let before = (1.0 - t) * (1.0 - t)
+        let middle = 2.0 * t * (1.0 - t) * QUARTER
+        let after = t * t
+        let all = before + middle + after
+        around.push(Point(x: (before * a.x + middle * bend.x + after * b.x) / all, y: (before * a.y + middle * bend.y + after * b.y) / all))
+    }
+}
+
+// A part of the picture, and how many of its four places are covered in each pixel.
+pub struct Mask {
+    pub x: int
+    pub y: int
+    pub width: int
+    pub height: int
+    pub covered: List[u8]
+}
+
+pub const PLACES = 4
+
+struct Crossing {
+    x: float
+    turn: int
+}
+
+// Which pixels lie inside of the edges, in the part of the picture between these borders.
+pub fn cover(edges: List[Edge], left: int, top: int, right: int, bottom: int) -> Mask {
+    var low_x = float(right)
+    var high_x = float(left)
+    var low_y = float(bottom)
+    var high_y = float(top)
+    for edge in edges {
+        low_x = low_x.min(edge.from.x)
+        high_x = high_x.max(edge.from.x)
+        low_y = low_y.min(edge.from.y)
+        high_y = high_y.max(edge.from.y)
+    }
+    let x = int(low_x.max(float(left)).floor())
+    let y = int(low_y.max(float(top)).floor())
+    let width = (int(high_x.min(float(right)).ceil()) - x).max(0)
+    let height = (int(high_y.min(float(bottom)).ceil()) - y).max(0)
+    var mask = Mask(x: x, y: y, width: width, height: height, covered: List[u8].zeroed(width * height))
+    if width == 0 or height == 0 {
+        return mask
+    }
+    for place in 0..PLACES {
+        var rows = List[List[Crossing]].with_capacity(height)
+        for _ in 0..height {
+            rows.push(List[Crossing]())
+        }
+        let first = float(y) + down(place)
+        for edge in edges {
+            add_crossings(edge, first, height, mut rows)
+        }
+        for row in 0..height {
+            fill_row(rows[row], float(x) + across(place), row * width, width, mut mask.covered)
+        }
+    }
+    return mask
+}
+
+fn across(place: int) -> float {
+    return match place {
+        0 => 0.375
+        1 => 0.875
+        2 => 0.125
+        _ => 0.625
+    }
+}
+
+fn down(place: int) -> float {
+    return 0.125 + 0.25 * float(place)
+}
+
+// Where an edge crosses the rows, of which the first lies at `first`.
+fn add_crossings(edge: Edge, first: float, height: int, mut rows: List[List[Crossing]]) {
+    if edge.from.y == edge.to.y {
+        return
+    }
+    let goes_down = edge.to.y > edge.from.y
+    let low = edge.from.y.min(edge.to.y)
+    let high = edge.from.y.max(edge.to.y)
+    let slope = (edge.to.x - edge.from.x) / (edge.to.y - edge.from.y)
+    let start = (low - first).ceil().max(0.0)
+    let end = (high - first).ceil().min(float(height))
+    if start >= end {
+        return
+    }
+    for row in int(start)..int(end) {
+        let found = Crossing(x: edge.from.x + (first + float(row) - edge.from.y) * slope, turn: match goes_down {
+            true => 1
+            false => -1
+        })
+        var at = rows[row].len()
+        while at > 0 and rows[row][at - 1].x > found.x {
+            at -= 1
+        }
+        rows[row].insert(at, found)
+    }
+}
+
+// `middle` is where the first pixel is asked.
+fn fill_row(crossings: List[Crossing], middle: float, start: int, width: int, mut covered: List[u8]) {
+    var depth = 0
+    var from = 0.0
+    for crossing in crossings {
+        if depth == 0 {
+            from = crossing.x
+        }
+        depth += crossing.turn
+        if depth == 0 {
+            let first = int((from - middle).ceil().max(0.0).min(float(width)))
+            let end = int((crossing.x - middle).ceil().max(0.0).min(float(width)))
+            for i in first..end {
+                covered[start + i] += 1
+            }
+        }
+    }
+}
+
+// How much a line that is thinner than a pixel covers: it is drawn one pixel wide, and weaker.
+pub fn hairline(edge: Edge, strength: float, x: float, y: float) -> float {
+    let along_x = edge.to.x - edge.from.x
+    let along_y = edge.to.y - edge.from.y
+    let length = (along_x * along_x + along_y * along_y).sqrt().max(0.000001)
+    var total = 0.0
+    for place in 0..PLACES {
+        let far_x = x + across(place) - edge.from.x
+        let far_y = y + down(place) - edge.from.y
+        let along = (far_x * along_x + far_y * along_y) / length
+        let beside = ((far_y * along_x - far_x * along_y) / length).abs()
+        total += (1.0 - beside).min(along + 0.5).min(length - along + 0.5).max(0.0)
+    }
+    return total / float(PLACES) * strength
+}
+
+test "a box covers whole and half pixels" {
+    let mask = cover(round_box(1.0, 1.0, 2.5, 1.0, 0.0), 0, 0, 10, 10)
+    assert(mask.x == 1)
+    assert(mask.width == 3)
+    assert(mask.height == 1)
+    assert(mask.covered == [u8(4), 4, 2])
+}
+
+fn corner_at(x: float, y: float) -> Step {
+    return Step.Line(Point(x: x, y: y))
+}
+
+test "two lines in opposite directions leave a hole" {
+    let ring = [
+        Step.Start(Point(x: 0.0, y: 0.0)), corner_at(4.0, 0.0), corner_at(4.0, 4.0), corner_at(0.0, 4.0), Step.Close,
+        Step.Start(Point(x: 1.0, y: 1.0)), corner_at(1.0, 3.0), corner_at(3.0, 3.0), corner_at(3.0, 1.0), Step.Close,
+    ]
+    let mask = cover(inside(ring, Placing(x: 0.0, y: 0.0, width: 1.0, height: 1.0)), 0, 0, 4, 4)
+    assert(mask.covered == [u8(4), 4, 4, 4, 4, 0, 0, 4, 4, 0, 0, 4, 4, 4, 4, 4])
+}
+
+test "a dashed line has gaps" {
+    let line = [Step.Start(Point(x: 0.0, y: 0.5)), corner_at(8.0, 0.5)]
+    let pen = Pen(width: 1.0, is_round: false, stroke: 2.0, gap: 1.0)
+    let mask = cover(drawn(line, pen, Placing(x: 0.0, y: 0.0, width: 1.0, height: 1.0)), 0, 0, 8, 1)
+    assert(mask.covered == [u8(4), 4, 0, 4, 4, 0, 4, 4])
+}
+
+test "a curve reaches further than its ends" {
+    let box = bounds([Step.Start(Point(x: 0.0, y: 0.0)), Step.Curve(Point(x: 2.0, y: 4.0), Point(x: 4.0, y: 0.0))])
+    assert(box.to.y == 2.0)
+    assert(box.to.x == 4.0)
+}

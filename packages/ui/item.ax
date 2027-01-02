@@ -1,6 +1,8 @@
 // One thing in a window, without anything that depends on the program: what `ui.ax` hands to the other files.
 
+use std.canvas
 use std.ui.gpu
+use std.ui.theme
 
 pub enum Kind {
     Text
@@ -17,6 +19,8 @@ pub enum Kind {
     Column
     Card
     Scroll
+    Stack
+    Drawing
 }
 
 pub enum Look {
@@ -45,6 +49,11 @@ pub struct Item {
     pub high: float
     pub size: float
     pub weight: int
+    // The name of a font of the program, and its number in the writer: 0 is none.
+    pub font: str
+    pub face: int
+    // More room behind every letter.
+    pub spacing: float
     pub muted: bool
     pub look: Look
     pub align: Align
@@ -58,6 +67,19 @@ pub struct Item {
     pub grows: bool
     pub wide: bool
     pub disabled: bool
+    // Its place in a stack.
+    pub x: float
+    pub y: float
+    // Paints it instead of the library.
+    pub paint: Option[fn(mut canvas.Canvas)]
+    // Whether the user can move the window with it.
+    pub drags_window: bool
+    // Whether the mouse doesn't reach what lies under it.
+    pub covers: bool
+    // What stands next to the mouse when it stays there.
+    pub tip: str
+    // Makes the picture of the tip. Without it here, every program would have the code for it.
+    pub tip_picture: Option[fn(str, theme.Theme, float) -> canvas.Drawn]
     pub key: str
     // Its place in the list of all items: the children come right behind it, and `end` is the first one after them.
     pub end: int
@@ -70,6 +92,7 @@ pub struct Item {
             Kind.Column => true
             Kind.Card => true
             Kind.Scroll => true
+            Kind.Stack => true
             _ => false
         }
     }
@@ -100,12 +123,33 @@ pub struct Item {
             Kind.Slider => true
             Kind.Progress => true
             Kind.Line => true
+            Kind.Drawing => true
             _ => false
         }
     }
 
     pub fn can_grow(self) -> bool {
         return self.grows or self.kind == Kind.Space
+    }
+
+    pub fn is_painted(self) -> bool {
+        return match self.paint {
+            some(_) => true
+            none => false
+        }
+    }
+
+    // Which letters it has: those of its own font, or of the system's font with this weight.
+    pub fn letters(self, weight: int) -> int {
+        if self.face > 0 {
+            return self.face
+        }
+        return weight
+    }
+
+    // The room between the edges of an input and its text.
+    pub fn input_inside(self) -> float {
+        return self.padding.unwrap_or(11.0)
     }
 
     pub fn space_inside(self) -> float {
@@ -131,6 +175,9 @@ pub fn item(kind: Kind, text: str) -> Item {
         high: 1.0,
         size: 14.0,
         weight: 0,
+        font: "",
+        face: 0,
+        spacing: 0.0,
         muted: false,
         look: Look.Normal,
         align: Align.Start,
@@ -144,6 +191,13 @@ pub fn item(kind: Kind, text: str) -> Item {
         grows: false,
         wide: false,
         disabled: false,
+        x: 0.0,
+        y: 0.0,
+        paint: none,
+        drags_window: false,
+        covers: false,
+        tip: "",
+        tip_picture: none,
         key: "",
         end: 0,
         id: 0,

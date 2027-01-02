@@ -140,12 +140,14 @@ struct Card {
     create_frames: extern fn(i32, Ptr[u32])
     bind_frame: extern fn(u32, u32)
     attach_texture: extern fn(u32, u32, u32, u32, i32)
+    copy_frame: extern fn(i32, i32, i32, i32, i32, i32, i32, i32, u32, u32)
     read_pixels: extern fn(i32, i32, i32, i32, u32, u32, Ptr[u8])
 }
 
 const ARRAY = u32(34962)
 const IMAGE = u32(3553)
 const FRAME = u32(36160)
+const FRAME_TO_READ = u32(36008)
 const FLOAT = u32(5126)
 const BYTE = u32(5121)
 const RED = u32(6403)
@@ -195,6 +197,14 @@ struct Spot {
     top: int
 }
 
+// A picture on the card, and the frame through which the card reads it.
+struct Picture {
+    frame: u32
+    texture: u32
+    width: int
+    height: int
+}
+
 pub struct Painter {
     card: Card
     program: u32
@@ -210,6 +220,11 @@ pub struct Painter {
     width: int
     height: int
     scale: float
+    // What lies under all shapes, and whether the current picture of the window has it.
+    under: Picture
+    has_under: bool
+    // Where everything is drawn: 0 is the window.
+    target: u32
     // In pixels.
     pub clip: Area
 
@@ -219,7 +234,21 @@ pub struct Painter {
         self.width = width
         self.height = height
         self.scale = scale
+        self.has_under = false
         self.clip = Area(x: 0.0, y: 0.0, width: float(width), height: float(height))
+    }
+
+    // Puts a picture as large as the window under all shapes: red, green, blue and opacity of each pixel.
+    pub fn put_under(mut self, pixels: List[u8]) {
+        unsafe self.card.bind_texture(IMAGE, self.under.texture)
+        unsafe self.card.store_option(3317, 1)
+        if self.under.width != self.width or self.under.height != self.height {
+            unsafe self.card.create_image(IMAGE, 0, 32856, i32(self.width), i32(self.height), 0, RGBA, BYTE, 0)
+            self.under.width = self.width
+            self.under.height = self.height
+        }
+        unsafe self.card.change_image(IMAGE, 0, 0, 0, i32(self.width), i32(self.height), RGBA, BYTE, pixels.ptr())
+        self.has_under = true
     }
 
     // Shapes are only visible inside of this area from now on.
@@ -348,8 +377,15 @@ pub struct Painter {
         }
         let bytes = self.shapes.len() * 4
         unsafe self.card.viewport(0, 0, i32(self.width), i32(self.height))
-        unsafe self.card.clear_color(f32(background.red), f32(background.green), f32(background.blue), 1.0)
-        unsafe self.card.clear(16384)
+        if self.has_under {
+            // The card counts rows from the bottom.
+            unsafe self.card.bind_frame(FRAME_TO_READ, self.under.frame)
+            unsafe self.card.copy_frame(0, 0, i32(self.width), i32(self.height), 0, i32(self.height), i32(self.width), 0, 16384, 9728)
+            unsafe self.card.bind_frame(FRAME_TO_READ, self.target)
+        } else {
+            unsafe self.card.clear_color(f32(background.red), f32(background.green), f32(background.blue), 1.0)
+            unsafe self.card.clear(16384)
+        }
         unsafe self.card.set_uniform(self.size_at, f32(self.width), f32(self.height))
         unsafe self.card.bind_texture(IMAGE, self.sheet)
         unsafe self.card.fill_buffer(ARRAY, u64(bytes), self.shapes.ptr(), 35040)
@@ -358,16 +394,10 @@ pub struct Painter {
     }
 
     // Lets everything after this go into a picture in memory instead of the window.
-    pub fn draw_hidden(self, width: int, height: int) {
-        let frame = [u32(0)]
-        let picture = [u32(0)]
-        unsafe self.card.create_textures(1, picture.ptr())
-        unsafe self.card.bind_texture(IMAGE, picture[0])
-        unsafe self.card.texture_option(IMAGE, 10241, 9728)
-        unsafe self.card.create_image(IMAGE, 0, 32856, i32(width), i32(height), 0, RGBA, BYTE, 0)
-        unsafe self.card.create_frames(1, frame.ptr())
-        unsafe self.card.bind_frame(FRAME, frame[0])
-        unsafe self.card.attach_texture(FRAME, 36064, IMAGE, picture[0], 0)
+    pub fn draw_hidden(mut self, width: int, height: int) {
+        let hidden = picture(self.card, width, height)
+        self.target = hidden.frame
+        unsafe self.card.bind_frame(FRAME, self.target)
     }
 
     // The pixels of the finished picture, from the top left: red, green, blue and opacity.
@@ -431,6 +461,7 @@ fn load_card() -> Card {
         create_frames: load("glGenFramebuffers"),
         bind_frame: load("glBindFramebuffer"),
         attach_texture: load("glFramebufferTexture2D"),
+        copy_frame: load("glBlitFramebuffer"),
         read_pixels: load("glReadPixels"),
     )
 }
@@ -456,6 +487,20 @@ fn compile(card: Card, kind: u32, source: str) -> u32 {
         panic("the graphics driver doesn't accept the shader: {unicode.decode(log[0..end].clone()).unwrap_or("")}")
     }
     return shader
+}
+
+fn picture(card: Card, width: int, height: int) -> Picture {
+    let frame = [u32(0)]
+    let texture = [u32(0)]
+    unsafe card.create_textures(1, texture.ptr())
+    unsafe card.bind_texture(IMAGE, texture[0])
+    unsafe card.texture_option(IMAGE, 10241, 9728)
+    unsafe card.create_image(IMAGE, 0, 32856, i32(width), i32(height), 0, RGBA, BYTE, 0)
+    unsafe card.create_frames(1, frame.ptr())
+    unsafe card.bind_frame(FRAME, frame[0])
+    unsafe card.attach_texture(FRAME, 36064, IMAGE, texture[0], 0)
+    unsafe card.bind_frame(FRAME, 0)
+    return Picture(frame: frame[0], texture: texture[0], width: width, height: height)
 }
 
 // Prepares the graphics card. A window must be open.
@@ -486,5 +531,6 @@ pub fn painter() -> Painter {
     unsafe card.texture_option(IMAGE, 10241, 9728)
     unsafe card.texture_option(IMAGE, 10240, 9728)
     unsafe card.create_image(IMAGE, 0, 33321, i32(SHEET), i32(SHEET), 0, RED, BYTE, 0)
-    return Painter(card: card, program: program, size_at: size_at, sheet: sheet, spots: Map[int, Spot](), next_x: 0, next_y: 0, row_height: 0, full: false, shapes: List[f32](), width: 0, height: 0, scale: 1.0, clip: Area(x: 0.0, y: 0.0, width: 0.0, height: 0.0))
+    let under = picture(card, 1, 1)
+    return Painter(card: card, program: program, size_at: size_at, sheet: sheet, spots: Map[int, Spot](), next_x: 0, next_y: 0, row_height: 0, full: false, shapes: List[f32](), width: 0, height: 0, scale: 1.0, under: under, has_under: false, target: 0, clip: Area(x: 0.0, y: 0.0, width: 0.0, height: 0.0))
 }

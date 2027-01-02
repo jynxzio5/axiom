@@ -110,6 +110,9 @@ pub builtin fn size_of[T]() -> int
 // How many bytes a field of an `extern struct` lies behind its start: `offset_of[Header](size)`. Known before the program
 // runs.
 pub builtin fn offset_of[T](field: int) -> int
+// The content of a file, which becomes a part of the program when it is built: `embed("logo.png")`. The path starts in the
+// folder of this source file.
+pub builtin fn embed(path: str) -> List[u8]
 // A colon and the error as text, or nothing when its type has no `show`.
 builtin fn reason[E](error: E) -> str
 

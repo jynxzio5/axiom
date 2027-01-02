@@ -1,0 +1,11 @@
+box 0,0,0 0,0,200 200,0,0 0,0,0
+half a pixel 0,0,0 200,0,0
+round 0,0,0 200,0,0
+colors 195,0,5 95,0,105 5,0,195, faded 100,0,0
+path 200,0,0 0,0,0 0,0,200
+inside 200,0,0 0,0,0, layer 0,0,100
+picture 255,0,0 0,255,0 0,0,255 0,0,0
+kept 200,0,0
+kept 200,0,0
+letters true true true
+curve 0.0 1.0 true 0.250

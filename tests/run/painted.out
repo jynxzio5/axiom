@@ -1,0 +1,9 @@
+covered []
+free [under]
+tip ""
+tip "Below"
+tip ""
+tip ""
+3
+[under, under, over, 1 at 2.2, 2 at 3.2]
+true [Under, Over, Grow]

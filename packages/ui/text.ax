@@ -26,8 +26,35 @@ pub struct Row {
 
 pub struct Writer {
     pub fonts: List[font.Font]
-    // Where each of the four fonts is in the list. They are opened on first use.
+    // Where each of the four fonts is in the list. They are opened on first use. Behind them are those of the program.
     places: List[int]
+    names: List[str]
+
+    // Takes over a font of the program, from the content of its file.
+    pub fn add(mut self, name: str, own data: List[u8]) {
+        match font.read(data) {
+            some(opened) => {
+                self.fonts.push(opened)
+                self.places.push(self.fonts.len() - 1)
+                self.names.push(name.clone())
+            }
+            none => panic("the data of the font \"{name}\" is not that of a TrueType font (.ttf)")
+        }
+    }
+
+    // The number of a font of the program, which stands where the others have their weight. Without a name it is the
+    // normal font of the system.
+    pub fn named(self, name: str) -> int {
+        if name == "" {
+            return 0
+        }
+        for i in 0..self.names.len() {
+            if self.names[i] == name {
+                return SYMBOLS + 1 + i
+            }
+        }
+        panic("the window has no font \"{name}\"; its fonts are: {self.names.join(", ")}")
+    }
 
     // The position of a font in the list; the normal one if the system doesn't have the wanted one.
     pub fn face(mut self, wanted: int) -> int {
@@ -73,7 +100,8 @@ pub struct Writer {
     }
 
     // Breaks a text into rows that are at most this wide, between words where possible.
-    pub fn rows(mut self, text: str, size: float, weight: int, width: float) -> List[Row] {
+    // `spacing` is more room behind every letter.
+    pub fn rows(mut self, text: str, size: float, weight: int, spacing: float, width: float) -> List[Row] {
         let face = self.face(weight)
         var rows = List[Row]()
         var letters = List[Letter]()
@@ -92,7 +120,7 @@ pub struct Writer {
                 continue
             }
             var next = self.letter(face, character)
-            next.width *= size
+            next.width = next.width * size + spacing
             if character < 32 {
                 next.width = 0.0
                 next.glyph = 0
@@ -130,13 +158,13 @@ pub struct Writer {
     }
 
     // How wide a text in one row is.
-    pub fn width(mut self, text: str, size: float, weight: int) -> float {
-        return self.rows(text, size, weight, 1000000.0)[0].width
+    pub fn width(mut self, text: str, size: float, weight: int, spacing: float) -> float {
+        return self.rows(text, size, weight, spacing, 1000000.0)[0].width
     }
 }
 
 pub fn writer() -> Writer {
-    return Writer(fonts: List[font.Font](), places: [NOT_OPENED, NOT_OPENED, NOT_OPENED, NOT_OPENED])
+    return Writer(fonts: List[font.Font](), places: [NOT_OPENED, NOT_OPENED, NOT_OPENED, NOT_OPENED], names: List[str]())
 }
 
 fn row(own letters: List[Letter]) -> Row {

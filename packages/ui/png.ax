@@ -147,3 +147,332 @@ struct Bits {
         }
     }
 }
+
+// ---- reading
+
+pub struct Decoded {
+    pub width: int
+    pub height: int
+    // Red, green, blue and opacity of every pixel, from the top left.
+    pub pixels: List[u8]
+}
+
+fn u32_at(file: List[u8], at: int) -> int {
+    return int(file[at]) * 16777216 + int(file[at + 1]) * 65536 + int(file[at + 2]) * 256 + int(file[at + 3])
+}
+
+// The picture in the content of a PNG file. `none` when the file is damaged or of a kind that is hardly used: with more
+// than 8 bits per color, or with rows that aren't in order.
+pub fn decode(file: List[u8]) -> Option[Decoded] {
+    if file.len() < 33 or file[0..8] != [u8(137), 80, 78, 71, 13, 10, 26, 10] {
+        return none
+    }
+    var width = 0
+    var height = 0
+    var bits = 0
+    var kind = 0
+    var palette = List[u8]()
+    var clear = List[u8]()
+    var packed = List[u8]()
+    var at = 8
+    while at + 12 <= file.len() {
+        let length = u32_at(file, at)
+        let content = at + 8
+        if content + length + 4 > file.len() {
+            return none
+        }
+        if file[at + 4..at + 8] == "IHDR".bytes() and length == 13 {
+            width = u32_at(file, content)
+            height = u32_at(file, content + 4)
+            bits = int(file[content + 8])
+            kind = int(file[content + 9])
+            if file[content + 12] != 0 {
+                return none
+            }
+        } else if file[at + 4..at + 8] == "PLTE".bytes() {
+            palette = file[content..content + length].clone()
+        } else if file[at + 4..at + 8] == "tRNS".bytes() {
+            clear = file[content..content + length].clone()
+        } else if file[at + 4..at + 8] == "IDAT".bytes() {
+            let before = packed.len()
+            var longer = List[u8].zeroed(before + length)
+            longer.copy_from(0, packed, 0, before)
+            longer.copy_from(before, file, content, length)
+            packed = longer
+        }
+        at = content + length + 4
+    }
+    let parts = match kind {
+        0 => 1
+        2 => 3
+        3 => 1
+        4 => 2
+        6 => 4
+        _ => 0
+    }
+    if width < 1 or height < 1 or width > 32768 or height > 32768 or parts == 0 or bits > 8 or bits < 8 and parts > 1 or packed.len() < 2 {
+        return none
+    }
+    let row = (width * parts * bits + 7) / 8
+    var rows = unpack(packed, 2, (row + 1) * height)?
+    smooth(mut rows, row, height, parts)?
+    var pixels = List[u8].with_capacity(width * height * 4)
+    for y in 0..height {
+        let start = y * (row + 1) + 1
+        for x in 0..width {
+            match kind {
+                2 => add_pixel(mut pixels, rows[start + x * 3], rows[start + x * 3 + 1], rows[start + x * 3 + 2], 255)
+                4 => add_pixel(mut pixels, rows[start + x * 2], rows[start + x * 2], rows[start + x * 2], rows[start + x * 2 + 1])
+                6 => add_pixel(mut pixels, rows[start + x * 4], rows[start + x * 4 + 1], rows[start + x * 4 + 2], rows[start + x * 4 + 3])
+                _ => {
+                    let most = (1 << bits) - 1
+                    let value = (int(rows[start + x * bits / 8]) >> (8 - bits - x * bits % 8)) & most
+                    if kind == 0 {
+                        let gray = u8(value * 255 / most)
+                        add_pixel(mut pixels, gray, gray, gray, 255)
+                    } else {
+                        if value * 3 + 2 >= palette.len() {
+                            return none
+                        }
+                        add_pixel(mut pixels, palette[value * 3], palette[value * 3 + 1], palette[value * 3 + 2], clear.get(value).unwrap_or(255))
+                    }
+                }
+            }
+        }
+    }
+    return some(Decoded(width: width, height: height, pixels: pixels))
+}
+
+fn add_pixel(mut pixels: List[u8], red: u8, green: u8, blue: u8, alpha: u8) {
+    pixels.push(red)
+    pixels.push(green)
+    pixels.push(blue)
+    pixels.push(alpha)
+}
+
+// Each row says how it is stored: as it is, or as the difference to the pixels on the left and above.
+fn smooth(mut rows: List[u8], row: int, height: int, step: int) -> Option[Unit] {
+    for y in 0..height {
+        let start = y * (row + 1) + 1
+        let how = rows[start - 1]
+        for x in 0..row {
+            var left = 0
+            var above = 0
+            var corner = 0
+            if x >= step {
+                left = int(rows[start + x - step])
+            }
+            if y > 0 {
+                above = int(rows[start + x - row - 1])
+                if x >= step {
+                    corner = int(rows[start + x - row - 1 - step])
+                }
+            }
+            let more = match how {
+                0 => 0
+                1 => left
+                2 => above
+                3 => (left + above) / 2
+                4 => nearest(left, above, corner)
+                _ => return none
+            }
+            rows[start + x] = u8((int(rows[start + x]) + more) & 255)
+        }
+    }
+    return some()
+}
+
+fn nearest(left: int, above: int, corner: int) -> int {
+    let guess = left + above - corner
+    let a = (guess - left).abs()
+    let b = (guess - above).abs()
+    let c = (guess - corner).abs()
+    if a <= b and a <= c {
+        return left
+    }
+    if b <= c {
+        return above
+    }
+    return corner
+}
+
+// Reads single bits, the lowest of each byte first.
+struct Reader {
+    bytes: List[u8]
+    at: int
+    rest: int
+    count: int
+
+    fn read(mut self, bits: int) -> int {
+        while self.count < bits {
+            // Behind the end there are zeros; `unpack` notices that something is missing.
+            if self.at < self.bytes.len() {
+                self.rest += int(self.bytes[self.at]) << self.count
+            }
+            self.at += 1
+            self.count += 8
+        }
+        let value = self.rest & ((1 << bits) - 1)
+        self.rest = self.rest >> bits
+        self.count -= bits
+        return value
+    }
+
+    // The next symbol of a code.
+    fn symbol(mut self, code: Code) -> Option[int] {
+        var value = 0
+        var first = 0
+        var index = 0
+        for length in 1..16 {
+            value += self.read(1)
+            let count = code.counts[length]
+            if value - first < count {
+                return some(code.symbols[index + value - first])
+            }
+            index += count
+            first = (first + count) * 2
+            value *= 2
+        }
+        return none
+    }
+}
+
+// A code in which frequent symbols are short: how many symbols there are of each length, and all symbols in order.
+struct Code {
+    counts: List[int]
+    symbols: List[int]
+}
+
+fn code(lengths: List[int]) -> Code {
+    var counts = List[int].zeroed(16)
+    for length in lengths {
+        counts[length] += 1
+    }
+    counts[0] = 0
+    var symbols = List[int]()
+    for length in 1..16 {
+        for i in 0..lengths.len() {
+            if lengths[i] == length {
+                symbols.push(i)
+            }
+        }
+    }
+    return Code(counts: counts, symbols: symbols)
+}
+
+// The content that was packed, which has this size. `none` when something is wrong with it.
+fn unpack(packed: List[u8], start: int, size: int) -> Option[List[u8]] {
+    var bits = Reader(bytes: packed.clone(), at: start, rest: 0, count: 0)
+    var out = List[u8].with_capacity(size)
+    var is_last = false
+    while not is_last {
+        if bits.at > packed.len() + 8 {
+            return none
+        }
+        is_last = bits.read(1) == 1
+        match bits.read(2) {
+            0 => {
+                // As it is, from the next whole byte.
+                bits.read(bits.count % 8)
+                let count = bits.read(16)
+                bits.read(16)
+                for _ in 0..count {
+                    out.push(u8(bits.read(8)))
+                }
+            }
+            1 => {
+                var lengths = List[int]()
+                for i in 0..288 {
+                    if i < 144 {
+                        lengths.push(8)
+                    } else if i < 256 {
+                        lengths.push(9)
+                    } else if i < 280 {
+                        lengths.push(7)
+                    } else {
+                        lengths.push(8)
+                    }
+                }
+                var distances = List[int]()
+                for _ in 0..30 {
+                    distances.push(5)
+                }
+                copy(mut bits, code(lengths), code(distances), size, mut out)?
+            }
+            2 => {
+                let literals = bits.read(5) + 257
+                let distances = bits.read(5) + 1
+                let given = bits.read(4) + 4
+                var short = List[int].zeroed(19)
+                let order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+                for i in 0..given {
+                    short[order[i]] = bits.read(3)
+                }
+                let first = code(short)
+                var lengths = List[int]()
+                while lengths.len() < literals + distances {
+                    let symbol = bits.symbol(first)?
+                    var value = 0
+                    var times = 1
+                    if symbol < 16 {
+                        value = symbol
+                    } else if symbol == 16 {
+                        if lengths.len() == 0 {
+                            return none
+                        }
+                        value = lengths[lengths.len() - 1]
+                        times = 3 + bits.read(2)
+                    } else if symbol == 17 {
+                        times = 3 + bits.read(3)
+                    } else {
+                        times = 11 + bits.read(7)
+                    }
+                    for _ in 0..times {
+                        lengths.push(value)
+                    }
+                }
+                copy(mut bits, code(lengths[0..literals].clone()), code(lengths[literals..literals + distances].clone()), size, mut out)?
+            }
+            _ => return none
+        }
+    }
+    if out.len() != size {
+        return none
+    }
+    return some(out)
+}
+
+// Reads bytes, and orders to repeat what came before, until the end of a block.
+fn copy(mut bits: Reader, literals: Code, distances: Code, size: int, mut out: List[u8]) -> Option[Unit] {
+    while true {
+        let symbol = bits.symbol(literals)?
+        if symbol < 256 {
+            out.push(u8(symbol))
+        } else if symbol == 256 {
+            return some()
+        } else {
+            var length = symbol - 254
+            if symbol == 285 {
+                length = 258
+            } else if symbol >= 265 {
+                let extra = (symbol - 261) / 4
+                length = 3 + ((4 + (symbol - 261) % 4) << extra) + bits.read(extra)
+            }
+            let far = bits.symbol(distances)?
+            var distance = far + 1
+            if far >= 4 {
+                let extra = far / 2 - 1
+                distance = 1 + ((2 + far % 2) << extra) + bits.read(extra)
+            }
+            if distance > out.len() {
+                return none
+            }
+            for _ in 0..length {
+                out.push(out[out.len() - distance])
+            }
+        }
+        if out.len() > size {
+            return none
+        }
+    }
+}

@@ -26,7 +26,7 @@ pub fn errors(s: setup.Setup) -> List[str] {
 pub fn documents(s: setup.Setup) -> List[str] {
     let folder = s.folder("documents")
     var problems = List[str]()
-    for document in ["README.md", "spec/SPEC.md", "library/UI.md", "library/NET.md"] {
+    for document in ["README.md", "spec/SPEC.md", "library/UI.md", "library/CANVAS.md", "library/NET.md"] {
         let examples = setup.examples_in("{s.root}/docs/{document}")
         if examples.len() == 0 {
             problems.push("there are no examples in {document}")

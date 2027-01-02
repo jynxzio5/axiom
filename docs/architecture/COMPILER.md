@@ -42,6 +42,7 @@ Every stage goes as deep as the program is nested. So the parser stops at 200 le
 | `Array[T, n]` | its items one after the other, where the variable or the field is |
 | `packed extern struct` | its fields without gaps, each read and written byte by byte where its address doesn't fit |
 | `static` | a global variable that only atomic instructions touch |
+| `embed("file")` | a constant `List[u8]` with capacity 0; the same file is in the program once |
 | generics | one copy of the function for each set of types |
 
 Each block frees its values at its end. A variable that is moved on only some paths has a hidden flag. Overflow, indexes, slices, division and conversions are checked, and the message names the line in the user's program, also when the check is inside the standard library.
@@ -81,7 +82,16 @@ What was printed is collected and sent in large pieces when nobody watches. Befo
 | `text.ax`, `font.ax` | rows of text; letters from TrueType files, drawn by the library itself |
 | `gpu.ax` | boxes with round corners, shadows and letters, all drawn by one shader in one call |
 | `window.ax` | the only file that knows the operating system |
-| `png.ax` | writes the pictures of `test` |
+| `png.ax` | reads and writes PNG files |
+
+| File in `packages/canvas/` | Job |
+|---|---|
+| `canvas.ax` | what programs see as `std.canvas` |
+| `sheet.ax` | the pixels: filling boxes and areas, putting layers over each other, blurring |
+| `shape.ax` | paths, pens, and how much of each pixel they cover |
+| `subpixel.ax` | letters with a strip of color at their edges, as browsers write them |
+
+What programs paint themselves is one picture under everything else. The processor makes it, the graphics card only shows it.
 
 The window lives on a thread of its own, so that it can be moved and resized while the program works. That thread turns messages from Windows into events for a channel, and only waits for the program when the size changes, so that the picture always fits. The program's thread never waits for the window's thread, otherwise both could wait for each other; it only posts messages.
 

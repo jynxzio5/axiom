@@ -1,0 +1,54 @@
+error[unknown-file] embedding.ax:3:19-3:31
+    print("{embed("missing.png").len()}")
+                  ^^^^^^^^^^^^^
+wrong: there is no file missing.png
+fix: create the file, or change the path; it starts in the folder of this source file
+
+error[unknown-file] embedding.ax:4:19-4:20
+    print("{embed("").len()}")
+                  ^^
+wrong: the path of the file is missing
+fix: write it here, such as `"logo.png"`; it starts in the folder of this source file
+
+error[unknown-file] embedding.ax:5:19-5:25
+    print("{embed("parts").len()}")
+                  ^^^^^^^
+wrong: parts is a folder, not a file
+fix: name a file in it
+
+error[unknown-file] embedding.ax:6:19-6:22
+    print("{embed(name).len()}")
+                  ^^^^
+wrong: the compiler has to know the path to read the file
+fix: write the path here as a text without `{ }`; for a file that the running program reads, call `fs.read_bytes`
+
+error[unknown-file] embedding.ax:7:19-7:26
+    print("{embed("{name}").len()}")
+                  ^^^^^^^^
+wrong: the compiler has to know the path to read the file
+fix: write the path here as a text without `{ }`; for a file that the running program reads, call `fs.read_bytes`
+
+error[arguments] embedding.ax:8:13-8:19
+    print("{embed().len()}")
+            ^^^^^^^
+wrong: `embed` needs the path of one file
+fix: write it as `embed("logo.png")`
+
+error[arguments] embedding.ax:9:13-9:27
+    print("{embed("a", "b").len()}")
+            ^^^^^^^^^^^^^^^
+wrong: `embed` needs the path of one file
+fix: write it as `embed("logo.png")`
+
+error[type-mismatch] embedding.ax:10:19
+    print("{embed(5).len()}")
+                  ^
+wrong: expected a `str`, found an `int`
+fix: replace 10:19 with `"{5}"`
+
+error[unknown-name] embedding.ax:12:16-12:19
+    print(text.trim())
+               ^^^^
+wrong: a `List[u8]` has no method `trim`
+fix: use one of its methods: len, push, pop, insert, remove, clear, swap, copy_from, ptr, sort, get, contains, reverse, sort_by, join
+

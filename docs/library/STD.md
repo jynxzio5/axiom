@@ -23,6 +23,7 @@ Everything the alpha has. The source is in `std/`, and that of the larger parts 
 | `Array[T, n]` | `Array[T, n]()` (`n` zeros) or `Array[T, n]([a, b])`, for plain data; `a[i]`, `a[x..y]` (a `List[T]` that looks into it), `.len()`, `.ptr()`, `.copy_from(at, source, start, count)` |
 | `Ptr[T]` | `.offset(items)`, `.address()`; with `unsafe`: `.read()`, `.write(x)`, `.read_volatile()`, `.write_volatile(x)`, `.copy_to(to, count)`, `.fill(byte, count)` for plain data, `.cast[U]() -> Ptr[U]`, `Ptr[T].from_address(address) -> Option[Ptr[T]]` |
 | Sizes | `size_of[T]()` and, for an `extern struct`, `offset_of[T](field)` in bytes; both can stand in a `const` |
+| Files | `embed("logo.png") -> List[u8]`: the content of a file, which becomes a part of the program when it is built. The path starts in the folder of the source file |
 | Statics | `static NAME = AtomicBool(false)` with `.get()`, `.set(x)`, `.swap(x)` (gives the old value); `static NAME = AtomicI64(0)` also with `.add(n)` (gives the new number) and `.replace(old, new) -> bool` (only when it is `old`) |
 | Every type | `.clone()`, `==`, `!=` |
 
@@ -45,6 +46,7 @@ Everything the alpha has. The source is in `std/`, and that of the larger parts 
 | `use std.time` | `time.now() -> int` (milliseconds since 1970, UTC), `time.text(moment) -> str` (`2027-01-01T18:41:00.123Z`), `time.steady() -> int` (milliseconds on a clock that nobody sets; the difference of two calls is how long something took) |
 | `use std.random` | `random.below(limit) -> int` (from 0 to `limit` - 1), `random.bytes(count) -> List[u8]`; nobody can guess them, so they are also good for keys |
 | `use std.ui` | windows with buttons, inputs and lists, see [User interfaces](UI.md) |
+| `use std.canvas` | shapes, letters and pictures that a program paints itself, see [Painting](CANVAS.md) |
 | `use std.http` | `http.get(address).send() -> Result[http.Response, net.Error]` and the other requests; `http.serve(host, port, answer)` is a web server; `http.get("wss://...").connect()` opens a WebSocket; see [The network](NET.md) |
 | `use std.json` | `json.parse(text) -> Result[json.Value, json.Error]`; `value.get(name)?.text()?`; `json.object().with(name, value)` builds an object; `"{value}"` writes it; see [The network](NET.md#json) |
 | `use std.net` | `net.connect(host, port)`, `net.connect_secure(host, port)`, `net.listen(host, port)`, `net.udp(host, port)`, see [The network](NET.md#plain-connections) |

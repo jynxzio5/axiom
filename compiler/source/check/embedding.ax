@@ -1,0 +1,66 @@
+// Checks `embed("logo.png")`, which makes a file part of the program.
+
+use check.checker
+use check.expressions
+use check.program
+use check.scope
+use check.types
+use diagnostics.source
+use std.fs
+use syntax.ast
+
+pub fn is_embed(c: checker.Checker, id: int) -> bool {
+    let function = c.program.functions[id]
+    return function.module == checker.PRELUDE and function.name == "embed"
+}
+
+// The value is the content of the file, which is read when the program is written.
+pub fn check(mut c: checker.Checker, mut f: scope.Scope, args: List[ast.Arg], span: source.Span) -> program.Value {
+    if args.len() != 1 or args[0].name != none {
+        c.words("arguments", span, "`embed` needs the path of one file", "write it as `embed(\"logo.png\")`")
+        return c.failed(span)
+    }
+    let place = args[0].value.span
+    let given = expressions.expect(mut c, mut f, args[0].value, types.STR)
+    if c.types.has_error(given.ty) {
+        return c.failed(span)
+    }
+    match given.kind {
+        program.ValueKind.Text(path) => {
+            let full = "{folder(c, place.file)}{path}"
+            if path == "" {
+                c.words("unknown-file", place, "the path of the file is missing", "write it here, such as `\"logo.png\"`; it starts in the folder of this source file")
+                return c.failed(span)
+            }
+            if fs.is_folder(full) {
+                c.words("unknown-file", place, "{full} is a folder, not a file", "name a file in it")
+                return c.failed(span)
+            }
+            if not fs.exists(full) {
+                c.words("unknown-file", place, "there is no file {full}", "create the file, or change the path; it starts in the folder of this source file")
+                return c.failed(span)
+            }
+            return program.leaf(program.ValueKind.File(full), c.types.list(types.U8), span)
+        }
+        _ => {
+            c.words("unknown-file", place, "the compiler has to know the path to read the file", "write the path here as a text without `{{ }}`; for a file that the running program reads, call `fs.read_bytes`")
+            return c.failed(span)
+        }
+    }
+}
+
+// The folder of a source file, with `/` at its end.
+fn folder(c: checker.Checker, file: int) -> str {
+    let parts = c.files.files[file].path.split("/")
+    var start = ""
+    if parts.len() > 1 {
+        start = "{parts[0..parts.len() - 1].join("/")}/"
+    }
+    // The files of the library are named from its own folder.
+    for module in c.modules {
+        if module.file == file and module.library {
+            return "{c.library.folder}{start}"
+        }
+    }
+    return start
+}

@@ -2,7 +2,7 @@ error[unknown-module] names.ax:1:1-1:11
 use std.evn
 ^^^^^^^^^^^
 wrong: the standard library has no module `evn`
-fix: use one of these: std.bytes, std.env, std.fs, std.io, std.json, std.process, std.random, std.thread, std.time, std.unicode, std.http, std.net, std.ui
+fix: use one of these: std.bytes, std.env, std.fs, std.io, std.json, std.process, std.random, std.thread, std.time, std.unicode, std.canvas, std.http, std.net, std.ui
 
 error[unknown-module] names.ax:3:1-3:10
 use helper

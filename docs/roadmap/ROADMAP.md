@@ -45,14 +45,16 @@ Goal: the modern look of GPUI and Blood's UI, like a web view but lighter and fa
 - It should later run on Mac and Linux from the same code. So only a thin layer knows the system: window, input, fonts and the graphics interface. Layout, controls and the look are the same code everywhere.
 - Windows comes first, because the compiler only builds for Windows so far. Mac and Linux need the compiler and the runtime there too. Only `window.ax` has to be written again for them; drawing uses OpenGL 3.3, which all three have.
 
-Not there yet: pictures, inputs with several rows, tables that only build the rows in view, writing from right to left, and screen readers.
+Besides the controls, a program can paint views itself with `std.canvas` (`packages/canvas/`). It follows the rules of Chromium, so a design for the web can be taken over as it is; most pixels are the same, and the others differ by single steps of brightness.
+
+Not there yet: inputs with several rows, tables that only build the rows in view, writing from right to left, and screen readers.
 
 Where it stands, measured on 1 January 2027 with `examples/tasks` (RTX 5060 Ti, 2560 × 1440):
 
 | | |
 |---|---|
 | From the start to the visible window | 0.13 s |
-| Size of the program | 197 KB, one file |
+| Size of the program | 229 KB, one file (on 2 January, with `std.canvas`) |
 | Memory | 68 MB, most of it the graphics driver's |
 | Processor while nothing happens | none |
 | Check, build | 27 ms, 0.27 s |

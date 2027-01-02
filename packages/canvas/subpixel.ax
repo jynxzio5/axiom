@@ -1,0 +1,230 @@
+// Draws letters with three times the sharpness across: each pixel of a flat screen is a red, a green and a blue
+// strip next to each other. The result is the same as that of Windows and its browsers, down to single steps of
+// brightness, for fonts without instructions of their own.
+
+use std.ui.font
+
+// How many places are asked per pixel, and how much each of the five rows counts.
+const ACROSS = 6
+const DOWN = 5
+// Two places that are closer together than this are the same.
+const TINY = 0.0000001
+
+// A letter with a red, a green and a blue part for every pixel. `left` and `top` say where its corner is, seen from
+// the pixel in which it starts on its line.
+pub struct Letter {
+    pub width: int
+    pub height: int
+    pub left: int
+    pub top: int
+    pub covered: List[u8]
+}
+
+struct Crossing {
+    at: float
+    turn: int
+}
+
+// A part of a row that lies inside of the letter.
+struct Span {
+    from: float
+    to: float
+}
+
+// All places that are asked, and which of them lie inside.
+struct Grid {
+    left: int
+    top: int
+    width: int
+    height: int
+    inside: List[bool]
+}
+
+fn weight(row: int) -> int {
+    return match row {
+        0 => 4
+        1 => 9
+        2 => 10
+        3 => 9
+        _ => 4
+    }
+}
+
+// The first place at or after this one, and the last at or before it.
+fn first_after(value: float) -> int {
+    return int((value - 0.5 - TINY).ceil())
+}
+
+fn last_before(value: float) -> int {
+    return int((value - 0.5 + TINY).floor())
+}
+
+// `size` is in pixels, and `shift` moves the letter right by a part of a pixel.
+pub fn draw(used: font.Font, glyph: int, size: float, shift: float) -> Letter {
+    var lines = List[font.Line]()
+    var turned = List[font.Line]()
+    for line in used.outline(glyph, size) {
+        let from_x = line.from_x * float(ACROSS)
+        let from_y = -line.from_y * float(DOWN)
+        let to_x = line.to_x * float(ACROSS)
+        let to_y = -line.to_y * float(DOWN)
+        lines.push(font.Line(from_x: from_x, from_y: from_y, to_x: to_x, to_y: to_y))
+        turned.push(font.Line(from_x: from_y, from_y: from_x, to_x: to_y, to_y: to_x))
+    }
+    if lines.len() == 0 {
+        return nothing()
+    }
+    var low_x = lines[0].from_x
+    var high_x = low_x
+    var low_y = lines[0].from_y
+    var high_y = low_y
+    for line in lines {
+        low_x = low_x.min(line.from_x)
+        high_x = high_x.max(line.from_x)
+        low_y = low_y.min(line.from_y)
+        high_y = high_y.max(line.from_y)
+    }
+    let left = first_after(low_x)
+    let top = first_after(low_y)
+    let width = last_before(high_x) + 1 - left
+    let height = last_before(high_y) + 1 - top
+    if width <= 0 or height <= 0 {
+        return nothing()
+    }
+    var grid = Grid(left: left, top: top, width: width, height: height, inside: List[bool].zeroed(width * height))
+    for row in 0..height {
+        for span in spans(lines, top + row) {
+            let first = first_after(span.from)
+            let last = last_before(span.to)
+            if first <= last {
+                for x in first.max(left)..last.min(left + width - 1) + 1 {
+                    grid.inside[row * width + x - left] = true
+                }
+            } else {
+                bridge(span, first, last, row * width, 1, left, width, mut grid)
+            }
+        }
+    }
+    // Thin lines that lie between two rows of places.
+    for column in 0..width {
+        for span in spans(turned, left + column) {
+            let first = first_after(span.from)
+            let last = last_before(span.to)
+            if first > last {
+                bridge(span, first, last, column, width, top, height, mut grid)
+            }
+        }
+    }
+    return soften(grid, int((shift * float(ACROSS) + 0.5).floor()))
+}
+
+fn nothing() -> Letter {
+    return Letter(width: 0, height: 0, left: 0, top: 0, covered: List[u8]())
+}
+
+// The parts of a row that lie inside, from left to right. A row that only touches an edge is looked at from both sides.
+fn spans(lines: List[font.Line], row: int) -> List[Span] {
+    let middle = float(row) + 0.5
+    var found = List[Span]()
+    for from_below in [false, true] {
+        var crossings = List[Crossing]()
+        for line in lines {
+            if line.from_y == line.to_y {
+                continue
+            }
+            let goes_down = line.to_y > line.from_y
+            let low = line.from_y.min(line.to_y)
+            let high = line.from_y.max(line.to_y)
+            let meets = match from_below {
+                true => low < middle and middle <= high
+                false => low <= middle and middle < high
+            }
+            if not meets {
+                continue
+            }
+            let next = Crossing(at: line.from_x + (line.to_x - line.from_x) * (middle - line.from_y) / (line.to_y - line.from_y), turn: match goes_down {
+                true => 1
+                false => -1
+            })
+            var place = crossings.len()
+            while place > 0 and (crossings[place - 1].at > next.at or crossings[place - 1].at == next.at and crossings[place - 1].turn > next.turn) {
+                place -= 1
+            }
+            crossings.insert(place, next)
+        }
+        var depth = 0
+        var from = 0.0
+        for crossing in crossings {
+            if depth == 0 {
+                from = crossing.at
+            }
+            depth += crossing.turn
+            if depth == 0 {
+                let span = Span(from: from, to: crossing.at)
+                if not from_below or not found.contains(span) {
+                    found.push(span)
+                }
+            }
+        }
+    }
+    return found
+}
+
+// A part that is so thin that no place lies in it gets the nearest one, unless it is connected already.
+fn bridge(span: Span, after: int, before: int, start: int, step: int, low: int, count: int, mut grid: Grid) {
+    let high = low + count - 1
+    var place = int(((span.from + span.to) / 2.0 - TINY).floor())
+    if place < low {
+        place = after
+    } else if place > high {
+        place = before
+    }
+    let other = match place == after {
+        true => before
+        false => after
+    }
+    if other >= low and other <= high and grid.inside[start + (other - low) * step] {
+        return
+    }
+    if place >= low and place <= high {
+        grid.inside[start + (place - low) * step] = true
+    }
+}
+
+// Each strip of a pixel takes part of what lies next to it, so that letters don't look colored.
+fn soften(grid: Grid, shift: int) -> Letter {
+    let start = grid.left + shift
+    let left = floor_div(start, ACROSS) - 1
+    let right = floor_div(start + grid.width - 1, ACROSS) + 2
+    let top = floor_div(grid.top, DOWN)
+    let bottom = floor_div(grid.top + grid.height - 1, DOWN) + 1
+    let width = right - left
+    let height = bottom - top
+    var sums = List[int].zeroed(width * height * 3)
+    for y in 0..grid.height {
+        let row = grid.top + y - top * DOWN
+        let weight = weight(row % DOWN)
+        let to = row / DOWN * width * 3
+        for x in 0..grid.width {
+            if grid.inside[y * grid.width + x] {
+                // A strip looks at six places: its own two, and two on each side.
+                let strip = (start + x - left * ACROSS) / 2
+                for i in strip - 1..strip + 2 {
+                    sums[to + i] += weight
+                }
+            }
+        }
+    }
+    var covered = List[u8].with_capacity(sums.len())
+    for sum in sums {
+        covered.push(u8((sum * 510 + 216) / 432))
+    }
+    return Letter(width: width, height: height, left: left, top: top, covered: covered)
+}
+
+fn floor_div(value: int, by: int) -> int {
+    if value >= 0 {
+        return value / by
+    }
+    return -((by - 1 - value) / by)
+}

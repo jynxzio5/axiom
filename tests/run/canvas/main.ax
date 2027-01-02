@@ -1,0 +1,84 @@
+use std.canvas
+
+const SIZE = 20
+
+// The color and opacity of a pixel.
+fn at(c: canvas.Canvas, x: int, y: int) -> str {
+    let start = (y * SIZE + x) * 4
+    let pixels = canvas.pixels(c)
+    return "{pixels[start]},{pixels[start + 1]},{pixels[start + 2]}"
+}
+
+fn begin(mut c: canvas.Canvas) {
+    let all = canvas.Bounds(x: 0.0, y: 0.0, width: float(SIZE), height: float(SIZE))
+    canvas.start(mut c, SIZE, SIZE, 1.0, 0.0, false, canvas.rgb(0, 0, 0))
+    canvas.enter(mut c, all, all)
+}
+
+fn red() -> canvas.Paint {
+    return canvas.rgb(200, 0, 0)
+}
+
+fn blue() -> canvas.Paint {
+    return canvas.rgb(0, 0, 200)
+}
+
+fn main() {
+    var c = canvas.canvas()
+
+    begin(mut c)
+    c.box(2.0, 2.0, 6.0, 6.0, canvas.surface(red()).border(1.0, blue()))
+    c.box(10.5, 2.0, 4.0, 4.0, canvas.surface(red()))
+    c.box(10.0, 10.0, 8.0, 8.0, canvas.surface(red()).radius(4.0))
+    print("box {at(c, 1, 4)} {at(c, 2, 4)} {at(c, 4, 4)} {at(c, 8, 4)}")
+    // Boxes stand on whole pixels, as in browsers.
+    print("half a pixel {at(c, 10, 3)} {at(c, 12, 3)}")
+    print("round {at(c, 10, 10)} {at(c, 14, 14)}")
+
+    begin(mut c)
+    c.box(0.0, 0.0, 20.0, 10.0, canvas.surface(canvas.linear(0.0, 0.0, 20.0, 0.0, [canvas.stop(0.0, red()), canvas.stop(1.0, blue())])))
+    c.box(0.0, 10.0, 20.0, 10.0, canvas.surface(red().faded(0.5)))
+    print("colors {at(c, 0, 5)} {at(c, 10, 5)} {at(c, 19, 5)}, faded {at(c, 5, 15)}")
+
+    begin(mut c)
+    c.fill(canvas.path().move_to(0.0, 0.0).line_to(20.0, 0.0).line_to(0.0, 20.0).close(), red())
+    c.stroke(canvas.path().move_to(0.0, 18.0).line_to(20.0, 18.0), canvas.pen(2.0), blue())
+    print("path {at(c, 3, 3)} {at(c, 15, 15)} {at(c, 10, 17)}")
+
+    begin(mut c)
+    c.inside(0.0, 0.0, 10.0, 20.0, fn(mut part: canvas.Canvas) {
+        part.box(0.0, 0.0, 20.0, 20.0, canvas.surface(red()))
+    })
+    c.layer(canvas.effect().opacity(0.5), fn(mut part: canvas.Canvas) {
+        // Within a layer, what lies below is not seen through what lies above.
+        part.box(12.0, 0.0, 8.0, 20.0, canvas.surface(red()))
+        part.box(12.0, 0.0, 8.0, 20.0, canvas.surface(blue()))
+    })
+    print("inside {at(c, 9, 5)} {at(c, 10, 5)}, layer {at(c, 15, 5)}")
+
+    canvas.add_picture(mut c, "four", canvas.read_picture("four", embed("four.png")))
+    begin(mut c)
+    c.picture("four", 4.0, 4.0, 2.0, 2.0)
+    print("picture {at(c, 4, 4)} {at(c, 5, 4)} {at(c, 4, 5)} {at(c, 5, 5)}")
+
+    // The second time, what is kept comes back without being painted.
+    for color in [red(), blue()] {
+        begin(mut c)
+        c.keep("square", fn(mut part: canvas.Canvas) {
+            part.box(0.0, 0.0, 5.0, 5.0, canvas.surface(color.clone()))
+        })
+        print("kept {at(c, 2, 2)}")
+    }
+
+    begin(mut c)
+    c.text("M", 2.0, 16.0, canvas.style("", 16.0).color(canvas.rgb(255, 255, 255)).gray())
+    var written = 0
+    for byte in canvas.pixels(c) {
+        if byte > 200 {
+            written += 1
+        }
+    }
+    let one = c.text_width("M", canvas.style("", 16.0))
+    print("letters {written > 40} {one > 8.0} {c.text_width("MM", canvas.style("", 16.0)) > one * 1.9}")
+    print("curve {canvas.ease(0.0)} {canvas.ease(1.0)} {canvas.ease(0.5) > 0.5} {canvas.bezier(0.0, 0.0, 1.0, 1.0, 0.25).fixed(3)}")
+}

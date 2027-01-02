@@ -98,7 +98,7 @@ pub struct Plan {
         let inside = it.space_inside()
         match it.kind {
             item.Kind.Text => {
-                let rows = writer.rows(it.text, it.size, it.weight, (width - 2.0 * inside).max(0.0))
+                let rows = writer.rows(it.text, it.size, it.letters(it.weight), it.spacing, (width - 2.0 * inside).max(0.0))
                 var widest = 0.0
                 for row in rows {
                     widest = widest.max(row.width)
@@ -106,7 +106,7 @@ pub struct Plan {
                 // Rounded up, so that the same text fits into the width it asked for.
                 return Size(width: widest.ceil() + 2.0 * inside, height: (float(rows.len()) * it.size * ROW_HEIGHT).ceil() + 2.0 * inside)
             }
-            item.Kind.Button => return Size(width: (writer.width(it.text, it.size, 1) + 28.0).ceil(), height: CONTROL)
+            item.Kind.Button => return Size(width: (writer.width(it.text, it.size, it.letters(1), it.spacing) + 28.0).ceil(), height: CONTROL)
             item.Kind.Input => return Size(width: 200.0, height: CONTROL + 2.0)
             item.Kind.Check => return Size(width: labelled(mut writer, it, CHECK), height: 24.0)
             item.Kind.Switch => return Size(width: labelled(mut writer, it, SWITCH), height: 24.0)
@@ -114,6 +114,18 @@ pub struct Plan {
             item.Kind.Progress => return Size(width: 160.0, height: 6.0)
             item.Kind.Line => return Size(width: 1.0, height: 1.0)
             item.Kind.Space => return Size(width: 0.0, height: 0.0)
+            item.Kind.Drawing => return Size(width: 0.0, height: 0.0)
+            item.Kind.Stack => {
+                var size = Size(width: 0.0, height: 0.0)
+                var at = index + 1
+                while at < items[index].end {
+                    let part = self.measure(items, mut writer, at, width - 2.0 * inside - items[at].x)
+                    size.width = size.width.max(items[at].x + part.width)
+                    size.height = size.height.max(items[at].y + part.height)
+                    at = items[at].end
+                }
+                return Size(width: size.width + 2.0 * inside, height: size.height + 2.0 * inside)
+            }
             item.Kind.Choice => {
                 var total = 6.0
                 for option in it.options {
@@ -202,7 +214,7 @@ pub struct Plan {
         self.holders[index] = holder
         let inside = it.space_inside()
         if it.kind == item.Kind.Text {
-            self.rows[index] = writer.rows(it.text, it.size, it.weight, area.width - 2.0 * inside)
+            self.rows[index] = writer.rows(it.text, it.size, it.letters(it.weight), it.spacing, area.width - 2.0 * inside)
             return
         }
         if not it.is_container() {
@@ -211,6 +223,10 @@ pub struct Plan {
         let inner = gpu.Area(x: area.x + inside, y: area.y + inside, width: (area.width - 2.0 * inside).max(0.0), height: (area.height - 2.0 * inside).max(0.0))
         if it.kind == item.Kind.Row {
             self.place_row(items, mut writer, index, inner, holder, scrolled)
+            return
+        }
+        if it.kind == item.Kind.Stack {
+            self.place_stack(items, mut writer, index, inner, holder, scrolled)
             return
         }
         var held_by = holder
@@ -239,6 +255,23 @@ pub struct Plan {
             self.place(items, mut writer, at, gpu.Area(x: x, y: y, width: width, height: height), holder, scrolled)
             x += width + items[index].gap
             at = items[at].end
+        }
+    }
+
+    // Each at its own place, and as large as it needs to be or as its stack.
+    fn place_stack(mut self, items: List[item.Item], mut writer: text.Writer, index: int, inner: gpu.Area, holder: int, scrolled: List[float]) {
+        var at = index + 1
+        while at < items[index].end {
+            let it = items[at]
+            var size = self.measure(items, mut writer, at, inner.width - it.x)
+            if it.wide {
+                size.width = inner.width - it.x
+            }
+            if it.grows {
+                size.height = inner.height - it.y
+            }
+            self.place(items, mut writer, at, gpu.Area(x: inner.x + it.x, y: inner.y + it.y, width: size.width, height: size.height), holder, scrolled)
+            at = it.end
         }
     }
 
@@ -293,9 +326,9 @@ fn labelled(mut writer: text.Writer, it: item.Item, control: float) -> float {
     if it.text == "" {
         return control
     }
-    return (control + 10.0 + writer.width(it.text, it.size, 0)).ceil()
+    return (control + 10.0 + writer.width(it.text, it.size, it.letters(0), it.spacing)).ceil()
 }
 
 pub fn option_width(mut writer: text.Writer, it: item.Item, option: str) -> float {
-    return (writer.width(option, it.size, 1) + 26.0).ceil()
+    return (writer.width(option, it.size, it.letters(1), it.spacing) + 26.0).ceil()
 }

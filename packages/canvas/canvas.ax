@@ -1,0 +1,1006 @@
+// A surface to paint on: boxes, lines, pictures, letters, and layers of them with soft edges. A view of a window paints
+// itself with it, see `View.paint` in `std.ui`. Places are in units of the layout, from the top left of that view.
+
+use std.canvas.shape
+use std.canvas.sheet
+use std.ui.font
+use std.ui.gpu
+use std.ui.png
+use std.ui.text
+use std.ui.theme
+use std.canvas.subpixel
+
+// What a surface is filled with: a color, or several that run into each other.
+pub struct Paint {
+    kind: sheet.Kind
+    from_x: float
+    from_y: float
+    to_x: float
+    to_y: float
+    stops: List[sheet.Stop]
+    repeats: bool
+    is_apart: bool
+
+    // The same, but what is behind it shines through: nothing is left of it at 0, all of it at 1.
+    pub fn faded(own self, opacity: float) -> Paint {
+        var paint = self
+        for i in 0..paint.stops.len() {
+            // Like every part of a color, the opacity has 255 steps.
+            paint.stops[i].ink.alpha = (paint.stops[i].ink.alpha * opacity * 255.0).round() / 255.0
+        }
+        return paint
+    }
+
+    // The colors start again where they end.
+    pub fn repeated(own self) -> Paint {
+        var paint = self
+        paint.repeats = true
+        return paint
+    }
+
+    // Color and opacity change on their own, as in vector graphics. Otherwise a transparent color has no influence.
+    pub fn apart(own self) -> Paint {
+        var paint = self
+        paint.is_apart = true
+        return paint
+    }
+
+    fn ink(self) -> gpu.Ink {
+        return self.stops[0].ink
+    }
+}
+
+// Each part goes from 0 to 255.
+pub fn rgb(red: int, green: int, blue: int) -> Paint {
+    let ink = theme.hex(red.max(0).min(255) * 65536 + green.max(0).min(255) * 256 + blue.max(0).min(255))
+    return Paint(kind: sheet.Kind.Plain, from_x: 0.0, from_y: 0.0, to_x: 0.0, to_y: 0.0, stops: [sheet.Stop(at: 0.0, ink: ink)], repeats: false, is_apart: false)
+}
+
+// A color of the library itself.
+pub fn from_ink(ink: gpu.Ink) -> Paint {
+    var paint = rgb(0, 0, 0)
+    paint.stops[0].ink = ink
+    return paint
+}
+
+pub fn transparent() -> Paint {
+    return rgb(0, 0, 0).faded(0.0)
+}
+
+// A color at a place on the way through a `linear` or `radial`, from 0 to 1.
+pub struct Stop {
+    inner: sheet.Stop
+}
+
+pub fn stop(at: float, color: Paint) -> Stop {
+    return Stop(inner: sheet.Stop(at: at, ink: color.ink()))
+}
+
+fn many(kind: sheet.Kind, from_x: float, from_y: float, to_x: float, to_y: float, stops: List[Stop]) -> Paint {
+    if stops.len() == 0 {
+        panic("colors that run into each other need at least one `canvas.stop`")
+    }
+    var inner = List[sheet.Stop]()
+    for one in stops {
+        inner.push(one.inner)
+    }
+    return Paint(kind: kind, from_x: from_x, from_y: from_y, to_x: to_x, to_y: to_y, stops: inner, repeats: false, is_apart: false)
+}
+
+// Colors that change along the line between two points.
+pub fn linear(from_x: float, from_y: float, to_x: float, to_y: float, stops: List[Stop]) -> Paint {
+    return many(sheet.Kind.Line, from_x, from_y, to_x, to_y, stops)
+}
+
+// Colors that change from the top left corner of a box to the bottom right one; the other two corners lie half way.
+pub fn diagonal(x: float, y: float, width: float, height: float, stops: List[Stop]) -> Paint {
+    let all = (width * width + height * height).max(0.000001)
+    return linear(x, y, x + 2.0 * width * height * height / all, y + 2.0 * width * width * height / all, stops)
+}
+
+// A paint on the way from one to another: the first at 0, the second at 1.
+pub fn mix(from: Paint, to: Paint, part: float) -> Paint {
+    if from.stops.len() != to.stops.len() {
+        panic("only paints with the same number of colors can be mixed")
+    }
+    var paint = from.clone()
+    for i in 0..paint.stops.len() {
+        paint.stops[i].ink = sheet.blend(from.stops[i].ink, to.stops[i].ink, part)
+    }
+    return paint
+}
+
+// Colors that change from a point outwards.
+pub fn radial(x: float, y: float, radius: float, stops: List[Stop]) -> Paint {
+    return many(sheet.Kind.Round, x, y, radius, 0.0, stops)
+}
+
+// How a box looks.
+pub struct Surface {
+    fill: Paint
+    corner: float
+    line: float
+    edge: Paint
+    soft: float
+    shadow_x: float
+    shadow_y: float
+    shade: Paint
+
+    // How round the corners are. They are never rounder than half of the box.
+    pub fn radius(own self, radius: float) -> Surface {
+        var surface = self
+        surface.corner = radius
+        return surface
+    }
+
+    // A line along the edge, which is part of the box.
+    pub fn border(own self, width: float, color: Paint) -> Surface {
+        var surface = self
+        surface.line = width
+        surface.edge = color.clone()
+        return surface
+    }
+
+    // A shadow outside of the box, moved and with soft edges.
+    pub fn shadow(own self, x: float, y: float, blur: float, color: Paint) -> Surface {
+        var surface = self
+        surface.shadow_x = x
+        surface.shadow_y = y
+        surface.soft = blur / 2.0
+        surface.shade = color.clone()
+        return surface
+    }
+}
+
+pub fn surface(fill: Paint) -> Surface {
+    return Surface(fill: fill.clone(), corner: 0.0, line: 0.0, edge: transparent(), soft: 0.0, shadow_x: 0.0, shadow_y: 0.0, shade: transparent())
+}
+
+// How letters look.
+pub struct Style {
+    font: str
+    size: float
+    ink: gpu.Ink
+    space: float
+    is_gray: bool
+    soft: float
+    shade: gpu.Ink
+
+    pub fn color(own self, color: Paint) -> Style {
+        var style = self
+        style.ink = color.ink()
+        return style
+    }
+
+    // More room behind every letter.
+    pub fn spacing(own self, spacing: float) -> Style {
+        var style = self
+        style.space = spacing
+        return style
+    }
+
+    // Without the strips of color at the edges that make letters sharper, for what moves.
+    pub fn gray(own self) -> Style {
+        var style = self
+        style.is_gray = true
+        return style
+    }
+
+    // A light or a shadow behind the letters.
+    pub fn glow(own self, blur: float, color: Paint) -> Style {
+        var style = self
+        style.soft = blur / 2.0
+        style.shade = color.ink()
+        return style
+    }
+}
+
+// `font` is a name that the window has given to a font with `Frame.font`.
+pub fn style(font: str, size: float) -> Style {
+    let black = rgb(0, 0, 0).ink()
+    return Style(font: font.clone(), size: size, ink: black, space: 0.0, is_gray: false, soft: 0.0, shade: black)
+}
+
+// A line that is made piece by piece: `canvas.path().move_to(0.0, 0.0).line_to(9.0, 0.0).close()`.
+pub struct Path {
+    steps: List[shape.Step]
+
+    // Begins a new line here.
+    pub fn move_to(own self, x: float, y: float) -> Path {
+        var path = self
+        path.steps.push(shape.Step.Start(shape.Point(x: x, y: y)))
+        return path
+    }
+
+    pub fn line_to(own self, x: float, y: float) -> Path {
+        var path = self
+        path.steps.push(shape.Step.Line(shape.Point(x: x, y: y)))
+        return path
+    }
+
+    // A curve that leaves towards the first point and arrives at the second one, coming from the first.
+    pub fn curve_to(own self, bend_x: float, bend_y: float, x: float, y: float) -> Path {
+        var path = self
+        path.steps.push(shape.Step.Curve(shape.Point(x: bend_x, y: bend_y), shape.Point(x: x, y: y)))
+        return path
+    }
+
+    // A part of a circle around a point. Angles are in degrees: 0 is on the right, 90 at the bottom.
+    pub fn arc(own self, x: float, y: float, radius: float, from: float, to: float) -> Path {
+        var path = self
+        let count = int(((to - from).abs() / 3.0).ceil()).max(1)
+        let step = (to - from) / float(count) * RADIANS
+        // Where the directions at both ends of a piece meet.
+        let far = radius / (step / 2.0).cos()
+        var angle = from * RADIANS
+        let start_x = x + radius * angle.cos()
+        let start_y = y + radius * angle.sin()
+        path = match path.steps.len() == 0 {
+            true => path.move_to(start_x, start_y)
+            false => path.line_to(start_x, start_y)
+        }
+        for _ in 0..count {
+            let middle = angle + step / 2.0
+            angle += step
+            path = path.curve_to(x + far * middle.cos(), y + far * middle.sin(), x + radius * angle.cos(), y + radius * angle.sin())
+        }
+        return path
+    }
+
+    // Goes back to where the line began.
+    pub fn close(own self) -> Path {
+        var path = self
+        path.steps.push(shape.Step.Close)
+        return path
+    }
+
+    // The smallest box around it.
+    pub fn bounds(self) -> Bounds {
+        let box = shape.bounds(self.steps)
+        return Bounds(x: box.from.x, y: box.from.y, width: box.to.x - box.from.x, height: box.to.y - box.from.y)
+    }
+}
+
+pub struct Bounds {
+    pub x: float
+    pub y: float
+    pub width: float
+    pub height: float
+}
+
+const RADIANS = 0.017453292519943295
+
+pub fn path() -> Path {
+    return Path(steps: List[shape.Step]())
+}
+
+// What a line is drawn with.
+pub struct Pen {
+    inner: shape.Pen
+
+    // The ends of the line are round.
+    pub fn round(own self) -> Pen {
+        var pen = self
+        pen.inner.is_round = true
+        return pen
+    }
+
+    // Strokes of this length, with gaps between them.
+    pub fn dashed(own self, stroke: float, gap: float) -> Pen {
+        var pen = self
+        pen.inner.stroke = stroke
+        pen.inner.gap = gap
+        return pen
+    }
+}
+
+pub fn pen(width: float) -> Pen {
+    return Pen(inner: shape.Pen(width: width, is_round: false, stroke: 0.0, gap: 0.0))
+}
+
+// What happens to a layer before it is put over what is below it.
+pub struct Effect {
+    strength: float
+    soft: float
+    light: float
+    shadow_x: float
+    shadow_y: float
+    shadow_soft: float
+    shade: Option[gpu.Ink]
+    veil: Option[Paint]
+    box: Option[sheet.Box]
+
+    pub fn opacity(own self, opacity: float) -> Effect {
+        var effect = self
+        effect.strength = opacity.max(0.0).min(1.0)
+        return effect
+    }
+
+    // Soft edges; the larger the number, the softer.
+    pub fn blur(own self, blur: float) -> Effect {
+        var effect = self
+        effect.soft = blur
+        return effect
+    }
+
+    // A light around everything in it.
+    pub fn glow(own self, blur: float) -> Effect {
+        var effect = self
+        effect.light = blur
+        return effect
+    }
+
+    // A shadow of everything in it, which is moved.
+    pub fn shadow(own self, x: float, y: float, blur: float, color: Paint) -> Effect {
+        var effect = self
+        effect.shadow_x = x
+        effect.shadow_y = y
+        effect.shadow_soft = blur
+        effect.shade = some(color.ink())
+        return effect
+    }
+
+    // Keeps as much of each place as the paint covers there.
+    pub fn mask(own self, paint: Paint) -> Effect {
+        var effect = self
+        effect.veil = some(paint.clone())
+        return effect
+    }
+
+    // Cuts off what is outside of a box with round corners.
+    pub fn cut(own self, x: float, y: float, width: float, height: float, radius: float) -> Effect {
+        var effect = self
+        effect.box = some(sheet.Box(x: x, y: y, width: width, height: height, radius: radius))
+        return effect
+    }
+}
+
+pub fn effect() -> Effect {
+    return Effect(strength: 1.0, soft: 0.0, light: 0.0, shadow_x: 0.0, shadow_y: 0.0, shadow_soft: 0.0, shade: none, veil: none, box: none)
+}
+
+// What an input shows, for a view that paints it itself.
+pub struct Field {
+    pub text: str
+    pub hint: str
+    // How many letters stand in front of the caret, and of the other end of what is selected.
+    pub caret: int
+    pub anchor: int
+    pub shows_caret: bool
+    // The room for the text, from the left edge of the view.
+    left: float
+    room: float
+    offset: float
+    is_centered: bool
+    font: str
+    size: float
+    space: float
+}
+
+// When something last turned on or off, and how long it was the other way round before.
+pub struct Change {
+    pub is_on: bool
+    pub since: float
+    pub before: float
+}
+
+// Something that has been off for a long time.
+pub fn unchanged() -> Change {
+    return Change(is_on: false, since: -1000.0, before: 1000.0)
+}
+
+// What it is like from now on, if it may have turned on or off.
+pub fn changed(last: Change, is_on: bool, now: float) -> Change {
+    if last.is_on == is_on {
+        return last
+    }
+    return Change(is_on: is_on, since: now, before: now - last.since)
+}
+
+// A part that was painted once and is used again.
+struct Kept {
+    sheet: sheet.Sheet
+    left: int
+    top: int
+    number: int
+}
+
+pub struct Canvas {
+    // The size of the view.
+    pub width: float
+    pub height: float
+    // Seconds on the clock of the window, see `Window.now`.
+    pub time: float
+    pub is_hovered: bool
+    pub is_pressed: bool
+    pub is_focused: bool
+    // Whether the caret stands in an input of the window.
+    pub is_typing: bool
+    pub field: Field
+    hover: Change
+    focus: Change
+    // Whether something in this picture moves, so that the next one looks different.
+    moves: bool
+    x: float
+    y: float
+    scale: float
+    stretch_x: float
+    stretch_y: float
+    clip: sheet.Frame
+    // The sheet of the window, and above it those of the layers that are being painted.
+    sheets: List[sheet.Sheet]
+    writer: text.Writer
+    letters: Map[int, subpixel.Letter]
+    curves: List[List[u8]]
+    pictures: Map[str, sheet.Sheet]
+    kept: Map[str, Kept]
+    // Counts the pictures of the window, and in `Kept` the last one that showed it.
+    number: int
+
+    // ---- shapes
+
+    pub fn box(mut self, x: float, y: float, width: float, height: float, surface: Surface) {
+        let box = self.on_pixels(x, y, width, height, surface.corner)
+        if surface.shade.ink().alpha > 0.0 {
+            self.box_shadow(box, surface)
+        }
+        let tone = self.tone(surface.fill)
+        let top = self.sheets.len() - 1
+        if surface.line > 0.0 {
+            sheet.fill_edge(mut self.sheets[top], self.clip, box, (surface.line * self.scale).round().max(1.0), tone, surface.edge.ink())
+        } else {
+            sheet.fill_box(mut self.sheets[top], self.clip, box, tone)
+        }
+    }
+
+    fn box_shadow(mut self, box: sheet.Box, surface: Surface) {
+        let soft = surface.soft * self.scale
+        let ink = surface.shade.ink()
+        let name = "shadow {box.width} {box.height} {box.radius} {soft} {ink.red} {ink.green} {ink.blue} {ink.alpha}"
+        if not self.kept.contains(name) {
+            let room = int((3.0 * soft).ceil()) + 1
+            var shade = sheet.empty(int(box.width) + 2 * room, int(box.height) + 2 * room)
+            let all = sheet.Frame(left: 0, top: 0, right: shade.width, bottom: shade.height)
+            let middle = sheet.Box(x: float(room), y: float(room), width: box.width, height: box.height, radius: box.radius)
+            sheet.fill_box(mut shade, all, middle, sheet.plain(gpu.Ink(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)))
+            var wide = sheet.blur(shade, all, soft.max(0.01), soft.max(0.01), true)
+            sheet.tint(mut wide, ink)
+            self.kept.set(name.clone(), Kept(sheet: wide, left: -room, top: -room, number: self.number))
+        }
+        self.kept[name].number = self.number
+        // There is no shadow behind the box itself, even where something shines through.
+        let x = int(box.x) + self.kept[name].left + int((surface.shadow_x * self.scale).round())
+        let y = int(box.y) + self.kept[name].top + int((surface.shadow_y * self.scale).round())
+        self.push()
+        let top = self.sheets.len() - 1
+        sheet.place(mut self.sheets[top], self.clip, self.kept[name].sheet, x, y, 1.0)
+        sheet.carve(mut self.sheets[top], box)
+        self.pop(1.0)
+    }
+
+    // Fills the area inside a path.
+    pub fn fill(mut self, path: Path, paint: Paint) {
+        self.edges(shape.inside(path.steps, self.placing()), paint)
+    }
+
+    // Draws along a path.
+    pub fn stroke(mut self, path: Path, pen: Pen, paint: Paint) {
+        let place = self.placing()
+        if pen.inner.stroke == 0.0 and pen.inner.width * place.width.max(place.height) <= 1.0 {
+            let tone = self.tone(paint)
+            let top = self.sheets.len() - 1
+            for edge in shape.along(path.steps, place) {
+                sheet.thin(mut self.sheets[top], self.clip, edge, pen.inner.width * across(edge, place), tone)
+            }
+            return
+        }
+        self.edges(shape.drawn(path.steps, pen.inner, place), paint)
+    }
+
+    fn edges(mut self, edges: List[shape.Edge], paint: Paint) {
+        let mask = shape.cover(edges, self.clip.left, self.clip.top, self.clip.right, self.clip.bottom)
+        let tone = self.tone(paint)
+        let top = self.sheets.len() - 1
+        sheet.fill(mut self.sheets[top], self.clip, mask, tone)
+    }
+
+    // Draws a picture that the window got with `Frame.picture`, in this size.
+    pub fn picture(mut self, name: str, x: float, y: float, width: float, height: float) {
+        let box = self.on_pixels(x, y, width, height, 0.0)
+        let wide = int(box.width)
+        let high = int(box.height)
+        if wide < 1 or high < 1 {
+            return
+        }
+        let key = "{name} {wide} {high}"
+        if not self.pictures.contains(key) {
+            match self.pictures.get(name) {
+                some(original) => self.pictures.set(key.clone(), sheet.resize(original, wide, high))
+                none => panic("the window has no picture \"{name}\"; `Frame.picture` gives it one")
+            }
+        }
+        let top = self.sheets.len() - 1
+        sheet.place(mut self.sheets[top], self.clip, self.pictures[key], int(box.x), int(box.y), 1.0)
+    }
+
+    // ---- letters
+
+    // Writes one row. `x` is where it begins, and `y` the line on which the letters stand.
+    pub fn text(mut self, text: str, x: float, y: float, style: Style) {
+        if style.soft > 0.0 and style.shade.alpha > 0.0 {
+            self.text_glow(text, x, y, style)
+        }
+        let face = self.writer.named(style.font)
+        let rows = self.writer.rows(text, style.size, face, style.space, 1000000.0)
+        let curves = [self.curve(style.ink.red), self.curve(style.ink.green), self.curve(style.ink.blue), self.letter_curve(sheet.gray_brightness(style.ink))]
+        let pixels = style.size * self.scale
+        let line = ((self.y + y * self.scale) + 0.5).floor()
+        let top = self.sheets.len() - 1
+        for letter in rows[0].letters {
+            if letter.is_space or letter.glyph == 0 {
+                continue
+            }
+            // A letter starts at one of four places in a pixel.
+            let quarter = int(((self.x + (x + letter.x) * self.scale + 0.125) * 4.0).floor())
+            let column = float(quarter / 4).min((float(quarter) / 4.0).floor())
+            let part = quarter - int(column) * 4
+            let key = ((letter.face * 65536 + letter.glyph) * 1048576 + int((pixels * 64.0).round())) * 4 + part
+            if not self.letters.contains(key) {
+                self.letters.set(key, subpixel.draw(self.writer.fonts[letter.face], letter.glyph, pixels, float(part) / 4.0))
+            }
+            sheet.stamp(mut self.sheets[top], self.clip, self.letters[key], int(column), int(line), style.ink, curves, style.is_gray)
+        }
+    }
+
+    fn curve(mut self, part: float) -> List[u8] {
+        return self.letter_curve(int((part * 255.0).round()))
+    }
+
+    // There are only eight of them.
+    fn letter_curve(mut self, brightness: int) -> List[u8] {
+        if self.curves.len() == 0 {
+            for i in 0..8 {
+                self.curves.push(sheet.letter_curve(i * 32))
+            }
+        }
+        return self.curves[brightness / 32].clone()
+    }
+
+    fn text_glow(mut self, text: str, x: float, y: float, style: Style) {
+        let ink = style.shade
+        let corner_x = (self.x + x * self.scale).floor()
+        let corner_y = (self.y + y * self.scale).floor()
+        let part = int(((self.x + x * self.scale - corner_x) * 4.0).floor())
+        let name = "glow {style.font} {style.size * self.scale} {style.space} {style.soft} {ink.red} {ink.green} {ink.blue} {ink.alpha} {part} {text}"
+        if not self.kept.contains(name) {
+            self.push()
+            var shade = style.clone()
+            shade.soft = 0.0
+            shade.is_gray = true
+            shade.ink = gpu.Ink(red: ink.red, green: ink.green, blue: ink.blue, alpha: 1.0)
+            let clip = self.clip
+            let room = int((3.0 * style.soft * self.scale).ceil())
+            self.clip = self.whole()
+            self.text(text, x, y, shade)
+            let drawn = self.sheets.pop().expect("the layer from above")
+            var soft = sheet.blur(drawn, self.whole(), style.soft * self.scale, style.soft * self.scale, true)
+            sheet.tint(mut soft, ink)
+            self.clip = clip
+            self.kept.set(name.clone(), Kept(sheet: sheet.crop(soft), left: soft.drawn.left - int(corner_x), top: soft.drawn.top - int(corner_y), number: self.number))
+        }
+        self.show_kept(name, int(corner_x), int(corner_y), 1.0)
+    }
+
+    // How wide a text in one row is, with the spacing behind its last letter. Like browsers, this counts in 64ths.
+    pub fn text_width(mut self, text: str, style: Style) -> float {
+        let face = self.writer.named(style.font)
+        return (full_width(self.writer.rows(text, style.size, face, style.space, 1000000.0)[0]) * 64.0).ceil() / 64.0
+    }
+
+    // Writes what is in the input that this view is, or its hint. `y` is the line on which the letters stand, and the
+    // background of what is selected and the caret go from `top` to `bottom`.
+    pub fn write_field(mut self, y: float, top: float, bottom: float, color: Paint, hint: Style, selected: Paint) {
+        let field = self.field.clone()
+        if field.text == "" {
+            let width = self.text_width(field.hint, hint)
+            self.text(field.hint, field_start(field.left, field.room, width, field.is_centered), y, hint)
+        }
+        let look = style(field.font, field.size).spacing(field.space).color(color)
+        let face = self.writer.named(field.font)
+        let row = self.writer.rows(field.text, field.size, face, field.space, 1000000.0)[0].clone()
+        let start = field_start(field.left, field.room, full_width(row), field.is_centered) - field.offset
+        if field.caret != field.anchor {
+            let from = start + caret_x(row, field.caret.min(field.anchor))
+            let to = start + caret_x(row, field.caret.max(field.anchor))
+            self.box(from.max(field.left), top, to.min(field.left + field.room) - from.max(field.left), bottom - top, surface(selected))
+        }
+        let box = self.on_pixels(field.left, -1000.0, field.room, 3000.0, 0.0)
+        let before = self.clip
+        self.clip = self.clip.shared(box.frame())
+        self.text(field.text, start, y, look)
+        self.clip = before
+        if field.shows_caret {
+            // It begins in the pixel in which the letter ends, and never leaves the room for the text.
+            let last = field.left + field.room.max(full_width(row)) - 1.0 - field.offset
+            let x = (self.x + (start + caret_x(row, field.caret)).min(last) * self.scale).floor() - self.x
+            self.box(x / self.scale, top, 1.0, bottom - top, surface(color))
+        }
+    }
+
+    // ---- layers
+
+    // Paints only what lies in this box.
+    pub fn inside(mut self, x: float, y: float, width: float, height: float, paint: fn(mut Canvas)) {
+        let before = self.clip
+        self.clip = before.shared(self.on_pixels(x, y, width, height, 0.0).frame())
+        paint(mut self)
+        self.clip = before
+    }
+
+    // Paints something apart from the rest, and puts it over the rest as the effect says.
+    pub fn layer(mut self, effect: Effect, paint: fn(mut Canvas)) {
+        if effect.strength == 0.0 {
+            return
+        }
+        self.push()
+        paint(mut self)
+        let top = self.sheets.len() - 1
+        if effect.soft > 0.0 {
+            let soft = sheet.blur(self.sheets[top], self.whole(), effect.soft * self.scale * self.stretch_x, effect.soft * self.scale * self.stretch_y, false)
+            self.sheets[top] = soft
+        }
+        if effect.light > 0.0 {
+            sheet.glow(mut self.sheets[top], self.whole(), effect.light * self.scale * self.stretch_x, effect.light * self.scale * self.stretch_y)
+        }
+        match effect.shade {
+            some(ink) => {
+                var shade = sheet.blur(self.sheets[top], self.whole(), effect.shadow_soft * self.scale, effect.shadow_soft * self.scale, true)
+                sheet.tint(mut shade, ink)
+                let x = int((effect.shadow_x * self.scale).round())
+                let y = int((effect.shadow_y * self.scale).round())
+                sheet.place(mut self.sheets[top - 1], self.clip, shade, x, y, effect.strength)
+            }
+            none => {}
+        }
+        match effect.veil {
+            some(veil) => {
+                let tone = self.tone(veil)
+                sheet.weaken(mut self.sheets[top], tone)
+            }
+            none => {}
+        }
+        match effect.box {
+            some(box) => sheet.cut(mut self.sheets[top], self.on_pixels(box.x, box.y, box.width, box.height, box.radius))
+            none => {}
+        }
+        self.pop(effect.strength)
+    }
+
+    // Paints something once and shows the same again from then on. `name` has to change when the content does.
+    pub fn keep(mut self, name: str, paint: fn(mut Canvas)) {
+        let key = "kept {self.width} {self.height} {self.scale} {name}"
+        let x = int(self.x.floor())
+        let y = int(self.y.floor())
+        if not self.kept.contains(key) {
+            let clip = self.clip
+            self.clip = self.whole()
+            self.push()
+            paint(mut self)
+            let drawn = self.sheets.pop().expect("the layer from above")
+            self.clip = clip
+            self.kept.set(key.clone(), Kept(sheet: sheet.crop(drawn), left: drawn.drawn.left - x, top: drawn.drawn.top - y, number: self.number))
+        }
+        self.show_kept(key, x, y, 1.0)
+    }
+
+    fn show_kept(mut self, name: str, x: int, y: int, opacity: float) {
+        self.kept[name].number = self.number
+        let top = self.sheets.len() - 1
+        let left = self.kept[name].left
+        let above = self.kept[name].top
+        sheet.place(mut self.sheets[top], self.clip, self.kept[name].sheet, x + left, y + above, opacity)
+    }
+
+    fn push(mut self) {
+        let width = self.sheets[0].width
+        let height = self.sheets[0].height
+        self.sheets.push(sheet.empty(width, height))
+    }
+
+    fn pop(mut self, opacity: float) {
+        let layer = self.sheets.pop().expect("the layer from above")
+        let top = self.sheets.len() - 1
+        sheet.place(mut self.sheets[top], self.clip, layer, 0, 0, opacity)
+    }
+
+    // Everything after this is larger by these factors, also the width of pens. Boxes and letters stay as they are.
+    pub fn stretch(mut self, x: float, y: float) {
+        self.stretch_x = x
+        self.stretch_y = y
+    }
+
+    // ---- movement
+
+    // Asks for another picture right after this one, because something moves.
+    pub fn go_on(mut self) {
+        self.moves = true
+    }
+
+    // How far the view has changed since the mouse came over it: from 0 to 1 in so many seconds, and back again.
+    pub fn hovering(mut self, seconds: float) -> float {
+        let change = self.hover
+        return self.changing(change, seconds)
+    }
+
+    // The same since the view got the keyboard.
+    pub fn focusing(mut self, seconds: float) -> float {
+        let change = self.focus
+        return self.changing(change, seconds)
+    }
+
+    // The same for something of the program that turns on and off, see `changed`.
+    pub fn changing(mut self, change: Change, seconds: float) -> float {
+        // It may not have been at the end when it turned around.
+        let turned = ease((change.before / seconds).min(1.0))
+        let share = ((self.time - change.since) / (seconds * turned).max(0.000001)).min(1.0)
+        if share < 1.0 {
+            self.moves = true
+        }
+        let gone = 1.0 - turned + turned * ease(share)
+        return match change.is_on {
+            true => gone
+            false => 1.0 - gone
+        }
+    }
+
+    // For how many seconds the mouse has been over the view; 0 when it isn't.
+    pub fn hovered_for(self) -> float {
+        if self.is_hovered {
+            return (self.time - self.hover.since).max(0.0)
+        }
+        return 0.0
+    }
+
+    // ---- inside of the library
+
+    fn whole(self) -> sheet.Frame {
+        return sheet.Frame(left: 0, top: 0, right: self.sheets[0].width, bottom: self.sheets[0].height)
+    }
+
+    fn placing(self) -> shape.Placing {
+        return shape.Placing(x: self.x, y: self.y, width: self.scale * self.stretch_x, height: self.scale * self.stretch_y)
+    }
+
+    // A box whose edges lie between two pixels, so that straight lines are sharp.
+    fn on_pixels(self, x: float, y: float, width: float, height: float, radius: float) -> sheet.Box {
+        let left = (self.x + x * self.scale + 0.5).floor()
+        let top = (self.y + y * self.scale + 0.5).floor()
+        let wide = ((self.x + (x + width) * self.scale + 0.5).floor() - left).max(0.0)
+        let high = ((self.y + (y + height) * self.scale + 0.5).floor() - top).max(0.0)
+        return sheet.Box(x: left, y: top, width: wide, height: high, radius: (radius * self.scale).min(wide / 2.0).min(high / 2.0))
+    }
+
+    // A paint in pixels.
+    fn tone(self, paint: Paint) -> sheet.Tone {
+        let place = self.placing()
+        var tone = sheet.Tone(kind: paint.kind.clone(), a: 0.0, b: 0.0, c: 0.0, d: 0.0, stops: paint.stops.clone(), repeats: paint.repeats, apart: paint.is_apart)
+        match paint.kind {
+            sheet.Kind.Plain => {}
+            sheet.Kind.Line => {
+                let x = paint.to_x - paint.from_x
+                let y = paint.to_y - paint.from_y
+                let all = (x * x + y * y).max(0.000000001)
+                tone.a = x / all / place.width
+                tone.b = y / all / place.height
+                tone.c = -(paint.from_x * x + paint.from_y * y) / all - tone.a * place.x - tone.b * place.y
+            }
+            sheet.Kind.Round => {
+                tone.a = place.x + paint.from_x * place.width
+                tone.b = place.y + paint.from_y * place.height
+                tone.c = 1.0 / (paint.to_x * place.width).max(0.000001)
+                tone.d = 1.0 / (paint.to_x * place.height).max(0.000001)
+            }
+        }
+        return tone
+    }
+}
+
+// The real width across a line, for every unit of the pen, when both directions are stretched differently.
+fn across(edge: shape.Edge, place: shape.Placing) -> float {
+    let x = (edge.to.x - edge.from.x) / place.width
+    let y = (edge.to.y - edge.from.y) / place.height
+    let long = (x * x + y * y).sqrt().max(0.000001)
+    let a = y / long / place.width
+    let b = x / long / place.height
+    return 1.0 / (a * a + b * b).sqrt().max(0.000001)
+}
+
+pub fn full_width(row: text.Row) -> float {
+    return caret_x(row, row.letters.len())
+}
+
+// Where the caret stands in front of the letter with this number.
+pub fn caret_x(row: text.Row, index: int) -> float {
+    if row.letters.len() == 0 or index <= 0 {
+        return 0.0
+    }
+    let last = row.letters[index.min(row.letters.len()) - 1]
+    return last.x + last.width
+}
+
+// Where the text of an input begins.
+pub fn field_start(left: float, room: float, width: float, is_centered: bool) -> float {
+    if is_centered {
+        return left + middle((room * 64.0).round() / 64.0, (width * 64.0).ceil() / 64.0).max(0.0)
+    }
+    return left
+}
+
+// Where something begins that stands in the middle of this much room.
+pub fn middle(room: float, width: float) -> float {
+    return ((room - width) * 32.0).floor() / 64.0
+}
+
+// How far a movement is at a part of its time, if it is fast at first and slow at the end.
+pub fn ease(part: float) -> float {
+    return bezier(0.25, 0.1, 0.25, 1.0, part)
+}
+
+// The same for any other curve, named by its two inner points as in style sheets.
+pub fn bezier(x1: float, y1: float, x2: float, y2: float, part: float) -> float {
+    if part <= 0.0 {
+        return 0.0
+    }
+    if part >= 1.0 {
+        return 1.0
+    }
+    var low = 0.0
+    var high = 1.0
+    for _ in 0..40 {
+        let middle = (low + high) / 2.0
+        if on_bezier(x1, x2, middle) < part {
+            low = middle
+        } else {
+            high = middle
+        }
+    }
+    return on_bezier(y1, y2, low)
+}
+
+fn on_bezier(a: float, b: float, t: float) -> float {
+    let s = 1.0 - t
+    return 3.0 * s * s * t * a + 3.0 * s * t * t * b + t * t * t
+}
+
+// ---- for the window
+
+pub fn field(text: str, hint: str, caret: int, anchor: int, shows_caret: bool, left: float, room: float, offset: float, is_centered: bool, font: str, size: float, space: float) -> Field {
+    return Field(text: text.clone(), hint: hint.clone(), caret: caret, anchor: anchor, shows_caret: shows_caret, left: left, room: room, offset: offset, is_centered: is_centered, font: font.clone(), size: size, space: space)
+}
+
+fn no_field() -> Field {
+    return field("", "", 0, 0, false, 0.0, 0.0, 0.0, false, "", 0.0, 0.0)
+}
+
+pub fn canvas() -> Canvas {
+    return Canvas(
+        width: 0.0,
+        height: 0.0,
+        time: 0.0,
+        is_hovered: false,
+        is_pressed: false,
+        is_focused: false,
+        is_typing: false,
+        field: no_field(),
+        hover: unchanged(),
+        focus: unchanged(),
+        moves: false,
+        x: 0.0,
+        y: 0.0,
+        scale: 1.0,
+        stretch_x: 1.0,
+        stretch_y: 1.0,
+        clip: sheet.nowhere(),
+        sheets: [sheet.empty(0, 0)],
+        writer: text.writer(),
+        letters: Map[int, subpixel.Letter](),
+        curves: List[List[u8]](),
+        pictures: Map[str, sheet.Sheet](),
+        kept: Map[str, Kept](),
+        number: 0,
+    )
+}
+
+pub fn add_font(mut canvas: Canvas, name: str, own data: List[u8]) {
+    canvas.writer.add(name, data)
+}
+
+pub fn add_picture(mut canvas: Canvas, name: str, own picture: sheet.Sheet) {
+    canvas.pictures.set(name.clone(), picture)
+}
+
+// A picture from the content of a PNG file. Only programs that call this have the code for it.
+pub fn read_picture(name: str, data: List[u8]) -> sheet.Sheet {
+    match png.decode(data) {
+        some(found) => {
+            var picture = sheet.empty(found.width, found.height)
+            for i in 0..found.width * found.height {
+                let alpha = int(found.pixels[i * 4 + 3])
+                for j in i * 4..i * 4 + 3 {
+                    picture.pixels[j] = u8((int(found.pixels[j]) * alpha * 2 + 255) / 510)
+                }
+                picture.pixels[i * 4 + 3] = u8(alpha)
+            }
+            picture.drawn = sheet.Frame(left: 0, top: 0, right: found.width, bottom: found.height)
+            return picture
+        }
+        none => panic("the data of the picture \"{name}\" is not that of a PNG file, or of a rare kind of them")
+    }
+}
+
+// Begins a new picture with this size in pixels.
+pub fn start(mut canvas: Canvas, width: int, height: int, scale: float, time: float, is_typing: bool, background: Paint) {
+    if canvas.sheets[0].width != width or canvas.sheets[0].height != height {
+        canvas.sheets = [sheet.empty(width, height)]
+    }
+    sheet.clear(mut canvas.sheets[0], background.ink())
+    canvas.scale = scale
+    canvas.time = time
+    canvas.is_typing = is_typing
+    canvas.moves = false
+    canvas.number += 1
+    // What the last pictures didn't show isn't kept for ever.
+    if canvas.kept.len() > 40 {
+        for name in canvas.kept.keys() {
+            if canvas.kept[name].number < canvas.number - 2 {
+                canvas.kept.remove(name)
+            }
+        }
+    }
+}
+
+// The view that paints next. Both areas are in units of the layout; `clip` is the part of the window it may change.
+pub fn enter(mut canvas: Canvas, area: Bounds, clip: Bounds) {
+    canvas.x = area.x * canvas.scale
+    canvas.y = area.y * canvas.scale
+    canvas.width = area.width
+    canvas.height = area.height
+    canvas.stretch_x = 1.0
+    canvas.stretch_y = 1.0
+    canvas.field = no_field()
+    watch(mut canvas, unchanged(), unchanged(), false)
+    let left = int((clip.x * canvas.scale).round())
+    let top = int((clip.y * canvas.scale).round())
+    let right = int(((clip.x + clip.width) * canvas.scale).round())
+    let bottom = int(((clip.y + clip.height) * canvas.scale).round())
+    canvas.clip = sheet.Frame(left: left, top: top, right: right, bottom: bottom).shared(canvas.whole())
+}
+
+pub fn set_field(mut canvas: Canvas, own field: Field) {
+    canvas.field = field
+}
+
+// What the user does with the view that paints next.
+pub fn watch(mut canvas: Canvas, hover: Change, focus: Change, is_pressed: bool) {
+    canvas.is_hovered = hover.is_on
+    canvas.is_focused = focus.is_on
+    canvas.is_pressed = is_pressed
+    canvas.hover = hover
+    canvas.focus = focus
+}
+
+pub fn is_moving(canvas: Canvas) -> bool {
+    return canvas.moves
+}
+
+// A picture of its own: red, green, blue and opacity of each pixel.
+pub struct Drawn {
+    pub width: int
+    pub height: int
+    pub pixels: List[u8]
+}
+
+// The finished picture.
+pub fn pixels(canvas: Canvas) -> List[u8] from canvas {
+    return canvas.sheets[0].pixels
+}

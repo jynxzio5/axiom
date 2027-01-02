@@ -1,5 +1,7 @@
 // What is on the screen right now: the items, where they are, and what the user is doing with them.
 
+use std.canvas
+use std.canvas.sheet
 use std.ui.edit
 use std.ui.gpu
 use std.ui.item
@@ -24,12 +26,16 @@ const NOBODY = -1
 // The pause after which a second click is no longer a double click, in seconds.
 const DOUBLE_CLICK = 0.4
 pub const BLINK = 530
+// When a tip comes after the mouse did, and when it goes again, in seconds.
+const TIP_COMES = 0.5
+const TIP_GOES = 10.5
 
 pub struct Screen {
     pub items: List[item.Item]
     plan: layout.Plan
     states: List[paint.State]
     writer: text.Writer
+    canvas: canvas.Canvas
     pub width: float
     pub height: float
     mouse_x: float
@@ -40,6 +46,8 @@ pub struct Screen {
     focus: int
     by_key: bool
     caret_on: bool
+    // Whether the user works with this window and not with another one.
+    is_active: bool
     last_press: float
     last_x: float
     half: int
@@ -49,6 +57,11 @@ pub struct Screen {
     // Whether the last picture is out of date.
     pub changed: bool
     pub copied: Option[str]
+    // Whether the user has just taken hold of something with which the window can be moved.
+    pub drags_window: bool
+    // The item under the mouse that has a tip, by `id`, and since when.
+    tip_over: int
+    tip_since: float
 
     // Takes over new items. What belongs to the ones that were there before is kept.
     pub fn show(mut self, own items: List[item.Item]) {
@@ -62,7 +75,20 @@ pub struct Screen {
             self.states.push(known.get(it.id).unwrap_or(fresh))
         }
         self.items = items
+        for i in 0..self.items.len() {
+            self.items[i].face = self.writer.named(self.items[i].font)
+        }
         self.arrange()
+    }
+
+    // Takes over a font or a picture of the program.
+    pub fn add_font(mut self, name: str, data: List[u8]) {
+        self.writer.add(name, data.clone())
+        canvas.add_font(mut self.canvas, name, data.clone())
+    }
+
+    pub fn add_picture(mut self, name: str, own picture: sheet.Sheet) {
+        canvas.add_picture(mut self.canvas, name, picture)
     }
 
     pub fn arrange(mut self) {
@@ -105,9 +131,12 @@ pub struct Screen {
         }
         var found = NOBODY
         for i in 0..self.items.len() {
-            if self.items[i].is_active() and self.plan.visible(i).has(self.mouse_x, self.mouse_y) {
+            if (self.items[i].is_active() or self.items[i].covers) and self.plan.visible(i).has(self.mouse_x, self.mouse_y) {
                 found = i
             }
+        }
+        if found != NOBODY and not self.items[found].is_active() {
+            return NOBODY
         }
         return found
     }
@@ -138,6 +167,60 @@ pub struct Screen {
         let step = (now - self.time).max(0.0).min(0.05)
         self.time = now
         self.move_by(step)
+        self.follow_tip()
+    }
+
+    // Finds out which tip belongs to the place of the mouse.
+    fn follow_tip(mut self) {
+        var found = NOBODY
+        if self.mouse_inside {
+            for it in self.items {
+                if it.tip != "" and self.is_at_mouse(it) {
+                    found = it.id
+                } else if (it.is_active() or it.covers) and self.is_at_mouse(it) {
+                    found = NOBODY
+                }
+            }
+        }
+        if found != self.tip_over {
+            self.tip_over = found
+            self.tip_since = self.time
+        }
+    }
+
+    fn is_at_mouse(self, it: item.Item) -> bool {
+        return self.plan.visible(self.index_of(it.id)).has(self.mouse_x, self.mouse_y)
+    }
+
+    // The tip that is to be seen now, or nothing.
+    pub fn tip(self) -> str {
+        let index = self.index_of(self.tip_over)
+        let gone = self.time - self.tip_since
+        if index == NOBODY or gone < TIP_COMES or gone >= TIP_GOES {
+            return ""
+        }
+        return self.items[index].tip.clone()
+    }
+
+    // What the tip looks like.
+    pub fn tip_drawn(self, colors: theme.Theme, scale: float) -> Option[canvas.Drawn] {
+        let it = self.items[self.index_of(self.tip_over)]
+        return match it.tip_picture {
+            some(draw) => some(draw(it.tip, colors, scale))
+            none => none
+        }
+    }
+
+    // When a tip comes or goes next.
+    pub fn next_tip(self) -> Option[float] {
+        if self.index_of(self.tip_over) != NOBODY {
+            for moment in [self.tip_since + TIP_COMES, self.tip_since + TIP_GOES] {
+                if moment > self.time {
+                    return some(moment)
+                }
+            }
+        }
+        return none
     }
 
     // Brings everything to the end of its movement.
@@ -148,6 +231,7 @@ pub struct Screen {
     fn move_by(mut self, step: float) {
         self.moving = false
         let over = self.under_mouse()
+        let focused = self.index_of(self.focus)
         for i in 0..self.items.len() {
             let is_held = self.held != NOBODY and self.items[i].id == self.held
             var hover = 0.0
@@ -160,6 +244,15 @@ pub struct Screen {
             var press = 0.0
             if is_held and i == over {
                 press = 1.0
+            }
+            if self.items[i].is_painted() {
+                // The program decides what moves, and how.
+                var is_over = hover > 0.0
+                if not self.items[i].is_active() and not self.items[i].disabled {
+                    is_over = self.mouse_inside and self.held == NOBODY and self.plan.visible(i).has(self.mouse_x, self.mouse_y)
+                }
+                self.watch(i, is_over, i == focused and self.is_active)
+                continue
             }
             var state = self.states[i]
             var goal = share(self.items[i])
@@ -178,6 +271,16 @@ pub struct Screen {
         }
     }
 
+    fn watch(mut self, index: int, is_over: bool, is_chosen: bool) {
+        let over = self.states[index].over
+        let chosen = self.states[index].chosen
+        if over.is_on != is_over or chosen.is_on != is_chosen {
+            self.states[index].over = canvas.changed(over, is_over, self.time)
+            self.states[index].chosen = canvas.changed(chosen, is_chosen, self.time)
+            self.changed = true
+        }
+    }
+
     fn toward(mut self, value: float, goal: float, step: float, speed: float) -> float {
         if goal == value {
             return goal
@@ -191,8 +294,35 @@ pub struct Screen {
         return next
     }
 
+    fn focus_now(self) -> paint.Focus {
+        return paint.Focus(index: self.index_of(self.focus), by_key: self.by_key, caret: self.caret_on and self.is_writing())
+    }
+
+    // Whether the program paints something itself.
+    pub fn has_painted(self) -> bool {
+        for it in self.items {
+            if it.is_painted() {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Lets the program paint what it paints itself, and returns the pixels of the whole window.
+    pub fn paint(mut self, colors: theme.Theme, width: int, height: int, scale: float) -> List[u8] from self {
+        let focus = self.focus_now()
+        let has_caret = self.is_active and self.is_writing() and self.states[focus.index].caret == self.states[focus.index].anchor
+        canvas.start(mut self.canvas, width, height, scale, self.time, has_caret, canvas.from_ink(colors.background))
+        paint.draw_own(self.items, self.plan, self.states, focus, self.index_of(self.held), mut self.canvas)
+        if canvas.is_moving(self.canvas) {
+            self.moving = true
+            self.changed = true
+        }
+        return canvas.pixels(self.canvas)
+    }
+
     pub fn draw(mut self, colors: theme.Theme, mut painter: gpu.Painter) {
-        let focus = paint.Focus(index: self.index_of(self.focus), by_key: self.by_key, caret: self.caret_on and self.is_writing())
+        let focus = self.focus_now()
         paint.draw(self.items, self.plan, self.states, colors, focus, mut self.writer, mut painter)
     }
 
@@ -213,6 +343,8 @@ pub struct Screen {
                 self.mouse_inside = self.held != NOBODY
             }
             window.Event.Pressed(button) => {
+                // Whoever presses a button doesn't need its tip any more.
+                self.tip_since = -TIP_GOES
                 if button == 0 {
                     self.press(now, mut signals)
                 }
@@ -231,6 +363,7 @@ pub struct Screen {
             window.Event.Repaint => self.changed = true
             window.Event.Focus(has) => {
                 self.caret_on = has
+                self.is_active = has
                 self.changed = true
                 if not has {
                     self.held = NOBODY
@@ -251,6 +384,11 @@ pub struct Screen {
         self.by_key = false
         if index == NOBODY {
             self.focus = NOBODY
+            for i in 0..self.items.len() {
+                if self.items[i].drags_window and self.plan.visible(i).has(self.mouse_x, self.mouse_y) {
+                    self.drags_window = true
+                }
+            }
             return
         }
         self.held = self.items[index].id
@@ -346,8 +484,10 @@ pub struct Screen {
     }
 
     fn letter_at_mouse(mut self, index: int) -> int {
-        let x = self.mouse_x - self.plan.areas[index].x - paint.INPUT_INSIDE + self.states[index].offset
-        let rows = self.writer.rows(self.items[index].text, self.items[index].size, 0, 1000000.0)
+        let it = self.items[index].clone()
+        let rows = self.writer.rows(it.text, it.size, it.letters(0), it.spacing, 1000000.0)
+        let start = paint.text_start(it, self.plan.areas[index].width, canvas.full_width(rows[0]))
+        let x = self.mouse_x - self.plan.areas[index].x - start + self.states[index].offset
         for i in 0..rows[0].letters.len() {
             if x < rows[0].letters[i].x + rows[0].letters[i].width / 2.0 {
                 return i
@@ -561,13 +701,29 @@ pub struct Screen {
         self.changed = true
         self.states[index].caret = change.caret
         self.states[index].anchor = change.anchor
-        let rows = self.writer.rows(change.text(), self.items[index].size, 0, 1000000.0)
-        let caret = paint.caret_x(rows[0], change.caret)
-        let room = self.plan.areas[index].width - 2.0 * paint.INPUT_INSIDE
-        let end = paint.caret_x(rows[0], change.letters.len())
-        let least = (caret - room).max(0.0)
-        self.states[index].offset = self.states[index].offset.max(least).min(caret).min((end - room).max(0.0))
+        let it = self.items[index].clone()
+        let rows = self.writer.rows(change.text(), it.size, it.letters(0), it.spacing, 1000000.0)
+        let caret = canvas.caret_x(rows[0], change.caret)
+        let room = self.plan.areas[index].width - 2.0 * it.input_inside()
+        let end = canvas.full_width(rows[0]).ceil()
+        // In whole units, so that the letters keep their shape while they move.
+        let least = (caret.ceil() - room).max(0.0)
+        self.states[index].offset = self.states[index].offset.max(least).min(caret.floor()).min((end - room).max(0.0))
     }
+}
+
+// What a tip looks like.
+pub fn tip_picture(words: str, colors: theme.Theme, scale: float) -> canvas.Drawn {
+    let style = canvas.style("", 12.0).color(canvas.from_ink(colors.tip_text))
+    var c = canvas.canvas()
+    let width = ((c.text_width(words, style).ceil() + 16.0) * scale).ceil()
+    let height = (25.0 * scale).ceil()
+    let all = canvas.Bounds(x: 0.0, y: 0.0, width: width / scale, height: height / scale)
+    canvas.start(mut c, int(width), int(height), scale, 0.0, false, canvas.from_ink(colors.tip))
+    canvas.enter(mut c, all, all)
+    c.box(0.0, 0.0, c.width, c.height, canvas.surface(canvas.from_ink(colors.tip)).border(1.0, canvas.from_ink(colors.tip_line)))
+    c.text(words, 8.0, 17.0, style)
+    return canvas.Drawn(width: int(width), height: int(height), pixels: canvas.pixels(c).clone())
 }
 
 // Where the value of an item lies between its lowest and highest one; for a choice, the number of the option.
@@ -587,6 +743,7 @@ pub fn screen(width: float, height: float) -> Screen {
         plan: layout.plan(),
         states: List[paint.State](),
         writer: text.writer(),
+        canvas: canvas.canvas(),
         width: width,
         height: height,
         mouse_x: 0.0,
@@ -596,6 +753,7 @@ pub fn screen(width: float, height: float) -> Screen {
         focus: NOBODY,
         by_key: false,
         caret_on: true,
+        is_active: true,
         last_press: 0.0,
         last_x: 0.0,
         half: 0,
@@ -603,5 +761,8 @@ pub fn screen(width: float, height: float) -> Screen {
         moving: false,
         changed: true,
         copied: none,
+        drags_window: false,
+        tip_over: NOBODY,
+        tip_since: 0.0,
     )
 }

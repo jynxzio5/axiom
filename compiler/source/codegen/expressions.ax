@@ -208,6 +208,7 @@ fn write_here(mut g: generator.Generator, mut f: writer.Writer, value: program.V
                 list(mut g, mut f, value.parts, ty, out)
             }
         }
+        program.ValueKind.File(path) => file(mut g, mut f, path, ty, out)
         program.ValueKind.Clone => {
             let original = read(mut g, mut f, value.parts[0])
             helpers.copy(mut g, mut f, ty, original, out)
@@ -293,6 +294,20 @@ fn list(mut g: generator.Generator, mut f: writer.Writer, items: List[program.Va
         f.store_i64("{i + 1}", out, layout.LEN)
     }
     cleanup.release(mut f, owner)
+}
+
+// A list with the content of a file.
+fn file(mut g: generator.Generator, mut f: writer.Writer, path: str, ty: int, out: str) {
+    let content = g.embedded(path)
+    f.store_empty(mut g, ty, out)
+    if content.size == 0 {
+        return
+    }
+    let memory = f.allocate(mut g, "{content.size}")
+    f.copy_bytes(mut g, memory, content.symbol, "{content.size}")
+    f.line("store ptr {memory}, ptr {out}")
+    f.store_i64("{content.size}", out, layout.LEN)
+    f.store_i64("{content.size}", out, layout.CAP)
 }
 
 // An array with these items, or with zeros when there are none.

@@ -9,6 +9,8 @@ use codegen.layout
 use codegen.units
 use diagnostics.report
 use diagnostics.source
+use std.fs
+use std.unicode
 use syntax.ast
 
 // What the compiler writes for each type.
@@ -146,6 +148,7 @@ pub struct Generator {
     layouts: Map[int, layout.Layout]
     declared: Map[str, bool]
     fixed_texts: Map[str, str]
+    files_inside: Map[str, Embedded]
     names: Map[str, str]
     taken: Map[str, bool]
 
@@ -545,6 +548,26 @@ pub struct Generator {
         return name
     }
 
+    // The content of a file, which becomes a part of the program.
+    pub fn embedded(mut self, path: str) -> Embedded {
+        match self.files_inside.get(path) {
+            some(known) => return known.clone()
+            none => {}
+        }
+        let content = match fs.read_bytes(path) {
+            ok(bytes) => bytes
+            err(error) => {
+                self.problem("unknown-file", "{error}", "make sure that the compiler can read the file")
+                return Embedded(symbol: "", size: 0)
+            }
+        }
+        let name = self.hidden("file.{self.files_inside.len()}")
+        self.global(name, "private unnamed_addr constant [{content.len()} x i8] c\"{escaped_bytes(content)}\", align 1")
+        let found = Embedded(symbol: name, size: content.len())
+        self.files_inside.set(path.clone(), found.clone())
+        return found
+    }
+
     // A fixed text that ends with a zero, for messages.
     pub fn message(mut self, text: str) -> str {
         return self.fixed("{text}\0")
@@ -561,6 +584,12 @@ pub struct Generator {
         self.global_once(symbol, "private constant [16 x i8] zeroinitializer, align 16")
         return symbol
     }
+}
+
+// A file in the program: the name of its bytes, and how many there are.
+pub struct Embedded {
+    pub symbol: str
+    pub size: int
 }
 
 // How a C function is called with the rules of 64-bit Windows: a struct of 1, 2, 4 or 8 bytes travels as a number, a
@@ -585,6 +614,18 @@ pub fn hexadecimal(number: u64, count: int) -> str {
         digits.push(DIGITS[digit..digit + 1].clone())
     }
     return digits.join("")
+}
+
+// Bytes as LLVM reads them: a backslash and two digits for each.
+fn escaped_bytes(content: List[u8]) -> str {
+    let digits = DIGITS.bytes()
+    var text = List[u8].with_capacity(content.len() * 3)
+    for byte in content {
+        text.push(92)
+        text.push(digits[int(byte) / 16])
+        text.push(digits[int(byte) % 16])
+    }
+    return unicode.decode(text).unwrap_or("")
 }
 
 // A text as LLVM reads it.
@@ -651,6 +692,7 @@ pub fn new_generator(p: program.Program, known: types.Types, files: source.Files
         layouts: Map[int, layout.Layout](),
         declared: Map[str, bool](),
         fixed_texts: Map[str, str](),
+        files_inside: Map[str, Embedded](),
         names: Map[str, str](),
         taken: Map[str, bool](),
     )

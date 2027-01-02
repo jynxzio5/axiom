@@ -209,6 +209,7 @@ fix: replace 4:17-4:21 with `float(count)`
 | One file is one module, named by its path: `net/http.ax` is `net.http` | A name tells you which file to open. |
 | `use net.http`, then `http.get(...)`; no wildcards; `as` only when two names clash | Every outside name shows where it comes from. |
 | Everything is private unless marked `pub` | The public part of a module is always deliberate. |
+| `embed("logo.png")` is the content of a file as `List[u8]`. The path is a fixed text, starts in the folder of the source file, and is read when the program is built | Fonts and pictures travel inside the program, and a missing file is a message of the compiler instead of a surprise for the user. |
 | Top level holds only `use`, `const`, `static`, `extern`, types, functions and tests; programs start at `fn main()` | Nothing runs on import, so import order never matters. |
 
 ## Tests

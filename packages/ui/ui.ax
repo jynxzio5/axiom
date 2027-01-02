@@ -4,6 +4,8 @@
 //     fn update(mut app: Counter, message: Message, window: ui.Window[Message])      what a click changes
 //     ui.run("Counter", 320.0, 200.0, Counter(count: 0), view, update)
 
+use std.canvas
+use std.canvas.sheet
 use std.fs
 use std.thread
 use std.ui.gpu
@@ -83,6 +85,20 @@ pub struct View[M] {
         return view
     }
 
+    // The name of a font that `Frame.font` has added.
+    pub fn font(own self, name: str) -> View[M] {
+        var view = self
+        view.item.font = name.clone()
+        return view
+    }
+
+    // More room behind every letter.
+    pub fn spacing(own self, spacing: float) -> View[M] {
+        var view = self
+        view.item.spacing = spacing
+        return view
+    }
+
     // How round the corners are.
     pub fn radius(own self, radius: float) -> View[M] {
         var view = self
@@ -124,7 +140,7 @@ pub struct View[M] {
         return view
     }
 
-    // The room between the edge and the content.
+    // The room between the edge and the content, or the text of an input.
     pub fn padding(own self, padding: float) -> View[M] {
         var view = self
         view.item.padding = some(padding)
@@ -157,7 +173,44 @@ pub struct View[M] {
         return view
     }
 
-    // Where the things in a row or column stand.
+    // Where it is in a `stack`, from the top left corner.
+    pub fn at(own self, x: float, y: float) -> View[M] {
+        var view = self
+        view.item.x = x
+        view.item.y = y
+        return view
+    }
+
+    // Paints it instead of the library, see `std.canvas`. What is painted lies under everything the library draws.
+    pub fn paint(own self, own paint: fn(mut canvas.Canvas)) -> View[M] {
+        var view = self
+        view.item.paint = some(paint)
+        return view
+    }
+
+    // What stands next to the mouse when it stays there for a moment.
+    pub fn tip(own self, tip: str) -> View[M] {
+        var view = self
+        view.item.tip = tip.clone()
+        view.item.tip_picture = some(screen.tip_picture)
+        return view
+    }
+
+    // In a `stack`, the mouse doesn't reach what lies under it.
+    pub fn covers(own self) -> View[M] {
+        var view = self
+        view.item.covers = true
+        return view
+    }
+
+    // The user can move the window with it, as with a title bar.
+    pub fn drags_window(own self) -> View[M] {
+        var view = self
+        view.item.drags_window = true
+        return view
+    }
+
+    // Where the things in a row or column stand, or the text in an input.
     pub fn align(own self, align: Align) -> View[M] {
         var view = self
         view.item.align = match align {
@@ -269,6 +322,16 @@ pub fn column[M](own children: List[View[M]]) -> View[M] {
     return make(item.Kind.Column, "", Action.Nothing, children)
 }
 
+// Things at places of their own, which `at` names, each over the ones before it.
+pub fn stack[M](own children: List[View[M]]) -> View[M] {
+    return make(item.Kind.Stack, "", Action.Nothing, children)
+}
+
+// A picture that the program paints, see `std.canvas`. It needs a height, and is as wide as its column without a width.
+pub fn drawing[M](own paint: fn(mut canvas.Canvas)) -> View[M] {
+    return make(item.Kind.Drawing, "", Action[M].Nothing, List[View[M]]()).paint(paint)
+}
+
 // A column on a raised surface.
 pub fn card[M](own children: List[View[M]]) -> View[M] {
     return make(item.Kind.Card, "", Action.Nothing, children)
@@ -281,19 +344,44 @@ pub fn scroll[M](own children: List[View[M]]) -> View[M] {
 
 // What `update` can do besides changing the program's data.
 pub struct Window[M] {
+    // Seconds on the clock of the window, which never jumps. `Canvas.time` is on the same clock.
+    pub time: float
     mail: thread.Channel[M]
     events: thread.Channel[window.Event]
     started: thread.Shared[int]
     jobs: thread.Channel[Job]
+    timers: thread.Channel[Timer[M]]
+    wishes: thread.Channel[Wish]
 
     // Closes the window, and `run` returns.
     pub fn close(self) {
-        self.events.send(window.Event.Close)
+        self.want(Wish.Close)
     }
 
     // Puts a text on the clipboard.
     pub fn copy(self, text: str) {
-        self.events.send(window.Event.Copy(text.clone()))
+        self.want(Wish.Copy(text.clone()))
+    }
+
+    // Leaves only its button in the taskbar.
+    pub fn minimize(self) {
+        self.want(Wish.Minimize)
+    }
+
+    // Gives the window another size, and puts it in the middle of the screen.
+    pub fn resize(self, width: float, height: float) {
+        self.want(Wish.Resize(width, height))
+    }
+
+    fn want(self, own wish: Wish) {
+        self.wishes.send(wish)
+        self.events.send(window.Event.Wanted)
+    }
+
+    // Sends a message in so many seconds.
+    pub fn after(self, seconds: float, own message: M) {
+        self.timers.send(Timer[M](at: self.time + seconds, message: message))
+        self.events.send(window.Event.Wanted)
     }
 
     // Does something that takes time on another thread, while the window goes on. The result arrives in `update`.
@@ -312,11 +400,28 @@ pub struct Window[M] {
     }
 }
 
+// What a program wants from its window.
+enum Wish {
+    Close
+    Copy(str)
+    Minimize
+    Resize(float, float)
+}
+
+// A message that `after` sends at this time.
+struct Timer[M] {
+    at: float
+    message: M
+}
+
 // Work that `start` began.
 struct Job {
     number: int
     work: thread.Thread[Unit]
 }
+
+// A time that never comes.
+const FAR = 1000000000000.0
 
 // The program's data and the window that belongs to it.
 struct Session[A, M] {
@@ -328,13 +433,14 @@ struct Session[A, M] {
     actions: List[Action[M]]
     on_enter: List[Option[M]]
     jobs: List[Job]
+    timers: List[Timer[M]]
 
     // Asks the program again what the window shows.
     fn refresh(mut self) {
         let view = self.view
         // Everything lies in one that scrolls, so that nothing is out of reach in a small window.
         var all = scroll([view(self.app)])
-        if all.children[0].item.padding == none {
+        if all.children[0].item.padding == none and all.children[0].item.kind != item.Kind.Stack {
             all.children[0].item.padding = some(24.0)
         }
         all.children[0].item.grows = true
@@ -348,11 +454,56 @@ struct Session[A, M] {
     fn tell(mut self, message: M) {
         let update = self.update
         update(mut self.app, message, self.window)
+        for timer in self.window.timers.waiting() {
+            self.timers.push(timer)
+        }
+    }
+
+    // When something happens next without the user.
+    fn next_change(self) -> Option[float] {
+        let tip = self.screen.next_tip().unwrap_or(FAR)
+        let timer = self.next_timer().unwrap_or(FAR)
+        if tip.min(timer) == FAR {
+            return none
+        }
+        return some(tip.min(timer))
+    }
+
+    // When the next message of `after` has to be sent.
+    fn next_timer(self) -> Option[float] {
+        if self.timers.len() == 0 {
+            return none
+        }
+        var next = self.timers[0].at
+        for timer in self.timers {
+            next = next.min(timer.at)
+        }
+        return some(next)
+    }
+
+    // Moves everything on to this moment.
+    fn advance(mut self, now: float) {
+        self.window.time = now
+        while true {
+            let next = self.next_timer().unwrap_or(now + 1.0)
+            if next > now {
+                break
+            }
+            for i in 0..self.timers.len() {
+                if self.timers[i].at == next {
+                    let timer = self.timers.remove(i)
+                    self.tell(timer.message)
+                    break
+                }
+            }
+            self.refresh()
+        }
+        self.screen.advance(now)
     }
 
     // Passes on what the user did. Each event sees what the one before has changed.
-    fn handle(mut self, event: window.Event, now: float) {
-        self.answer(self.screen.handle(event, now))
+    fn handle(mut self, event: window.Event) {
+        self.answer(self.screen.handle(event, self.window.time))
     }
 
     fn answer(mut self, signals: List[screen.Signal]) {
@@ -448,29 +599,128 @@ fn flatten[M](view: View[M], id: int, mut items: List[item.Item], mut actions: L
     items[index].end = items.len()
 }
 
-fn session[A, M](width: float, height: float, own app: A, own view: fn(A) -> View[M], own update: fn(mut A, M, Window[M])) -> Session[A, M] {
-    let window = Window[M](mail: thread.Channel[M](), events: thread.Channel[window.Event](), started: thread.Shared(0), jobs: thread.Channel[Job]())
-    var new = Session[A, M](app: app, view: view, update: update, window: window, screen: screen.screen(width, height), actions: List[Action[M]](), on_enter: List[Option[M]](), jobs: List[Job]())
+fn session[A, M](frame: Frame, own app: A, own view: fn(A) -> View[M], own update: fn(mut A, M, Window[M])) -> Session[A, M] {
+    let window = Window[M](
+        time: 0.0,
+        mail: thread.Channel[M](),
+        events: thread.Channel[window.Event](),
+        started: thread.Shared(0),
+        jobs: thread.Channel[Job](),
+        timers: thread.Channel[Timer[M]](),
+        wishes: thread.Channel[Wish](),
+    )
+    var new = Session[A, M](
+        app: app,
+        view: view,
+        update: update,
+        window: window,
+        screen: screen.screen(frame.width, frame.height),
+        actions: List[Action[M]](),
+        on_enter: List[Option[M]](),
+        jobs: List[Job](),
+        timers: List[Timer[M]](),
+    )
+    for font in frame.fonts {
+        new.screen.add_font(font.name, font.data)
+    }
+    for picture in frame.pictures {
+        new.screen.add_picture(picture.name, picture.content.clone())
+    }
     new.refresh()
     return new
 }
 
+// The window of a program, for more than its title and size: `ui.run_frame(ui.frame("Notes", 400.0, 300.0), ...)`.
+pub struct Frame {
+    title: str
+    width: float
+    height: float
+    has_border: bool
+    icon_file: List[u8]
+    fonts: List[Named]
+    pictures: List[Picture]
+
+    // Only the content, without a title bar: the program has to draw its own buttons, and something to move the
+    // window with, see `View.drags_window`.
+    pub fn borderless(own self) -> Frame {
+        var frame = self
+        frame.has_border = false
+        return frame
+    }
+
+    // The content of an `.ico` file.
+    pub fn icon(own self, own data: List[u8]) -> Frame {
+        var frame = self
+        frame.icon_file = data
+        return frame
+    }
+
+    // A font of the program, for `View.font` and `canvas.style`: the content of a `.ttf` file.
+    pub fn font(own self, name: str, own data: List[u8]) -> Frame {
+        var frame = self
+        frame.fonts.push(Named(name: name.clone(), data: data))
+        return frame
+    }
+
+    // A picture for `Canvas.picture`: the content of a `.png` file.
+    pub fn picture(own self, name: str, own data: List[u8]) -> Frame {
+        var frame = self
+        frame.pictures.push(Picture(name: name.clone(), content: canvas.read_picture(name, data)))
+        return frame
+    }
+}
+
+struct Named {
+    name: str
+    data: List[u8]
+}
+
+struct Picture {
+    name: str
+    content: sheet.Sheet
+}
+
+pub fn frame(title: str, width: float, height: float) -> Frame {
+    return Frame(title: title.clone(), width: width, height: height, has_border: true, icon_file: List[u8](), fonts: List[Named](), pictures: List[Picture]())
+}
+
 // Opens a window and runs the program until the user closes it. Returns what the program's data is then.
 pub fn run[A, M](title: str, width: float, height: float, own app: A, own view: fn(A) -> View[M], own update: fn(mut A, M, Window[M])) -> A {
-    let open = window.open(title, width, height, true)
-    var program = session(width, height, app, view, update)
+    return run_frame(frame(title, width, height), app, view, update)
+}
+
+pub fn run_frame[A, M](frame: Frame, own app: A, own view: fn(A) -> View[M], own update: fn(mut A, M, Window[M])) -> A {
+    let open = window.open(window.Look(title: frame.title.clone(), width: frame.width, height: frame.height, has_border: frame.has_border, is_visible: true, icon: frame.icon_file.clone()))
+    var program = session(frame, app, view, update)
     program.window.events = open.events.clone()
     var painter = gpu.painter()
     var colors = look(open)
     var scale = open.scale()
     var ticking = false
     var shown = false
+    var resizing = false
     var cursor = window.Cursor.Arrow
+    var tip = ""
     while true {
+        program.advance(window.now())
+        for wish in program.window.wishes.waiting() {
+            match wish {
+                Wish.Close => {
+                    // Work that `start` began may still need a while.
+                    open.hide()
+                    return program.app.clone()
+                }
+                Wish.Copy(text) => open.copy_text(text)
+                Wish.Minimize => open.minimize()
+                Wish.Resize(width, height) => {
+                    // Nothing is drawn until the window has its new size.
+                    resizing = true
+                    open.resize(int((width * scale).round()), int((height * scale).round()))
+                }
+            }
+        }
         let size = open.size()
-        let now = window.now()
-        program.screen.advance(now)
-        if program.screen.changed and size.x > 0 and size.y > 0 {
+        if program.screen.changed and not resizing and size.x > 0 and size.y > 0 {
             paint(mut program.screen, mut painter, colors, int(size.x), int(size.y), scale)
             open.present()
         }
@@ -482,6 +732,17 @@ pub fn run[A, M](title: str, width: float, height: float, own app: A, own view: 
             cursor = program.screen.cursor()
             open.set_cursor(cursor)
         }
+        if program.screen.tip() != tip {
+            tip = program.screen.tip()
+            if tip == "" {
+                open.hide_tip()
+            } else {
+                match program.screen.tip_drawn(colors, scale) {
+                    some(picture) => open.show_tip(picture.pixels, picture.width, picture.height)
+                    none => {}
+                }
+            }
+        }
         if ticking != program.screen.is_writing() {
             ticking = not ticking
             open.set_clock(match ticking {
@@ -490,16 +751,17 @@ pub fn run[A, M](title: str, width: float, height: float, own app: A, own view: 
             })
         }
         var events = open.events.waiting()
-        if events.len() == 0 and not program.screen.moving {
-            match open.events.receive() {
-                some(event) => events.push(event)
-                none => return program.app.clone()
+        if events.len() == 0 and (resizing or not program.screen.moving) {
+            match wait(open.events, program.next_change()) {
+                thread.Arrival.Message(event) => events.push(event)
+                thread.Arrival.TimedOut => {}
+                thread.Arrival.Closed => return program.app.clone()
             }
         }
         for event in events {
+            program.window.time = window.now()
             match event {
                 window.Event.Close => {
-                    // Work that `start` began may still need a while.
                     open.hide()
                     return program.app.clone()
                 }
@@ -508,10 +770,15 @@ pub fn run[A, M](title: str, width: float, height: float, own app: A, own view: 
                     program.screen.height = float(y) / scale
                     program.screen.arrange()
                     if x > 0 and y > 0 {
+                        program.screen.advance(program.window.time)
                         paint(mut program.screen, mut painter, colors, x, y, scale)
                         open.present()
                     }
                     open.resized()
+                }
+                window.Event.Placed => {
+                    resizing = false
+                    program.screen.changed = true
                 }
                 window.Event.Scaled(factor) => {
                     scale = factor
@@ -524,8 +791,8 @@ pub fn run[A, M](title: str, width: float, height: float, own app: A, own view: 
                     colors = look(open)
                     program.screen.changed = true
                 }
-                window.Event.Moved(x, y) => program.handle(window.Event.Moved(x / scale, y / scale), window.now())
-                window.Event.Copy(text) => open.copy_text(text)
+                window.Event.Moved(x, y) => program.handle(window.Event.Moved(x / scale, y / scale))
+                window.Event.Wanted => {}
                 window.Event.Done(number) => {
                     program.forget(number)
                     program.read_mail()
@@ -536,17 +803,33 @@ pub fn run[A, M](title: str, width: float, height: float, own app: A, own view: 
                         program.screen.insert(open.copied_text(), mut signals)
                         program.answer(signals)
                     } else {
-                        program.handle(event, window.now())
+                        program.handle(event)
                     }
                 }
-                _ => program.handle(event, window.now())
+                _ => program.handle(event)
             }
             match program.screen.copied {
                 some(text) => open.copy_text(text)
                 none => {}
             }
             program.screen.copied = none
+            if program.screen.drags_window {
+                program.screen.drags_window = false
+                open.drag()
+            }
         }
+    }
+}
+
+// Waits for the next event, but not longer than until this time.
+fn wait(events: thread.Channel[window.Event], end: Option[float]) -> thread.Arrival[window.Event] {
+    match end {
+        some(time) => return events.receive_within(int(((time - window.now()) * 1000.0).ceil()))
+        none => {}
+    }
+    return match events.receive() {
+        some(event) => thread.Arrival.Message(event)
+        none => thread.Arrival.Closed
     }
 }
 
@@ -566,6 +849,9 @@ fn paint(mut screen: screen.Screen, mut painter: gpu.Painter, colors: theme.Them
     // A second try, when the sheet with the letters was full.
     for _ in 0..2 {
         painter.start(width, height, scale)
+        if screen.has_painted() {
+            painter.put_under(screen.paint(colors, width, height, scale))
+        }
         screen.draw(colors, mut painter)
         if painter.finish(colors.background) {
             return
@@ -576,6 +862,8 @@ fn paint(mut screen: screen.Screen, mut painter: gpu.Painter, colors: theme.Them
 // A window that nobody sees, for trying out a program without clicking.
 pub struct Test[A, M] {
     session: Session[A, M]
+    // How many pixels one unit of the layout has in `save_picture`: 2 as on a good screen, if nothing else is set.
+    pub scale: float
 
     // The program's data as it is now.
     pub fn app(self) -> A from self {
@@ -592,19 +880,20 @@ pub struct Test[A, M] {
             if items[i].kind == item.Kind.Choice {
                 for option in 0..items[i].options.len() {
                     if items[i].options[option] == text {
-                        self.session.answer([screen.Signal.Pick(i, option)])
+                        self.answer([screen.Signal.Pick(i, option)])
                         return
                     }
                 }
             } else if items[i].kind == item.Kind.Input and (items[i].text == text or items[i].hint == text) {
                 self.session.screen.take_focus(i)
+                self.session.advance(self.session.window.time)
                 return
             } else if items[i].text == text and items[i].is_active() {
                 let signal = match items[i].kind {
                     item.Kind.Button => screen.Signal.Press(i)
                     _ => screen.Signal.Turn(i, items[i].value < 0.5)
                 }
-                self.session.answer([signal])
+                self.answer([signal])
                 return
             }
         }
@@ -619,7 +908,7 @@ pub struct Test[A, M] {
         self.key(window.Key.SelectAll)
         var signals = List[screen.Signal]()
         self.session.screen.insert(text, mut signals)
-        self.session.answer(signals)
+        self.answer(signals)
     }
 
     // Presses Enter.
@@ -628,7 +917,61 @@ pub struct Test[A, M] {
     }
 
     fn key(mut self, key: window.Key) {
-        self.session.handle(window.Event.Key(key, false, false), window.now())
+        self.handle(window.Event.Key(key, false, false))
+    }
+
+    // Puts the mouse at this place in the window.
+    pub fn move_to(mut self, x: float, y: float) {
+        self.handle(window.Event.Moved(x, y))
+    }
+
+    // Holds the button of the mouse down, until `release`.
+    pub fn press(mut self) {
+        self.handle(window.Event.Pressed(0))
+    }
+
+    pub fn release(mut self) {
+        self.handle(window.Event.Released(0))
+    }
+
+    // Lets this much time pass on the clock of the window, without waiting for it. The clock starts at 0.
+    pub fn wait_for(mut self, seconds: float) {
+        let end = self.session.window.time + seconds
+        while true {
+            let next = self.session.next_timer().unwrap_or(end)
+            if next >= end {
+                break
+            }
+            self.session.advance(next)
+            self.grant()
+        }
+        self.session.advance(end)
+        self.grant()
+    }
+
+    fn handle(mut self, event: window.Event) {
+        self.session.handle(event)
+        self.session.advance(self.session.window.time)
+        self.grant()
+    }
+
+    fn answer(mut self, signals: List[screen.Signal]) {
+        self.session.answer(signals)
+        self.grant()
+    }
+
+    // Does what the program wants from its window, as far as it can be seen in a picture.
+    fn grant(mut self) {
+        for wish in self.session.window.wishes.waiting() {
+            match wish {
+                Wish.Resize(width, height) => {
+                    self.session.screen.width = width
+                    self.session.screen.height = height
+                    self.session.screen.arrange()
+                }
+                _ => {}
+            }
+        }
     }
 
     // Waits until everything that `window.start` began has arrived.
@@ -636,6 +979,12 @@ pub struct Test[A, M] {
         // Freeing them waits for them.
         self.session.window.jobs.waiting()
         self.session.read_mail()
+        self.grant()
+    }
+
+    // The tip next to the mouse, or nothing.
+    pub fn tip(self) -> str {
+        return self.session.screen.tip()
     }
 
     // All texts in the window, from top to bottom.
@@ -654,19 +1003,18 @@ pub struct Test[A, M] {
 
     // Draws the window into a PNG file, dark or light.
     pub fn save_picture(mut self, path: str, dark: bool) -> Result[Unit, fs.Error] {
-        let width = int(self.session.screen.width)
-        let height = int(self.session.screen.height)
-        let open = window.open("", 64.0, 64.0, false)
+        let width = int((self.session.screen.width * self.scale).round())
+        let height = int((self.session.screen.height * self.scale).round())
+        let open = window.open(window.Look(title: "", width: 64.0, height: 64.0, has_border: true, is_visible: false, icon: List[u8]()))
         var painter = gpu.painter()
-        // Twice as sharp, as on a good screen.
-        painter.draw_hidden(width * 2, height * 2)
+        painter.draw_hidden(width, height)
         let colors = match dark {
             true => theme.dark()
             false => theme.light()
         }
         self.session.screen.settle()
-        paint(mut self.session.screen, mut painter, colors, width * 2, height * 2, 2.0)
-        return fs.write_bytes(path, png.encode(painter.pixels(), width * 2, height * 2))
+        paint(mut self.session.screen, mut painter, colors, width, height, self.scale)
+        return fs.write_bytes(path, png.encode(painter.pixels(), width, height))
     }
 }
 
@@ -689,5 +1037,10 @@ fn clickable(items: List[item.Item]) -> List[str] {
 
 // Starts a program for a test, with the same arguments as `run` but without a title.
 pub fn test[A, M](width: float, height: float, own app: A, own view: fn(A) -> View[M], own update: fn(mut A, M, Window[M])) -> Test[A, M] {
-    return Test[A, M](session: session(width, height, app, view, update))
+    return test_frame(frame("", width, height), app, view, update)
+}
+
+// The same for a program that starts with `run_frame`.
+pub fn test_frame[A, M](frame: Frame, own app: A, own view: fn(A) -> View[M], own update: fn(mut A, M, Window[M])) -> Test[A, M] {
+    return Test[A, M](session: session(frame, app, view, update), scale: 2.0)
 }
