@@ -1,0 +1,228 @@
+error[constant] arrays.ax:6:16-6:21
+const CIRCLE = CIRCLE
+               ^^^^^^
+wrong: the value of `CIRCLE` depends on itself
+fix: give it a value that doesn't use it
+
+error[type-mismatch] arrays.ax:10:8-10:16
+    b: Array[u8]
+       ^^^^^^^^^
+wrong: `Array` takes the type of its items and their number, found 1 type argument
+fix: write it like `Array[u8, 16]`, or use a `List` when the number can change
+
+error[type-mismatch] arrays.ax:11:18
+    c: Array[u8, 0]
+                 ^
+wrong: an array has at least 1 item, not 0
+fix: write the number of items it should have, or use a `List`
+
+error[type-mismatch] arrays.ax:12:18-12:21
+    d: Array[u8, NONE]
+                 ^^^^
+wrong: an array has at least 1 item, not 0
+fix: write the number of items it should have, or use a `List`
+
+error[constant] arrays.ax:13:18-13:21
+    e: Array[u8, FACT]
+                 ^^^^
+wrong: the value of `FACT` isn't known yet where types are put together
+fix: write the number itself, or use a constant made of whole numbers and operators
+
+error[type-mismatch] arrays.ax:14:14-14:16
+    f: Array[str, 4]
+             ^^^
+wrong: an `Array` holds only plain data: numbers, `bool`, pointers, and structs and enums of them
+fix: use a `List[str]` here
+
+error[type-mismatch] arrays.ax:15:18-15:24
+    g: Array[u8, 2000000]
+                 ^^^^^^^
+wrong: an array with 2000000 items is too much for the stack
+fix: use a `List`, and `.zeroed(count)` on its type to create it, such as `List[u8].zeroed(2000000)`
+
+error[type-mismatch] arrays.ax:16:14-16:29
+    h: Array[Array[int, 2000], 2000]
+             ^^^^^^^^^^^^^^^^
+wrong: this array has 4000000 items, which is too much for the stack
+fix: use a `List[Array[int, 2000]]`, and `List[Array[int, 2000]].zeroed(count)` to create it
+
+error[type-mismatch] arrays.ax:17:19-17:25
+    i: Array[int, MISSING]
+                  ^^^^^^^
+wrong: `MISSING` is no length for an array
+fix: write a number, such as `16`, or the name of a constant
+
+error[constant] arrays.ax:18:18-18:26
+    j: Array[u8, FROM_TYPE]
+                 ^^^^^^^^^
+wrong: the value of `FROM_TYPE` isn't known yet where types are put together
+fix: write the number itself, or use a constant made of whole numbers and operators
+
+error[recursive-type] arrays.ax:19:5
+    k: Array[Holder, 2]
+    ^
+wrong: `Holder` contains itself, so it would be endlessly large
+fix: keep the values in a `Pool[Holder]` and link them with `Id[Holder]`, or use a `List[Holder]` for children
+
+error[type-mismatch] arrays.ax:20:13
+    l: List[4]
+            ^
+wrong: a number is not a type
+fix: write a type here; only an `Array[T, n]` has a number, and it stands last
+
+error[type-mismatch] arrays.ax:21:18-21:20
+    m: Array[u8, str]
+                 ^^^
+wrong: `str` is no length for an array
+fix: write a number, such as `16`, or the name of a constant
+
+error[c-type] arrays.ax:26:12-26:26
+    names: Array[Plain, 2]
+           ^^^^^^^^^^^^^^^
+wrong: C has no type like `Array[Plain, 2]`
+fix: declare `Plain` as `extern struct`
+
+error[c-type] arrays.ax:39:19-39:30
+    fn take(data: Array[u8, 4])
+                  ^^^^^^^^^^^^
+wrong: C has no type like `Array[u8, 4]`
+fix: C gets the address of an array: use `Ptr[u8]` and pass the array's `.ptr()`
+
+error[type-mismatch] arrays.ax:42:25
+fn any[N](a: Array[int, N]) {
+                        ^
+wrong: the length of an array can't be a type parameter
+fix: write a number or a constant; a function for any length takes a `List[T]`, and is called with `array[0..array.len()]`
+
+error[type-mismatch] arrays.ax:45:21
+fn many[T](a: Array[T, 4]) {
+                    ^
+wrong: an `Array` holds only plain data: numbers, `bool`, pointers, and structs and enums of them
+fix: use a `List[T]` here
+
+error[type-mismatch] arrays.ax:57:13-57:19
+    print("{p.sizes[0..2]}")
+            ^^^^^^^
+wrong: the items of this array stand at any address in a `packed` struct, where a list can't look at them
+fix: make a copy with `let copy = p.sizes` and take the part from that
+
+error[not-changeable] arrays.ax:62:5-62:8
+    a[0] = 1
+    ^^^^
+wrong: `a` can't be changed, it is declared with `let`
+fix: replace 61:5-61:7 with `var`
+
+error[unknown-name] arrays.ax:63:7-63:10
+    a.push(3)
+      ^^^^
+wrong: an `Array[int, 4]` has no method `push`
+fix: use one of its methods: len, ptr, copy_from
+
+error[arguments] arrays.ax:64:13-64:37
+    let b = Array[int, 4](1, 2, 3, 4)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: an array is made from its items, or from nothing for zeros
+fix: write all items in brackets, `Array[int, 4]([a, b])`, or fill `Array[int, 4]()` with `.copy_from(0, list, 0, list.len())`
+
+error[type-mismatch] arrays.ax:65:27-65:35
+    let c = Array[int, 4]([1, 2, 3])
+                          ^^^^^^^^^
+wrong: an `Array[int, 4]` has 4 items, found 3
+fix: write all 4, or start with `Array[int, 4]()` and set those that aren't 0
+
+error[type-mismatch] arrays.ax:66:13-66:17
+    let d = Array()
+            ^^^^^
+wrong: nothing here says what the `Array` holds and how much
+fix: write both, such as `Array[u8, 16]()`
+
+error[type-mismatch] arrays.ax:68:10
+    four(f)
+         ^
+wrong: expected an `Array[int, 4]`, found a `List[int]`
+fix: start with `var array = Array[int, 4]()`, copy the items with `array.copy_from(0, f, 0, 4)` and use `array` here
+
+error[type-mismatch] arrays.ax:69:10-69:15
+    four([1, 2])
+         ^^^^^^
+wrong: an `Array[int, 4]` has 4 items, found 2
+fix: write all 4, or start with `Array[int, 4]()` and set those that aren't 0
+
+error[one-form] arrays.ax:70:10-70:11
+    four([])
+         ^^
+wrong: an empty list is written with its type
+fix: replace 70:10-70:11 with `Array[int, 4]()`
+
+error[type-mismatch] arrays.ax:71:20-71:22
+    four([1, 2, 3, "x"])
+                   ^^^
+wrong: expected an `int`, found a `str`
+fix: use a value of type `int` here
+
+error[type-mismatch] arrays.ax:72:9
+    all(a)
+        ^
+wrong: expected a `List[int]`, found an `Array[int, 4]`
+fix: replace 72:9 with `a[0..4]`
+
+error[type-mismatch] arrays.ax:73:13-73:18
+    print("{a == f} {a["x"]} {a.length} {a.size()}")
+            ^^^^^^
+wrong: `==` needs two values of the same type, but `a` is Array[int, 4] and `f` is List[int]
+fix: compare or calculate two values of type `Array[int, 4]`, or two of type `List[int]`
+
+error[type-mismatch] arrays.ax:73:24-73:26
+    print("{a == f} {a["x"]} {a.length} {a.size()}")
+                       ^^^
+wrong: expected an `int`, found a `str`
+fix: use a value of type `int` here
+
+error[unknown-name] arrays.ax:73:33-73:38
+    print("{a == f} {a["x"]} {a.length} {a.size()}")
+                                ^^^^^^
+wrong: an `Array[int, 4]` has no field `length`
+fix: replace 73:33-73:38 with `len()`
+
+error[unknown-name] arrays.ax:73:44-73:47
+    print("{a == f} {a["x"]} {a.length} {a.size()}")
+                                           ^^^^
+wrong: an `Array[int, 4]` has no method `size`
+fix: replace 73:44-73:47 with `len`
+
+error[one-form] arrays.ax:74:14-74:16
+    for x in own a {
+             ^^^
+wrong: the items of an array are copied, `own` means nothing here
+fix: delete 74:14-74:16
+
+error[type-mismatch] arrays.ax:76:13-76:31
+    let g = Array[Ptr[u8], 2]()
+            ^^^^^^^^^^^^^^^^^^^
+wrong: bytes that are all 0 are no `Ptr[u8]`
+fix: write all items: `Array[Ptr[u8], 2]([a, b])`
+
+error[type-mismatch] arrays.ax:77:24-77:37
+    let h = Guid(data: Array[u8, 5](), names: f)
+                       ^^^^^^^^^^^^^^
+wrong: expected an `Array[u8, 4]`, found an `Array[u8, 5]`
+fix: use a value of type `Array[u8, 4]` here
+
+error[type-mismatch] arrays.ax:77:47
+    let h = Guid(data: Array[u8, 5](), names: f)
+                                              ^
+wrong: expected an `Array[Plain, 2]`, found a `List[int]`
+fix: start with `var array = Array[Plain, 2]()`, copy the items with `array.copy_from(0, f, 0, 2)` and use `array` here
+
+error[type-mismatch] arrays.ax:78:13-78:31
+    let i = Array[int, a.len()]()
+            ^^^^^^^^^^^^^^^^^^^
+wrong: the length of an array has to be known before the program runs
+fix: write `Array[u8, 16]()` with a number or the name of a constant; where only the program knows the number, use `List[u8].zeroed(count)`
+
+error[type-mismatch] arrays.ax:79:13-79:26
+    let j = Array[int, -1]()
+            ^^^^^^^^^^^^^^
+wrong: the length of an array has to be known before the program runs
+fix: write `Array[u8, 16]()` with a number or the name of a constant; where only the program knows the number, use `List[u8].zeroed(count)`
+

@@ -64,7 +64,6 @@ fn own_declaration(word: str) -> str {
         "protocol" => "interface"
         "public" => "pub"
         "export" => "pub"
-        "static" => "const"
         _ => ""
     }
 }
@@ -116,6 +115,12 @@ pub fn foreign_statement(mut p: parser.Parser, start: source.Span) -> Option[Res
     if p.peek() != token.Kind.Name {
         return none
     }
+    if p.is_name("test") and p.peek_at(1) == token.Kind.Text {
+        return some(err(p.fail(report.words("syntax", start, "a test stands outside of functions", "move it behind the `}}` of this function"))))
+    }
+    if p.is_name("assert") and starts_condition(p.peek_at(1)) {
+        return some(bare_assert(mut p, start))
+    }
     match p.peek_at(1) {
         token.Kind.OpenBrace => {}
         token.Kind.Name => {}
@@ -133,6 +138,28 @@ pub fn foreign_statement(mut p: parser.Parser, start: source.Span) -> Option[Res
         return none
     }
     return some(err(p.fail(report.change("syntax", start, "Axiom has no `{word}`; it is written `{right}`", start, right.clone()))))
+}
+
+fn starts_condition(kind: token.Kind) -> bool {
+    return match kind {
+        token.Kind.Name => true
+        token.Kind.Not => true
+        token.Kind.Int => true
+        token.Kind.Text => true
+        token.Kind.True => true
+        token.Kind.False => true
+        _ => false
+    }
+}
+
+// `assert a == b`
+fn bare_assert(mut p: parser.Parser, start: source.Span) -> Result[ast.StmtKind, parser.Failed] {
+    let word = p.advance()
+    let condition = expressions.read(mut p)?
+    let span = word.to(condition.span)
+    p.error(report.change("syntax", span, "the condition of `assert` stands in parentheses", span, "assert({p.text(condition.span)})"))
+    let callee = ast.Expr(kind: ast.ExprKind.Name("assert"), span: word)
+    return ok(ast.StmtKind.Expr(ast.Expr(kind: ast.ExprKind.Call([callee], [plain_arg(condition)]), span: span)))
 }
 
 // `if let` and `while let`
@@ -275,6 +302,14 @@ fn contains(mut p: parser.Parser, own value: ast.Expr, negated: bool) -> Result[
         return ok(Suffix.Changed(ast.Expr(kind: ast.ExprKind.Not([call]), span: span)))
     }
     return ok(Suffix.Changed(call))
+}
+
+// `[0; 16]`, seen at the `;`.
+pub fn no_repeated_item(mut p: parser.Parser, start: source.Span) -> parser.Failed {
+    p.advance()
+    let count = p.word().clone()
+    let fix = "write `Array[int, {count}]()` for {count} zeros that lie in the variable itself, `List[int].zeroed({count})` for a list, and fill in other values with a `for` loop"
+    return p.fail(report.words("syntax", start, "no list is made by repeating an item", fix))
 }
 
 // `{"a": 1}` and `["a": 1]`

@@ -65,6 +65,45 @@ pub fn ax_show_bytes(mut out: raw.Row, bytes: Ptr[u8], len: int) {
     rows.add(mut out, bytes.address(), len)
 }
 
+const QUOTE = u8(34)
+const BACKSLASH = u8(92)
+const HEXADECIMAL = "0123456789ABCDEF"
+
+// The text as it is written in Axiom, with quotes around it.
+pub fn ax_show_quoted(mut out: raw.Row, text: raw.Row) {
+    memory.check_text(text.items, text.len)
+    rows.add_byte(mut out, QUOTE)
+    for i in 0..text.len {
+        let byte = raw.byte(text.items + u64(i))
+        if byte == QUOTE or byte == BACKSLASH {
+            rows.add_byte(mut out, BACKSLASH)
+            rows.add_byte(mut out, byte)
+        } else if byte == 123 or byte == 125 {
+            // `{` and `}` stand twice.
+            rows.add_byte(mut out, byte)
+            rows.add_byte(mut out, byte)
+        } else if byte == 10 {
+            rows.add_text(mut out, "\\n")
+        } else if byte == 13 {
+            rows.add_text(mut out, "\\r")
+        } else if byte == 9 {
+            rows.add_text(mut out, "\\t")
+        } else if byte < 32 or byte == 127 {
+            rows.add_text(mut out, "\\u{{")
+            add_digit(mut out, byte / 16)
+            add_digit(mut out, byte % 16)
+            rows.add_text(mut out, "}}")
+        } else {
+            rows.add_byte(mut out, byte)
+        }
+    }
+    rows.add_byte(mut out, QUOTE)
+}
+
+fn add_digit(mut out: raw.Row, digit: u8) {
+    rows.add_byte(mut out, raw.byte(raw.row(HEXADECIMAL).items + u64(digit)))
+}
+
 pub fn ax_show_int(mut out: raw.Row, value: int) {
     if value < 0 {
         add_number(mut out, 0 - u64(value), true)

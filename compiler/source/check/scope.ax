@@ -42,6 +42,8 @@ pub struct Scope {
     pub to_threads: bool
     // The body belongs to a closure that runs on another thread.
     pub on_thread: bool
+    // The body of a `test`, or a closure in it: here `assert` can stand.
+    pub in_test: bool
 
     // The variable with this name, or -1.
     pub fn find(self, name: str) -> int {
@@ -92,6 +94,7 @@ pub fn new_scope(module: int, own generics: List[types.Generic], result: int, re
         used: Map[int, source.Span](),
         to_threads: false,
         on_thread: false,
+        in_test: false,
     )
 }
 

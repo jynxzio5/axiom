@@ -1,0 +1,35 @@
+// axiom build --freestanding --entry Start panic.ax
+// The message of a bug ends with a zero, also when the program wrote it.
+extern "kernel32" {
+    fn GetStdHandle(number: i32) -> u64
+    fn WriteFile(file: u64, bytes: Ptr[u8], count: u32, mut written: u32, overlapped: u64) -> i32
+    fn ExitProcess(code: u32) -> Never
+}
+
+fn write(text: Ptr[u8]) {
+    var len = 0
+    while unsafe text.offset(len).read() != 0 {
+        len += 1
+    }
+    var written = u32(0)
+    unsafe WriteFile(unsafe GetStdHandle(-11), text, u32(len), mut written, 0)
+    unsafe WriteFile(unsafe GetStdHandle(-11), "\n".ptr(), 1, mut written, 0)
+}
+
+pub extern fn axiom_trap(message: Ptr[u8], place: Ptr[u8]) -> Never {
+    write(place)
+    write(message)
+    unsafe ExitProcess(101)
+}
+
+fn small(n: int) -> int {
+    if n > 2 {
+        panic("too big")
+    }
+    return n
+}
+
+pub extern fn Start() -> i32 {
+    let numbers = Array[int, 2]([1, 2])
+    return i32(small(numbers[1] + 1))
+}

@@ -37,6 +37,8 @@ pub struct Lexer {
     pub errors: List[report.Message]
     // How many texts are around the current place.
     level: int
+    // Whether the last open bracket is a `[`.
+    in_brackets: bool
 
     // Whether the whole file was read.
     pub fn is_complete(self) -> bool {
@@ -168,6 +170,7 @@ pub struct Lexer {
                     none => {}
                 }
             } else {
+                self.in_brackets = open.len() > 0 and open[open.len() - 1] == token.Kind.OpenBracket
                 match self.sign(mut content) {
                     some(found) => kind = found
                     none => continue
@@ -234,7 +237,13 @@ pub struct Lexer {
                 self.error(report.change("unknown-sign", span, "Axiom has no `!`; it is written `not`", span, "not "))
                 return some(token.Kind.Not)
             }
-            ";" => self.error(report.change("unknown-sign", span, "Axiom has no `;`; a line break ends a statement", span, ""))
+            ";" => {
+                // The parser knows what `[u8; 16]` should have been.
+                if self.in_brackets {
+                    return some(token.Kind.Semicolon)
+                }
+                self.error(report.change("unknown-sign", span, "Axiom has no `;`; a line break ends a statement", span, ""))
+            }
             "#" => {
                 self.error(report.change("comment", span, "a comment starts with `//`", span, "//"))
                 self.skip_line()
@@ -670,7 +679,7 @@ pub fn read(files: source.Files, file: int) -> Lexer {
     let text = files.files[file].text.clone()
     let bytes = files.files[file].bytes.clone()
     let size = bytes.len()
-    var lexer = Lexer(text: text, bytes: bytes, file: file, at: 0, end: size, streams: [List[token.Token]()], errors: List[report.Message](), level: 0)
+    var lexer = Lexer(text: text, bytes: bytes, file: file, at: 0, end: size, streams: [List[token.Token]()], errors: List[report.Message](), level: 0, in_brackets: false)
     if lexer.text.starts_with("\u{FEFF}") {
         lexer.at = 3
     }

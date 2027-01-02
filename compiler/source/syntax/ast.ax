@@ -52,6 +52,8 @@ pub enum TypeKind {
     // `int`, `List[str]`, `fs.Error`: the path and the type arguments.
     Named(List[Name], List[Type])
     Function(FunctionType)
+    // How many items an array has, as in `Array[u8, 16]`.
+    Count(u64)
 }
 
 // `fn(own A) -> B`, or `extern fn(A) -> B` for functions with C's calling rules.
@@ -281,14 +283,24 @@ pub struct Item {
 pub enum ItemKind {
     Use(Use)
     Const(Const)
+    // `static STOPPED = AtomicBool(false)`
+    Static(Const)
     Struct(Struct)
     Enum(Enum)
     Interface(Interface)
     Function(Function)
+    // `test "name" { ... }`
+    Test(Test)
     // `extern "library" { ... }`
     Extern(ExternBlock)
     // `builtin str { ... }`: the methods of a type the compiler knows. Only in the standard library.
     Builtin(Builtin)
+}
+
+pub struct Test {
+    // With the quotes around it in its span.
+    pub name: Name
+    pub body: Block
 }
 
 // `use net.http as web`
@@ -313,6 +325,8 @@ pub struct Struct {
     pub name: Name
     // An `extern struct` has C's memory layout.
     pub external: bool
+    // A `packed extern struct` has no gaps between its fields.
+    pub packed: bool
     pub generics: List[Generic]
     pub interfaces: List[Type]
     pub fields: List[Field]

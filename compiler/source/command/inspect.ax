@@ -6,6 +6,7 @@ use check.inspection
 use check.library
 use check.names
 use command.build
+use command.homes
 use command.paths
 use diagnostics.render
 use diagnostics.report
@@ -18,7 +19,7 @@ use syntax.token
 
 pub const NOTHING_FITS = "{{\"declarations\":[],\"fitting\":[]}}\n"
 
-const DECLARING_WORDS = "const enum extern fn interface pub struct use"
+const DECLARING_WORDS = "const enum extern fn interface packed pub static struct test use"
 
 // A line and a column, both counted from 1.
 pub struct Place {
@@ -179,33 +180,8 @@ fn find(path: str, text: str, sent: List[library.Text]) -> Result[Open, str] {
             return ok(Open(root: root.clone(), path: inside, used_as: some(used_as), library: true, files: sent.clone(), folder: own_library))
         }
     }
-    if is_program(text) {
-        return ok(Open(root: folder, path: path.clone(), used_as: none, library: false, files: sent.clone(), folder: own_library))
-    }
-    // The paths of modules start in the folder of the main file, which is this one or one above it.
-    var used = List[str]()
-    for line in text.lines() {
-        if line.starts_with("use ") and not line.starts_with("use std.") {
-            used.push("{line[4..line.len()].split(" ")[0].replace(".", "/")}.ax")
-        }
-    }
-    var root = folder.clone()
-    for above in paths.upwards(folder) {
-        for module in used {
-            if paths.is_file(paths.join(above, module)) {
-                root = above.clone()
-            }
-        }
-    }
-    let module = paths.without_ending(paths.inside(path, root)).replace("/", ".")
-    var used_as = some(module.clone())
-    for part in module.split(".") {
-        // A file such as `my-first.ax` can't be a module.
-        if not is_name(part) {
-            used_as = none
-        }
-    }
-    return ok(Open(root: root, path: path.clone(), used_as: used_as, library: false, files: sent.clone(), folder: own_library))
+    let home = homes.find(path, text)
+    return ok(Open(root: home.root.clone(), path: path.clone(), used_as: home.module.clone(), library: false, files: sent.clone(), folder: own_library))
 }
 
 // Checks the program with this text in the open file.
@@ -230,10 +206,16 @@ fn look(open: Open, text: str) -> Found {
     var messages = List[report.Message]()
     for message in c.errors {
         // Somebody has only just started to write a program without `main`.
-        if open.used_as != none and message.span.file == main or open.used_as == none and message.code == "main" and not is_program(text) {
+        if open.used_as != none and message.span.file == main or open.used_as == none and message.code == "main" and not homes.is_program(text) {
             continue
         }
         messages.push(message.clone())
+    }
+    if c.errors.len() == 0 {
+        match build.check_written(c) {
+            err(build.Problem.Messages(_, late)) => messages = late.clone()
+            _ => {}
+        }
     }
     return Found(files: c.files.clone(), inspection: seen, messages: messages)
 }
@@ -330,32 +312,6 @@ fn same(a: str, b: str) -> bool {
     return a.to_lower() == b.to_lower()
 }
 
-fn is_program(text: str) -> bool {
-    return text.starts_with("fn main(") or text.contains("\nfn main(")
-}
-
-fn is_name(word: str) -> bool {
-    let signs = word.chars()
-    if signs.len() == 0 or token.keyword(word) != none or is_digit(signs[0]) {
-        return false
-    }
-    for sign in signs {
-        if not is_letter(sign) {
-            return false
-        }
-    }
-    return true
-}
-
-fn is_digit(sign: str) -> bool {
-    let code = unicode.codes(sign)[0]
-    return unicode.is_number(code)
-}
-
-fn is_letter(sign: str) -> bool {
-    let code = unicode.codes(sign)[0]
-    return sign == "_" or unicode.is_letter(code) or unicode.is_number(code)
-}
 
 struct Word {
     start: int
@@ -378,7 +334,7 @@ fn letters_before(text: str, from: int, at: int) -> int {
     let signs = text[from..at].chars()
     for back in 1..signs.len() + 1 {
         let sign = signs[signs.len() - back]
-        if not is_letter(sign) {
+        if not homes.is_letter(sign) {
             break
         }
         start -= sign.len()
@@ -407,7 +363,7 @@ fn word_at(text: str, at: Place) -> Option[Word] {
     }
     var end = here
     for sign in signs[at.column - 1..signs.len()] {
-        if not is_letter(sign) {
+        if not homes.is_letter(sign) {
             break
         }
         end += sign.len()

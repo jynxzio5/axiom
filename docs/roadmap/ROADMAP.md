@@ -15,7 +15,7 @@ On 1 January 2027, `examples/calculator` with its 160 lines takes 7 ms to check 
 ## Steps
 
 <p align="center">
-  <img src="../../assets/readme/roadmap.svg" alt="The steps of the table below as layers of a pyramid: eight are done, tests in the language are next" width="100%">
+  <img src="../../assets/readme/roadmap.svg" alt="The steps of the table below as layers of a pyramid: ten are done, checking only what changed is next" width="100%">
 </p>
 
 In this order. A step is finished when the spec describes it and its tests pass.
@@ -30,8 +30,9 @@ In this order. A step is finished when the spec describes it and its tests pass.
 | **Speed pass**, see below | done |
 | **VS Code extension** with the logo as the `.ax` file icon (`editors/vscode/`) | done |
 | **Self-hosting**: the compiler and the runtime rewritten in Axiom itself, see below | done |
-| **Tests in the language**, see below | next |
-| **Checking only what changed**, see below | planned |
+| **Low-level programming**: file formats, drivers, programs without the runtime, see below | done |
+| **Tests in the language** (`axiom test`), see below | done |
+| **Checking only what changed**, see below | next |
 | **Linux**, see below | planned |
 | **Mac**, see below | later |
 | **Licence** for the public repository | last |
@@ -58,9 +59,9 @@ Where it stands, measured on 1 January 2027 with `examples/tasks` (RTX 5060 Ti, 
 
 ## Networking
 
-The web (requests and servers), JSON, plain and encrypted connections, and single packets. Nothing was taken from others: HTTP/1.1 and JSON are written in Axiom, and the encryption is the one of the operating system.
+The web (requests and servers), WebSockets, JSON, plain and encrypted connections, and single packets. Nothing was taken from others: HTTP/1.1, WebSockets and JSON are written in Axiom, and the encryption is the one of the operating system.
 
-Not there yet: servers with `https`, WebSockets, HTTP/2, compressed answers, one connection for several requests, and proxies.
+Not there yet: servers with `https`, HTTP/2, compressed answers, one connection for several requests, and proxies.
 
 Where it stands, measured on 1 January 2027 on one computer with 12 cores, server and client together. Node.js 24 is there to have something to compare with; it answers on one core:
 
@@ -129,15 +130,26 @@ Measured on 1 January 2027, against the compiler in Rust with its runtime:
 
 What it brought besides: `std.process`, more of `std.fs`, `std.env` and `std.io`, a clear message where a program is nested too deeply for the compiler, and a small leak of the old runtime that is gone.
 
+## Low-level programming
+
+Goal: Axiom can also write what usually needs C: drivers, loaders, file formats, network protocols.
+
+- `packed extern struct`, `size_of`, `offset_of` and `Array[T, n]` describe memory exactly, without asking for any.
+- `Ptr[T]` reads, writes, copies and fills memory, always marked with `unsafe`. `std.bytes` reads and writes numbers in a `List[u8]` without it.
+- Numbers wrap around only where that is written, and `static` values let a callback from C tell the program something.
+- A struct with `fn free(self)` gives back what C has handed out, whatever way the function ends.
+- `axiom build --freestanding` leaves out the runtime and every library that the program doesn't name. A hello world has 2.5 KB, and `--driver` builds a `.sys` file.
+
+What isn't there: inline assembly, bit fields, and other processors than x64.
+
 ## Tests in the language
 
-Goal: an agent finds its own mistakes without building test tools first. Today only windows can be tested from a program, with `ui.test`.
+Goal: an agent finds its own mistakes without building test tools first.
 
-- Tests are written in Axiom, next to the code they test, and one command runs them.
-- A failed test says where it failed, what was expected and what came out.
-- Tests are not part of the finished program, so they don't make it larger.
-
-The spec decides how they are written, before any code.
+- `test "name" { ... }` stands next to the code it tests, and `axiom test` runs all tests of a program or a module.
+- A failed `assert` says where it is, what was expected and what came out, for every type.
+- Each test is a process of its own, and they run on all processor cores: 19 tests take a quarter of a second, with building them.
+- The finished program is the same, byte for byte, with and without tests.
 
 ## Checking only what changed
 

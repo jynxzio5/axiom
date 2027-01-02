@@ -1,0 +1,66 @@
+// A program whose tests all pass, also those in its modules. They see what is private in their file, and each one starts
+// with fresh statics.
+use net.words
+use std.thread
+
+static HITS = AtomicI64(0)
+
+const LIMIT = 3
+
+struct Counter {
+    count: int
+
+    fn next(mut self) -> int {
+        self.count += 1
+        return self.count
+    }
+}
+
+test "a test before the function that it tests" {
+    assert(double(2) == 4)
+}
+
+fn double(x: int) -> int {
+    return x * 2
+}
+
+fn main() {
+    print("the program runs as always: {words.of("a b").len()}")
+}
+
+test "methods and private fields" {
+    var counter = Counter(count: LIMIT)
+    assert(counter.next() == 4)
+    assert(counter.count == 4)
+}
+
+test "the first to count" {
+    HITS.add(1)
+    assert(HITS.get() == 1)
+}
+
+test "the other one to count" {
+    HITS.add(1)
+    assert(HITS.get() == 1)
+}
+
+test "threads" {
+    let all = thread.map([1, 2, 3], fn(x: int) -> int {
+        assert(x < 4)
+        return double(x)
+    })
+    assert(all == [2, 4, 6])
+}
+
+test "leaving early" {
+    for x in [1, 2] {
+        if x == 1 {
+            return
+        }
+    }
+    assert(false)
+}
+
+test "what it prints is only shown when it fails" {
+    print("nobody sees this")
+}

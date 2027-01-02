@@ -1,0 +1,55 @@
+// Parts of arrays look into the array, even though the array itself is copied everywhere.
+
+extern struct Entry {
+    name: Array[u8, 8]
+    size: u32
+}
+
+struct Shelf {
+    entries: List[Entry]
+}
+
+fn name_of(entry: Entry) -> List[u8] from entry {
+    return entry.name[0..4]
+}
+
+fn lost() -> Array[int, 2] {
+    return [1, 2]
+}
+
+fn inside(entry: Entry) -> List[u8] from entry {
+    let other = entry
+    return other.name[0..2]
+}
+
+fn main() {
+    var a = Array[int, 4]()
+    let part = a[0..2]
+    a[1] = 5
+    print("{part}")
+
+    var entry = Entry(name: Array[u8, 8](), size: 1)
+    let name = name_of(entry)
+    entry.size = 2
+    print("{name}")
+    let again = entry.name[0..2]
+    entry.size = 3
+    print("{again}")
+    entry.name[0] = 1
+    print("{again}")
+
+    for x in a {
+        a[0] = x
+    }
+    let short = lost()[0..1]
+
+    var shelf = Shelf(entries: [entry])
+    let first = shelf.entries[0]
+    let title = first.name[0..2]
+    shelf.entries.clear()
+    print("{title}")
+    let direct = shelf.entries[0].name[0..2]
+    shelf.entries.push(entry)
+    print("{direct}")
+    a.copy_from(0, a[2..4], 0, 2)
+}

@@ -25,6 +25,8 @@ The root holds folders only, never files. Every file has exactly one right place
 | `tools/benchmark/` | Runs everything in `benchmarks/` and writes a table. |
 | `tests/run/` | Programs that must compile and print exactly what the `.out` file next to them says; an `.in` file is what the user types. A program of several files is a folder with a `main.ax`, and its C libraries are in `lib/`. |
 | `tests/errors/` | Programs that must be rejected with exactly the messages in the `.err` file next to them. |
+| `tests/freestanding/` | Programs without the runtime. The first line of each names the options of `axiom build`; the `.out` file has its output and exit code, the `.err` file the messages of one that must be rejected. |
+| `tests/testing/` | Programs and modules with tests of their own. The `.out` file next to each has what `axiom test` says about it. |
 | `tests/stops/` | Programs with bugs that must stop with exactly the messages in the `.err` file next to them. |
 
 ## The compiler
@@ -37,12 +39,12 @@ Each folder of `compiler/source/` may only use the ones above it in this list.
 | `syntax/` | Text to tokens to syntax tree. |
 | `check/` | Names, types, ownership and borrows; turns the syntax tree into a typed program. |
 | `codegen/` | Typed program to LLVM IR, then machine code and the linked `.exe`. |
-| `command/` | What the `axiom` command does: `build`, and `inspect` for editors. |
+| `command/` | What the `axiom` command does: `build`, `test`, and `inspect` for editors. |
 
 ## Rules
 
 - File and folder names are lower case with `_`, except `README.md`, `SPEC.md` and `LAYOUT.md`-style documents.
-- Programs that are tested sit in `tests/`, and what runs them in `tools/test/`.
+- Programs that test Axiom itself sit in `tests/`, and what runs them in `tools/test/`. In a program written in Axiom, a `test` stands in the file with the code it tests.
 - Build output only ever goes into a `build/` folder: next to a program, or in the folder of an editor's extension.
 - Build output never goes into git. Each folder where it appears has its own `.gitignore`, so the root stays free of files.
 - Nothing from others without a written reason in this file. So far that is LLVM, which turns LLVM IR into machine code and links it, small helpers from Microsoft's C library such as `sin`, and what Windows itself has.

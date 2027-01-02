@@ -58,8 +58,11 @@ extern "kernel32" {
     fn GetLastError() -> u32
     fn GetModuleFileNameW(module: u64, out: Ptr[u16], size: u32) -> u32
     fn GetStdHandle(which: i32) -> u64
+    fn GetSystemTimePreciseAsFileTime(mut time: int)
     fn InitializeProcThreadAttributeList(list: Option[Ptr[u64]], count: u32, flags: u32, mut size: u64) -> i32
     fn MoveFileExW(from: Ptr[u16], to: Ptr[u16], flags: u32) -> i32
+    fn QueryPerformanceCounter(mut count: int) -> i32
+    fn QueryPerformanceFrequency(mut in_a_second: int) -> i32
     fn ReadFile(file: u64, out: Ptr[u8], size: u32, mut read: u32, overlapped: u64) -> i32
     fn RemoveDirectoryW(name: Ptr[u16]) -> i32
     fn RtlMoveMemory(to: Ptr[u8], from: Ptr[u8], count: u64)
@@ -69,6 +72,10 @@ extern "kernel32" {
     fn UpdateProcThreadAttribute(list: Ptr[u64], flags: u32, what: u64, value: Ptr[u64], size: u64, old: u64, old_size: u64) -> i32
     fn WaitForSingleObject(handle: u64, milliseconds: u32) -> u32
     fn WriteFile(file: u64, bytes: Ptr[u8], size: u32, mut written: u32, overlapped: u64) -> i32
+}
+
+extern "bcrypt" {
+    fn BCryptGenRandom(method: u64, out: Ptr[u8], count: u32, flags: u32) -> i32
 }
 
 builtin fn make_room[T](mut list: List[T], count: int)
@@ -586,4 +593,35 @@ pub fn variables() -> List[str] {
     }
     unsafe FreeEnvironmentStringsW(all)
     return found
+}
+
+// ---- time and chance
+
+// Windows counts in steps of 100 nanoseconds from the year 1601.
+const STEPS = 10000
+const FROM_1601_TO_1970 = 11644473600000
+
+// Milliseconds since the start of 1970, in UTC.
+pub fn now() -> int {
+    var time = 0
+    unsafe GetSystemTimePreciseAsFileTime(mut time)
+    return time / STEPS - FROM_1601_TO_1970
+}
+
+// Milliseconds on a clock that nobody sets.
+pub fn steady() -> int {
+    var count = 0
+    var in_a_second = 1
+    unsafe QueryPerformanceCounter(mut count)
+    unsafe QueryPerformanceFrequency(mut in_a_second)
+    return count / in_a_second * 1000 + count % in_a_second * 1000 / in_a_second
+}
+
+const BEST_METHOD = u32(2)
+
+// Fills the list with bytes that nobody can guess.
+pub fn randomize(bytes: List[u8]) {
+    if unsafe BCryptGenRandom(0, bytes.ptr(), u32(bytes.len()), BEST_METHOD) != 0 {
+        panic("Windows has no random numbers")
+    }
 }

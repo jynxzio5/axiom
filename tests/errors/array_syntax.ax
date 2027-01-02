@@ -1,0 +1,16 @@
+// Arrays as other languages write them.
+
+struct Holder {
+    a: [u8; 16]
+    b: [List[int]; 2]
+    c: [u8]
+}
+
+fn take(list: [int; 3]) {
+}
+
+fn main() {
+    let e = [0; 16]
+    let f = [1; 2, 3]
+    let g = 3;
+}

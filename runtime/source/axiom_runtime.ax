@@ -15,6 +15,7 @@ use program
 use rows
 use show
 use sorting
+use tests
 use text
 use threads
 use windowed

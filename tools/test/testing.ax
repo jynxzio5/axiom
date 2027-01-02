@@ -1,0 +1,102 @@
+// `axiom test` with the programs in `tests/testing/`: what it says is in the `.out` file next to each.
+
+use programs
+use setup
+use std.fs
+use std.process
+use std.thread
+
+// In milliseconds, for the test that never ends.
+const LIMIT = "2000"
+
+pub fn all(s: setup.Setup) -> List[str] {
+    let folder = s.folder("testing")
+    let source = "{s.root}/tests/testing"
+    setup.copy_folder(source, folder)
+    var files = List[str]()
+    for name in ["passing.ax", "failing.ax", "endless.ax", "net/parser.ax", "net/words.ax"] {
+        files.push(name.clone())
+    }
+    var problems = setup.all_of(thread.map(files, fn(name: str) -> List[str] { return compare(s, source, folder, name) }))
+    for problem in from_inside(s, folder) {
+        problems.push(problem.clone())
+    }
+    for problem in not_in_the_program(s, folder) {
+        problems.push(problem.clone())
+    }
+    for problem in wrong_use(s, folder) {
+        problems.push(problem.clone())
+    }
+    return problems
+}
+
+fn test(s: setup.Setup, folder: str, own args: List[str]) -> process.Output {
+    let command = process.command(s.command, args).with_folder(folder)
+    return setup.finished(command.with_variable("AXIOM_TEST_LIMIT", LIMIT).with_variable("AXIOM_CHECK_MEMORY", "1"))
+}
+
+fn compare(s: setup.Setup, source: str, folder: str, name: str) -> List[str] {
+    let output = test(s, folder, ["test", name.clone()])
+    if output.errors != "" {
+        return ["axiom test {name} has problems:\n{output.errors}"]
+    }
+    return programs.compare(s, "{source}/{setup.without_ending(name)}.out", "{setup.same(output.text)}exit code {output.code}\n")
+}
+
+// A module finds the others from every folder, and nothing is left of the program that ran the tests.
+fn from_inside(s: setup.Setup, folder: str) -> List[str] {
+    var problems = List[str]()
+    let output = test(s, "{folder}/net", ["test", "--json", "parser.ax"])
+    let text = setup.same(output.text)
+    if output.code != 1 or not text.starts_with("[]\nfailed: numbers and words\n") or not text.ends_with("\n1 of 2 tests failed\n") {
+        problems.push("axiom test parser.ax in its own folder ended with {output.code}\n{text}{output.errors}")
+    }
+    for name in setup.names("{folder}/build") {
+        problems.push("axiom test has left {name}")
+    }
+    return problems
+}
+
+// The finished program is the same, byte for byte, with and without tests.
+fn not_in_the_program(s: setup.Setup, folder: str) -> List[str] {
+    let program = "fn main() {{\n    print(\"hello\")\n}}\n"
+    let tested = "{program}\ntest \"one\" {{\n    print(\"from a test\")\n    assert([1] == [1])\n}}\n"
+    var sizes = List[List[u8]]()
+    for text in [program, tested] {
+        let home = "{folder}/{sizes.len()}"
+        setup.needed(fs.create_folder(home))
+        setup.write("{home}/main.ax", text)
+        let output = s.axiom(home, ["build", "main.ax"])
+        if output.code != 0 {
+            return ["a program with tests isn't built:\n{output.errors}"]
+        }
+        sizes.push(fs.read_bytes("{home}/build/main.exe").expect("the program is there"))
+    }
+    if sizes[0] != sizes[1] {
+        return ["tests change the finished program: {sizes[0].len()} and {sizes[1].len()} bytes"]
+    }
+    return List[str]()
+}
+
+struct Question {
+    words: str
+    answer: str
+}
+
+fn wrong_use(s: setup.Setup, folder: str) -> List[str] {
+    setup.write("{folder}/none.ax", "fn main() {{\n}}\n")
+    let all = [
+        Question(words: "test none.ax", answer: "none.ax has no tests"),
+        Question(words: "test", answer: "write `axiom test <file.ax>`"),
+        Question(words: "test --freestanding passing.ax", answer: "has only the option `--json`"),
+        Question(words: "test nowhere.ax", answer: "nowhere.ax"),
+    ]
+    var problems = List[str]()
+    for question in all {
+        let output = s.axiom(folder, question.words.split(" "))
+        if output.code == 0 or not output.errors.contains(question.answer) {
+            problems.push("axiom {question.words} ended with {output.code} and doesn't say: {question.answer}\n{output.errors}")
+        }
+    }
+    return problems
+}

@@ -1,6 +1,7 @@
 // What the names in a program stand for, for editors: explanations, the way to declarations, and what fits at the
 // cursor. The checker notes it on the way, but only when somebody asks.
 
+use check.asserts
 use check.checker
 use check.interfaces
 use check.library
@@ -26,6 +27,7 @@ pub enum Meaning {
     // The method that every type has.
     Clone
     Constant(int)
+    Static(int)
     // The type and the place in it.
     Field(int, int)
     Variant(int, int)
@@ -71,6 +73,7 @@ pub fn of(definition: checker.Definition) -> Meaning {
         checker.Definition.Interface(id) => Meaning.Interface(id)
         checker.Definition.Function(id) => Meaning.Function(id)
         checker.Definition.Constant(index) => Meaning.Constant(index)
+        checker.Definition.Static(index) => Meaning.Static(index)
     }
 }
 
@@ -223,6 +226,23 @@ pub fn fit_fields(mut c: checker.Checker, id: int, given: List[str]) {
     }
 }
 
+// The fields that can stand in `offset_of[Header](...)`.
+pub fn fit_offsets(mut c: checker.Checker, id: int) {
+    for i in 0..c.types.defs[id].fields.len() {
+        let name = c.types.defs[id].fields[i].name.clone()
+        fits(mut c, name, Meaning.Field(id, i))
+    }
+}
+
+// What can stand after a built-in type, as in `List[u8].zeroed(4)`.
+pub fn fit_of_type(mut c: checker.Checker, ty: int) {
+    for method in interfaces.methods_of(c, ty, List[types.Generic]()) {
+        if interfaces.is_of_type(c, method.function) {
+            fits(mut c, method.name, Meaning.Function(method.function))
+        }
+    }
+}
+
 // Everything a value or statement can start with.
 pub fn fit_scope(mut c: checker.Checker, f: scope.Scope, want: int) {
     fit_variants_of(mut c, f, want)
@@ -243,6 +263,9 @@ pub fn fit_scope(mut c: checker.Checker, f: scope.Scope, want: int) {
     if f.module != checker.PRELUDE {
         fit_module(mut c, f.module, checker.PRELUDE)
     }
+    if not f.in_test {
+        leave_out(mut c, asserts.NAME)
+    }
     fit_used_modules(mut c, f.module)
     fit_builtins(mut c)
     for word in STATEMENT_WORDS.split(" ") {
@@ -251,6 +274,17 @@ pub fn fit_scope(mut c: checker.Checker, f: scope.Scope, want: int) {
     var i = 0
     while i < c.names.fitting.len() {
         if is_interface(c.names.fitting[i]) {
+            c.names.fitting.remove(i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+fn leave_out(mut c: checker.Checker, name: str) {
+    var i = 0
+    while i < c.names.fitting.len() {
+        if c.names.fitting[i].text == name {
             c.names.fitting.remove(i)
         } else {
             i += 1
@@ -303,5 +337,13 @@ pub fn fit_members(mut c: checker.Checker, f: scope.Scope, ty: int) {
     for method in interfaces.visible_methods(c, f, ty) {
         fits(mut c, method.name, Meaning.Function(method.function))
     }
-    fits(mut c, "clone", Meaning.Clone)
+    if not types.is_atomic(ty) {
+        fits(mut c, "clone", Meaning.Clone)
+    }
+}
+
+// What can stand after `static NAME = `.
+pub fn fit_statics(mut c: checker.Checker) {
+    fits(mut c, "AtomicBool", Meaning.Builtin("AtomicBool"))
+    fits(mut c, "AtomicI64", Meaning.Builtin("AtomicI64"))
 }

@@ -1,0 +1,7 @@
+failed: numbers and words
+net/parser.ax:21:5: assert(read("a 1") == [Token.Word("a"), Token.Number(2), Token.End])
+expected: [Token.Word("a"), Token.Number(2), Token.End]
+found: [Token.Word("a"), Token.Number(1)]
+
+1 of 2 tests failed
+exit code 1

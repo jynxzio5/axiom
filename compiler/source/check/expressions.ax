@@ -1,5 +1,6 @@
 // Checks expressions and finds their types.
 
+use check.arrays
 use check.calls
 use check.checker
 use check.closures
@@ -14,6 +15,7 @@ use check.program
 use check.scope
 use check.types
 use check.whole
+use check.written
 use diagnostics.report
 use diagnostics.source
 use syntax.ast
@@ -121,7 +123,7 @@ fn marked(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, want: int, s
     let value = check(mut c, mut f, of, want)
     if not f.mark_used and not c.types.has_error(value.ty) {
         let word = source.Span(file: span.file, start: span.start, end: of.span.start)
-        c.change("unsafe", span, "`unsafe` is only for calls to C and for reading or writing through a `Ptr`", word, "")
+        c.change("unsafe", span, "`unsafe` is only for calls to C and for the memory behind a `Ptr`", word, "")
     }
     f.marked = around
     f.mark_used = around_used
@@ -131,6 +133,11 @@ fn marked(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, want: int, s
 fn index(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, args: List[ast.Expr], span: source.Span) -> program.Value {
     if lookup.names_type(c, f, of) {
         c.change("type-mismatch", span, "`{c.text(span)}` is a type, not a value", span.after(), "()")
+        return c.failed(span)
+    }
+    if lookup.look_like_types(c, f, args) and calls.is_function(c, f, of) {
+        let wrong = "types after the name of a function belong to a call"
+        c.words("type-mismatch", span, wrong, "write `{c.text(span)}(...)`")
         return c.failed(span)
     }
     let list = check(mut c, mut f, of, types.ANY)
@@ -146,7 +153,7 @@ fn index(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, args: List[as
         _ => {}
     }
     let ty = list.ty
-    var item = c.types.item(ty)
+    var item = c.types.item_in(ty)
     var wanted = types.INT
     if ty == types.ERROR {
         item = types.ERROR
@@ -189,22 +196,37 @@ fn index(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, args: List[as
 fn slice(mut c: checker.Checker, mut f: scope.Scope, own list: program.Value, ends: List[ast.Expr], span: source.Span) -> program.Value {
     let start = expect(mut c, mut f, ends[0], types.INT)
     let end = expect(mut c, mut f, ends[1], types.INT)
-    let ty = list.ty
+    var ty = list.ty
+    let array_item = c.types.array_item(ty)
+    if array_item != types.ANY {
+        ty = c.types.list(array_item)
+        if arrays.is_loose(c, list) and arrays.has_address_rules(c, array_item) {
+            let wrong = "the items of this array stand at any address in a `packed` struct, where a list can't look at them"
+            c.words("type-mismatch", list.span, wrong, "make a copy with `let copy = {c.text(list.span)}` and take the part from that")
+            return c.failed(span)
+        }
+    }
     if ty != types.STR and ty != types.ERROR and c.types.item(ty) == types.ANY {
-        c.words("type-mismatch", span, "only a `List` or a `str` has parts, not {c.a(f.module, ty)}", "use a list or a text here")
+        c.words("type-mismatch", span, "only a `List`, an `Array` or a `str` has parts, not {c.a(f.module, ty)}", "use a list or a text here")
         return c.failed(span)
     }
     return program.borrowed(program.ValueKind.Slice, [list, start, end], ty, span)
 }
 
 fn list(mut c: checker.Checker, mut f: scope.Scope, items: List[ast.Expr], want: int, span: source.Span) -> program.Value {
-    var item = c.types.item(want)
+    var item = c.types.item_in(want)
+    let count = c.types.array_count(want)
     if items.len() == 0 {
-        var shown = "int"
+        var shown = "List[int]"
         if item != types.ANY {
-            shown = c.written(f.module, item)
+            shown = c.written(f.module, want)
         }
-        c.change("one-form", span, "an empty list is written with its type", span, "List[{shown}]()")
+        c.change("one-form", span, "an empty list is written with its type", span, "{shown}()")
+        return c.failed(span)
+    }
+    if count > 0 and items.len() != count {
+        let fix = "write all {count}, or start with `{c.written(f.module, want)}()` and set those that aren't 0"
+        c.words("type-mismatch", span, "an `{c.written(f.module, want)}` has {written.counted(count, "item")}, found {items.len()}", fix)
         return c.failed(span)
     }
     var values = List[program.Value]()
@@ -224,6 +246,9 @@ fn list(mut c: checker.Checker, mut f: scope.Scope, items: List[ast.Expr], want:
     if item == types.ANY {
         item = types.ERROR
     }
+    if count > 0 {
+        return program.value(program.ValueKind.List, values, want, span)
+    }
     return program.value(program.ValueKind.List, values, c.types.list(item), span)
 }
 
@@ -236,6 +261,10 @@ fn pass_on(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, span: sourc
     }
     let result = c.written(f.module, f.result)
     let inside = c.types.inside_option(value.ty)
+    if f.in_test and f.closure == none and (inside != types.ANY or c.types.failure(value.ty) != types.ANY) {
+        c.change("type-mismatch", sign, "a test can't pass anything up; it fails when it stops", sign, ".expect(\"it works\")")
+        return c.failed(span)
+    }
     if inside != types.ANY {
         if c.types.inside_option(f.result) == types.ANY {
             let wrong = "`?` passes a missing value up, but this function returns `{result}`"

@@ -10,6 +10,9 @@ pub struct Program {
     pub interfaces: List[Interface]
     pub functions: List[Function]
     pub closures: List[Closure]
+    pub statics: List[Static]
+    // Those of the program itself, not of the library.
+    pub tests: List[Test]
     // The function `main`, or -1.
     pub main: int
 
@@ -22,6 +25,12 @@ pub struct Program {
         }
         return false
     }
+}
+
+// `test "name" { ... }`
+pub struct Test {
+    pub name: str
+    pub function: int
 }
 
 pub struct Module {
@@ -78,6 +87,11 @@ pub struct Function {
         }
     }
 
+    // The function behind a `test`. No other name has a space.
+    pub fn is_test(self) -> bool {
+        return self.name.starts_with("test ")
+    }
+
     // Whether it has C's calling rules.
     pub fn is_external(self) -> bool {
         return match self.kind {
@@ -97,6 +111,15 @@ pub struct Closure {
     pub body: Body
     // Its signature.
     pub span: source.Span
+}
+
+// `static STOPPED = AtomicBool(false)`
+pub struct Static {
+    pub name: str
+    pub module: int
+    pub ty: int
+    // What it holds when the program starts; 1 is `true`.
+    pub start: whole.Whole
 }
 
 pub struct Param {
@@ -201,6 +224,7 @@ pub enum ValueKind {
     Local(int)
     // Takes the value out of a variable.
     Move(int)
+    Static(int)
     // The struct.
     Field(int)
     // The list, map or pool, and the index.

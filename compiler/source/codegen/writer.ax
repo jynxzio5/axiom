@@ -2,6 +2,7 @@
 
 use check.program
 use check.types
+use codegen.freestanding
 use codegen.generator
 use codegen.layout
 use diagnostics.source
@@ -47,6 +48,8 @@ pub struct Place {
     pub ty: int
     pub kind: program.LocalKind
     pub moved: bool
+    // Where the program declares it.
+    pub span: source.Span
 }
 
 // A loop that counts, see `count`.
@@ -77,6 +80,8 @@ pub struct Writer {
     pub ended: bool
     registers: int
     labels: int
+    // Addresses that may not fit the type of what lies there, see `loosen`.
+    loose: Map[str, bool]
 
     // ---- instructions
 
@@ -198,32 +203,90 @@ pub struct Writer {
         if bytes == 0 {
             return at.clone()
         }
-        return self.value("getelementptr inbounds i8, ptr {at}, i64 {bytes}")
+        let place = self.value("getelementptr inbounds i8, ptr {at}, i64 {bytes}")
+        if self.is_loose(at) {
+            self.loose.set(place.clone(), true)
+        }
+        return place
+    }
+
+    // The address of a field of a struct, or of a value in a variant.
+    pub fn part(mut self, at: str, part: layout.Part) -> str {
+        if not part.loose {
+            return self.offset(at, part.offset)
+        }
+        let place = self.value("getelementptr inbounds i8, ptr {at}, i64 {part.offset}")
+        self.loose.set(place.clone(), true)
+        return place
     }
 
     // The address of item number `index`.
     pub fn item(mut self, items: str, index: str, size: int) -> str {
-        return self.value("getelementptr inbounds [{size} x i8], ptr {items}, i64 {index}")
+        let place = self.value("getelementptr inbounds [{size} x i8], ptr {items}, i64 {index}")
+        if self.is_loose(items) {
+            self.loose.set(place.clone(), true)
+        }
+        return place
     }
 
-    // A value in memory as it is handed around: numbers are loaded, everything else stays an address.
-    pub fn load(mut self, g: generator.Generator, ty: int, at: str) -> str {
+    // The same address under a name of its own, for a place that may lie anywhere: what a `Ptr` points to. LLVM relies
+    // on addresses that fit their type, so `load` and `store` tell it about those that may not.
+    pub fn loosen(mut self, at: str) -> str {
+        let place = self.value("getelementptr i8, ptr {at}, i64 0")
+        self.loose.set(place.clone(), true)
+        return place
+    }
+
+    fn is_loose(self, at: str) -> bool {
+        return self.loose.len() > 0 and self.loose.contains(at)
+    }
+
+    // Whether a value of this type at this address can't be used there by other functions.
+    pub fn is_out_of_place(self, mut g: generator.Generator, ty: int, at: str) -> bool {
+        return self.is_loose(at) and g.layout(ty).align > 1
+    }
+
+    // How an access says that its address may not fit, or nothing.
+    fn aligned(self, at: str) -> str {
+        if self.is_loose(at) {
+            return ", align 1"
+        }
+        return ""
+    }
+
+    // A value in memory as it is handed around: numbers are loaded, everything else stays an address. What lies out of
+    // place is copied first.
+    pub fn load(mut self, mut g: generator.Generator, ty: int, at: str) -> str {
         let scalar = g.scalar(ty)
         if scalar == "" {
-            return at.clone()
+            if not self.is_out_of_place(mut g, ty, at) {
+                return at.clone()
+            }
+            let copy = self.slot(mut g, ty)
+            self.store(mut g, ty, at, copy)
+            return copy
         }
-        return self.value("load {scalar}, ptr {at}")
+        freestanding.refuses(mut g, ty)
+        return self.value("load {scalar}, ptr {at}{self.aligned(at)}")
     }
 
     pub fn store(mut self, mut g: generator.Generator, ty: int, value: str, at: str) {
         let scalar = g.scalar(ty)
         if scalar != "" {
-            self.line("store {scalar} {value}, ptr {at}")
+            self.line("store {scalar} {value}, ptr {at}{self.aligned(at)}")
             return
         }
         let found = g.layout(ty)
+        var to = found.align
+        if self.is_loose(at) {
+            to = 1
+        }
+        var from = found.align
+        if self.is_loose(value) {
+            from = 1
+        }
         g.declare("llvm.memcpy.p0.p0.i64", "void", "ptr, ptr, i64, i1")
-        self.line("call void @llvm.memcpy.p0.p0.i64(ptr align {found.align} {at}, ptr align {found.align} {value}, i64 {found.size}, i1 false)")
+        self.line("call void @llvm.memcpy.p0.p0.i64(ptr align {to} {at}, ptr align {from} {value}, i64 {found.size}, i1 false)")
     }
 
     pub fn load_pointer(mut self, at: str) -> str {
@@ -354,5 +417,6 @@ pub fn new_writer(own args: List[int], result: int) -> Writer {
         ended: false,
         registers: 0,
         labels: 0,
+        loose: Map[str, bool](),
     )
 }

@@ -4,6 +4,8 @@ use std.unicode
 
 pub struct Url {
     pub secure: bool
+    // Leads to a WebSocket: "wss://" or "ws://".
+    pub socket: bool
     // Empty when the text starts with the path.
     pub host: str
     pub port: int
@@ -26,20 +28,26 @@ pub struct Url {
         if self.host == "" {
             return self.target.clone()
         }
-        return match self.secure {
-            true => "https://{self.place()}{self.target}"
-            false => "http://{self.place()}{self.target}"
+        var kind = match self.socket {
+            true => "ws"
+            false => "http"
         }
+        if self.secure {
+            kind = "{kind}s"
+        }
+        return "{kind}://{self.place()}{self.target}"
     }
 }
 
 // Takes an address apart. The text in `err` says what is wrong.
 pub fn parse(text: str) -> Result[Url, str] {
     if text.starts_with("/") {
-        return ok(Url(secure: false, host: "", port: 0, target: clean(text)))
+        return ok(Url(secure: false, socket: false, host: "", port: 0, target: clean(text)))
     }
-    let secure = text.to_lower().starts_with("https://")
-    if not secure and not text.to_lower().starts_with("http://") {
+    let small = text.to_lower()
+    let socket = small.starts_with("wss://") or small.starts_with("ws://")
+    let secure = small.starts_with("https://") or small.starts_with("wss://")
+    if not secure and not socket and not small.starts_with("http://") {
         return err("\"{text}\" is no web address, it has to start with https:// or http://")
     }
     let rest = text[text.find("//").unwrap_or(0) + 2..text.len()]
@@ -82,7 +90,7 @@ pub fn parse(text: str) -> Result[Url, str] {
     if not target.starts_with("/") {
         target = "/{target}"
     }
-    return ok(Url(secure: secure, host: host, port: port, target: target))
+    return ok(Url(secure: secure, socket: socket, host: host, port: port, target: target))
 }
 
 // Where a link leads that was found at `from`.
@@ -195,15 +203,31 @@ pub fn decode(text: str, is_query: bool) -> str {
     return unicode.repair(out)
 }
 
+pub struct Field {
+    pub name: str
+    pub value: str
+}
+
+// All fields in a text such as "name=Ada&city=Paris".
+pub fn fields(text: str) -> List[Field] {
+    var found = List[Field]()
+    for part in text.split("&") {
+        if part != "" {
+            let end = part.find("=").unwrap_or(part.len())
+            found.push(Field(name: decode(part[0..end], true), value: decode(part[(end + 1).min(part.len())..part.len()], true)))
+        }
+    }
+    return found
+}
+
 // The value behind `name=` after the question mark.
 pub fn query(target: str, name: str) -> Option[str] {
     match target.find("?") {
         none => return none
         some(start) => {
-            for part in target[start + 1..target.len()].split("&") {
-                let end = part.find("=").unwrap_or(part.len())
-                if decode(part[0..end], true) == name {
-                    return some(decode(part[(end + 1).min(part.len())..part.len()], true))
+            for field in fields(target[start + 1..target.len()]) {
+                if field.name == name {
+                    return some(field.value.clone())
                 }
             }
             return none

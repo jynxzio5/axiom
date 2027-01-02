@@ -2,10 +2,12 @@
 
 use check.checker
 use check.checking
+use check.entry
 use check.library
 use codegen.emit
 use codegen.link
 use codegen.llvm
+use command.homes
 use command.paths
 use diagnostics.report
 use diagnostics.source
@@ -43,21 +45,68 @@ pub fn library_folder() -> Result[str, str] {
     return err("the folder `std` is missing; it belongs next to {program}")
 }
 
-pub fn check(file: str) -> Result[checker.Checker, Problem] {
-    return check_as(file, false)
+// Finds all mistakes. `wanted` is there for a program without the runtime.
+pub fn check(file: str, wanted: Option[entry.Freestanding]) -> Result[Unit, Problem] {
+    return check_written(check_as(file, false, wanted, false)?)
 }
 
-fn check_as(file: str, runtime: bool) -> Result[checker.Checker, Problem] {
+// What needs the runtime, and what copies a value that can't be copied, only shows when a program is written. This does
+// it for those where that can happen.
+pub fn check_written(c: checker.Checker) -> Result[Unit, Problem] {
+    if c.freestanding != none or c.types.has_own_free() {
+        write(c, "", false)?
+        if c.program.tests.len() > 0 {
+            write(c, "", true)?
+        }
+    }
+    return ok()
+}
+
+// Writes a program as LLVM IR, or its tests, which always have the runtime. `own_libraries` is its own `lib` folder.
+fn write(c: checker.Checker, own_libraries: str, testing: bool) -> Result[emit.Written, Problem] {
+    var written = nothing_written()
+    match c.freestanding {
+        some(wanted) => {
+            if testing {
+                written = emit.program_text(c.program, c.types, c.files, own_libraries, true).map_err(other)?
+            } else {
+                written = emit.freestanding_text(c.program, c.types, c.files, wanted).map_err(other)?
+            }
+        }
+        none => written = emit.program_text(c.program, c.types, c.files, own_libraries, testing).map_err(other)?
+    }
+    if written.messages.len() > 0 {
+        return err(Problem.Messages(c.files.clone(), checking.in_order(written.messages)))
+    }
+    return ok(written)
+}
+
+fn nothing_written() -> emit.Written {
+    return emit.Written(units: List[str](), libraries: List[str](), starts_c: false, messages: List[report.Message]())
+}
+
+fn check_as(file: str, runtime: bool, wanted: Option[entry.Freestanding], testing: bool) -> Result[checker.Checker, Problem] {
     if not file.ends_with(".ax") {
         return err(Problem.Other("{file} is not an Axiom file; their names end in .ax"))
     }
     let path = paths.shown(file)
-    let folder = paths.folder_of(path)
+    let text = read(file).map_err(other)?
+    var home = homes.Home(root: paths.folder_of(path), module: none)
+    if testing {
+        home = homes.of_tests(path, text)
+    }
+    let folder = home.root.clone()
     var files = source.no_files()
-    let main = files.add(path, read(file).map_err(other)?)
+    let main = match home.module {
+        // The tests of a module are those of a program that only uses it.
+        some(module) => files.add("", "use {module}\n")
+        none => files.add(path, text)
+    }
     let texts = library.Library(folder: library_folder().map_err(other)?, open: List[library.Text]())
     var c = checker.new_checker(files, texts)
     c.runtime = runtime
+    c.freestanding = wanted.clone()
+    c.testing = testing
     checking.check(mut c, main, fn(module: str) -> Option[library.Text] {
         let place = paths.join(folder, "{module.replace(".", "/")}.ax")
         return some(library.Text(path: place.clone(), text: read(place).ok()?))
@@ -95,18 +144,46 @@ fn now() -> int {
     return ticks
 }
 
-// Builds `build/<name>.exe` next to the program and returns its path.
-pub fn build(file: str) -> Result[str, Problem] {
+// Builds `build/<name>.exe` next to the program, or the file `place` if that isn't empty, and returns its path.
+pub fn build(file: str, wanted: Option[entry.Freestanding], place: str) -> Result[str, Problem] {
+    return ok(build_as(file, wanted, place, false)?.program.clone())
+}
+
+pub struct Tests {
+    // The path of the program that runs them, and their names in the order of its numbers.
+    pub program: str
+    pub names: List[str]
+}
+
+// Builds a program that runs one of the tests in this file and in the modules it uses.
+pub fn build_tests(file: str) -> Result[Tests, Problem] {
+    return build_as(file, none, "", true)
+}
+
+fn build_as(file: str, wanted: Option[entry.Freestanding], place: str, testing: bool) -> Result[Tests, Problem] {
     var watch = Watch(wanted: env.variable("AXIOM_TIMES") != none, last: now())
-    let c = check(file)?
+    let c = check_as(file, false, wanted, testing)?
     watch.tell("check")
+    var names = List[str]()
+    for test in c.program.tests {
+        names.push(test.name.clone())
+    }
+    if testing and names.len() == 0 {
+        return err(Problem.Other("{file} has no tests; write one outside of its functions, such as `test \"one and one\" {{ assert(1 + 1 == 2) }}`"))
+    }
     let path = paths.shown(fs.full_path(file))
-    let folder = paths.folder_of(path)
+    var folder = paths.folder_of(path)
+    if testing {
+        folder = homes.find(path, read(file).map_err(other)?).root.clone()
+    }
     let own_libraries = paths.join(folder, "lib")
-    let written = emit.program_text(c.program, c.types, c.files, own_libraries).map_err(other)?
+    let written = write(c, own_libraries, testing)?
     let build = paths.join(folder, "build")
     fs.create_folder(build).map_err(of_file)?
-    let output = paths.join(build, paths.without_ending(paths.name(path)))
+    var output = paths.join(build, paths.without_ending(paths.name(path)))
+    if testing {
+        output = "{output}.test"
+    }
     // For people who work on the compiler.
     if env.variable("AXIOM_KEEP_IR") != none {
         for i in 0..written.units.len() {
@@ -118,30 +195,50 @@ pub fn build(file: str) -> Result[str, Problem] {
         }
     }
     watch.tell("write LLVM IR, {written.units.len()} units")
-    let objects = llvm.compile(written.units, output).map_err(other)?
+    let driver = match wanted {
+        some(options) => options.driver
+        none => false
+    }
+    let objects = llvm.compile(written.units, output, driver).map_err(other)?
     watch.tell("LLVM")
-    let program = "{output}.exe"
+    var program = "{output}.exe"
+    if place != "" {
+        program = paths.shown(fs.full_path(place))
+    } else if driver {
+        program = "{output}.sys"
+    }
+    let program_folder = paths.folder_of(program)
+    if not fs.is_folder(program_folder) {
+        fs.create_folder(program_folder).map_err(of_file)?
+    }
+    // A program without the runtime has none, not even one that is missing.
+    var found_runtime = ""
+    if wanted == none {
+        found_runtime = runtime().map_err(other)?
+    }
     let input = link.Input(
         objects: objects.clone(),
         output: program.clone(),
-        runtime: runtime().map_err(other)?,
+        runtime: found_runtime,
         libraries: written.libraries.clone(),
         own_libraries: own_libraries.clone(),
+        windows: windows_libraries(),
         starts_c: written.starts_c,
-        windowed: c.program.is_windowed(),
+        windowed: c.program.is_windowed() and not testing,
+        freestanding: wanted.clone(),
     )
     link.link(input).map_err(other)?
     watch.tell("link")
     for object in objects {
         fs.remove(object).map_err(of_file)?
     }
-    copy_libraries(own_libraries, build).map_err(of_file)?
-    return ok(program)
+    copy_libraries(own_libraries, program_folder).map_err(of_file)?
+    return ok(Tests(program: program, names: names))
 }
 
 // Builds the runtime, which is linked into every program, and returns the path of its object file.
 pub fn build_runtime(file: str) -> Result[str, Problem] {
-    let c = check_as(file, true)?
+    let c = check_as(file, true, none, false)?
     let path = paths.shown(fs.full_path(file))
     let build = paths.join(paths.folder_of(path), "build")
     let text = emit.runtime_text(c.program, c.types, c.files).map_err(other)?
@@ -150,7 +247,7 @@ pub fn build_runtime(file: str) -> Result[str, Problem] {
     if env.variable("AXIOM_KEEP_IR") != none {
         fs.write_text("{output}.ll", text).map_err(of_file)?
     }
-    let objects = llvm.compile([text], output).map_err(other)?
+    let objects = llvm.compile([text], output, false).map_err(other)?
     return ok(objects[0].clone())
 }
 
@@ -167,9 +264,18 @@ fn runtime() -> Result[str, str] {
     return err("{path} is missing; it belongs next to the axiom command")
 }
 
+// The setup puts these next to the `axiom` command, so that nobody needs Visual Studio.
+fn windows_libraries() -> str {
+    let folder = paths.join(paths.folder_of(paths.shown(env.program())), "windows")
+    if fs.is_folder(folder) {
+        return folder
+    }
+    return ""
+}
+
 // Puts the program's own `.dll` files next to it, where Windows looks for them.
 fn copy_libraries(from: str, to: str) -> Result[Unit, fs.Error] {
-    if not fs.is_folder(from) {
+    if not fs.is_folder(from) or from.to_lower() == to.to_lower() {
         return ok()
     }
     for name in fs.list(from)? {

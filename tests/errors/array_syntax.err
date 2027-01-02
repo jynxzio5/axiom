@@ -1,0 +1,48 @@
+error[syntax] array_syntax.ax:4:8-4:15
+    a: [u8; 16]
+       ^^^^^^^^
+wrong: a fixed number of items has the type `Array[T, n]`
+fix: replace 4:8-4:15 with `Array[u8, 16]`
+
+error[syntax] array_syntax.ax:5:8-5:21
+    b: [List[int]; 2]
+       ^^^^^^^^^^^^^^
+wrong: a fixed number of items has the type `Array[T, n]`
+fix: replace 5:8-5:21 with `Array[List[int], 2]`
+
+error[type-mismatch] array_syntax.ax:5:9-5:17
+    b: [List[int]; 2]
+        ^^^^^^^^^
+wrong: an `Array` holds only plain data: numbers, `bool`, pointers, and structs and enums of them
+fix: use a `List[List[int]]` here
+
+error[syntax] array_syntax.ax:6:8
+    c: [u8]
+       ^
+wrong: a list type is written `List[T]`
+fix: insert `List` at 6:8
+
+error[syntax] array_syntax.ax:9:15-9:22
+fn take(list: [int; 3]) {
+              ^^^^^^^^
+wrong: a fixed number of items has the type `Array[T, n]`
+fix: replace 9:15-9:22 with `Array[int, 3]`
+
+error[syntax] array_syntax.ax:13:13
+    let e = [0; 16]
+            ^
+wrong: no list is made by repeating an item
+fix: write `Array[int, 16]()` for 16 zeros that lie in the variable itself, `List[int].zeroed(16)` for a list, and fill in other values with a `for` loop
+
+error[syntax] array_syntax.ax:14:13
+    let f = [1; 2, 3]
+            ^
+wrong: no list is made by repeating an item
+fix: write `Array[int, 2]()` for 2 zeros that lie in the variable itself, `List[int].zeroed(2)` for a list, and fill in other values with a `for` loop
+
+error[unknown-sign] array_syntax.ax:15:14
+    let g = 3;
+             ^
+wrong: Axiom has no `;`; a line break ends a statement
+fix: delete 15:14
+

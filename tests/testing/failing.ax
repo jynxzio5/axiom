@@ -1,0 +1,142 @@
+// Every kind of value, as a failed test shows it, and every way in which a test can fail.
+use std.env
+use std.fs
+use std.thread
+
+struct Point {
+    x: float
+    y: float
+}
+
+struct User {
+    name: str
+    age: int
+    places: List[Point]
+    best: Option[Point]
+}
+
+enum Shape {
+    Circle(float)
+    Empty
+    Named(str, int)
+}
+
+struct Nothing {
+}
+
+struct File {
+    number: int
+
+    fn free(self) {
+        print("closing {self.number}")
+    }
+}
+
+fn user() -> User {
+    return User(name: "Ada \"A\"\n{{}}", age: 36, places: [Point(x: 1.0, y: 2.5)], best: none)
+}
+
+fn main() {
+    print("{user().name}")
+}
+
+test "structs" {
+    var other = user()
+    other.best = some(Point(x: 0.0, y: -1.0))
+    assert(user() == user())
+    assert(user() == other)
+}
+
+test "enums" {
+    assert([Shape.Circle(1.5), Shape.Empty] == [Shape.Named("x", 3)])
+}
+
+test "maps" {
+    var ages = Map[str, int]()
+    ages.set("Ada", 36)
+    ages.set("Bob", 1)
+    ages.set("Cy", 2)
+    ages.remove("Bob")
+    assert(ages == Map[str, int]())
+}
+
+test "options and results" {
+    let found = "12x".parse_int()
+    let other = some([1, 2])
+    assert(found != found)
+    assert(other == none)
+}
+
+test "results" {
+    assert("12x".parse_int() == ok(12))
+}
+
+test "order" {
+    print("before")
+    assert(3 < 4)
+    assert(4 <= 3)
+}
+
+test "a condition" {
+    let text = "abc"
+    assert(text.contains("b") and
+        text.contains("x"))
+}
+
+test "a bug" {
+    let xs = [1, 2]
+    print("{xs[xs.len()]}")
+}
+
+test "an error" {
+    let text = fs.read_text("nowhere.txt").expect("the file is there")
+    assert(text == "")
+}
+
+test "leaving" {
+    env.exit(0)
+}
+
+test "long texts" {
+    let a = "0123456789é".repeat(200)
+    let b = "{a[0..1200]}x{a[1200..a.len()]}"
+    assert(a == b)
+}
+
+test "closures and threads" {
+    let run = fn(x: int) {
+        assert(x > 1)
+    }
+    run(2)
+    let all = thread.map([1, 2, 3], fn(x: int) -> int { return x * 2 })
+    assert(all == [2, 4, 6])
+    run(1)
+}
+
+test "sizes" {
+    assert(Array[u8, 3]([1, 2, 3]) == Array[u8, 3]())
+}
+
+test "small" {
+    assert(u8(200) >= 201)
+}
+
+test "freed" {
+    let file = File(number: 3)
+    assert(file.number == 3)
+}
+
+test "pools" {
+    var pool = Pool[str]()
+    let a = pool.add("a")
+    pool.add("b")
+    let c = pool.add("c")
+    pool.remove(a)
+    let other = Pool[str]()
+    assert(c == c)
+    assert(pool == other)
+}
+
+test "empty" {
+    assert(Nothing() != Nothing())
+}

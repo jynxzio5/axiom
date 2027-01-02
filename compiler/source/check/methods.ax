@@ -10,24 +10,41 @@ use check.names
 use check.places
 use check.program
 use check.scope
+use check.statics
 use check.suggestions
 use check.types
 use diagnostics.source
 use syntax.ast
 
-// `of.name(args)`
-pub fn check(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, name: ast.Name, args: List[ast.Arg], want: int, span: source.Span) -> program.Value {
+// `of.name(args)`. `given` are the written type arguments.
+pub fn check(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, name: ast.Name, given: List[int], args: List[ast.Arg], want: int, span: source.Span) -> program.Value {
     var hint = types.ANY
     if want != types.ANY and keeps_type(mut c, f, want, name.text) {
         hint = want
     }
-    var receiver = expressions.check(mut c, mut f, of, hint)
+    let index = statics.named(c, f, of)
+    var receiver = program.leaf(program.ValueKind.Unit, types.ANY, of.span)
+    if index >= 0 {
+        receiver = statics.receiver(mut c, f, index, of)
+    } else {
+        receiver = expressions.check(mut c, mut f, of, hint)
+    }
     let ty = receiver.ty
     if c.at_cursor(name.text) {
         names.fit_members(mut c, f, ty)
         return calls.skip(mut c, mut f, args, span)
     }
     if c.types.has_error(ty) {
+        return calls.skip(mut c, mut f, args, span)
+    }
+    if name.text == "clone" and index >= 0 {
+        c.change("static", name.span, "there is only one of each static, so it can't be copied", name.span, "get")
+        return calls.skip(mut c, mut f, args, span)
+    }
+    let only_one = c.types.only_one(ty)
+    if name.text == "clone" and only_one >= 0 {
+        let fix = "give the value itself away, look at it without a copy, or let several parts of the program use it through a `thread.Shared`"
+        c.words("free", name.span, c.types.never_copied(only_one), fix)
         return calls.skip(mut c, mut f, args, span)
     }
     if name.text == "clone" {
@@ -47,6 +64,17 @@ pub fn check(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, name: ast
         return calls.skip(mut c, mut f, args, span)
     }
     c.note(name.span, names.Meaning.Function(id))
+    let owner = c.types.def(ty)
+    if name.text == "free" and owner >= 0 and c.types.has_free(owner) and not c.types.defs[owner].library {
+        let fix = "delete this call; to end the value before its block does, give it to a function with an `own` parameter, such as `fn close(own _: {c.types.defs[owner].name}) {{ }}`"
+        c.words("free", name.span, "`free` runs by itself when the value ends, so here it would run twice", fix)
+        return calls.skip(mut c, mut f, args, span)
+    }
+    if interfaces.is_of_type(c, id) {
+        let shown = c.written(f.module, ty)
+        c.words("self", name.span, "`{name.text}` belongs to the type and not to a value of it", "write `{shown}.{name.text}(...)`")
+        return calls.skip(mut c, mut f, args, span)
+    }
     let home = c.program.functions[id].module
     if not c.program.functions[id].public and not c.same_module(f.module, home) {
         var fix = "write `pub` in front of it in {c.files.files[c.program.functions[id].span.file].path}, or use a public method"
@@ -64,11 +92,14 @@ pub fn check(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, name: ast
         ast.Mode.Own => places.take(mut c, mut f, mut receiver)
         ast.Mode.Mut => places.changeable(mut c, f, receiver, "`{name.text}`")
     }
-    var slots = interfaces.method_arguments(c, ty)
-    while slots.len() < c.program.functions[id].generics.len() {
-        slots.push(types.ANY)
+    let known = interfaces.method_arguments(c, ty)
+    match calls.slots_of(mut c, id, known, given, name.span) {
+        some(slots) => {
+            let target = calls.Target(function: id, slots: slots.clone(), receiver: [receiver], span: span, name_span: name.span)
+            return calls.function(mut c, mut f, target, args, want)
+        }
+        none => return calls.skip(mut c, mut f, args, span)
     }
-    return calls.function(mut c, mut f, calls.Target(function: id, slots: slots, receiver: [receiver], span: span, name_span: name.span), args, want)
 }
 
 // Whether a method gives back the type it is called on, as in `column(...).gap(8.0)`. Then the type that is wanted here
@@ -147,6 +178,20 @@ fn exact_fix(mut c: checker.Checker, receiver: program.Value, name: ast.Name, pl
     if c.types.is_map(receiver.ty) and ["add", "push", "append", "put"].contains(plain) {
         c.change(code, name.span, wrong.clone(), name.span, "set")
         return true
+    }
+    if types.is_atomic(receiver.ty) {
+        let right = match plain {
+            "load" => "get"
+            "store" => "set"
+            "exchange" => "swap"
+            "fetchadd" => "add"
+            "compareexchange" => "replace"
+            _ => ""
+        }
+        if known.contains(right) {
+            c.change(code, name.span, wrong.clone(), name.span, right.clone())
+            return true
+        }
     }
     return false
 }

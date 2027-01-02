@@ -13,6 +13,7 @@ const SYMBOLS = {
   type: vscode.SymbolKind.Struct,
   interface: vscode.SymbolKind.Interface,
   function: vscode.SymbolKind.Function,
+  test: vscode.SymbolKind.Event,
   method: vscode.SymbolKind.Method,
   constant: vscode.SymbolKind.Constant,
   field: vscode.SymbolKind.Field,

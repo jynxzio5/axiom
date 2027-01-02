@@ -1,0 +1,77 @@
+failed: structs
+failing.ax:47:5: assert(user() == other)
+expected: User(name: "Ada \"A\"\n{{}}", age: 36, places: [Point(x: 1.0, y: 2.5)], best: some(Point(x: 0.0, y: -1.0)))
+found: User(name: "Ada \"A\"\n{{}}", age: 36, places: [Point(x: 1.0, y: 2.5)], best: none)
+
+failed: enums
+failing.ax:51:5: assert([Shape.Circle(1.5), Shape.Empty] == [Shape.Named("x", 3)])
+expected: [Shape.Named("x", 3)]
+found: [Shape.Circle(1.5), Shape.Empty]
+
+failed: maps
+failing.ax:60:5: assert(ages == Map[str, int]())
+expected: Map()
+found: Map("Ada": 36, "Cy": 2)
+
+failed: options and results
+failing.ax:66:5: assert(found != found)
+expected: anything but err(ParseError.Invalid("12x"))
+found: err(ParseError.Invalid("12x"))
+
+failed: results
+failing.ax:71:5: assert("12x".parse_int() == ok(12))
+expected: ok(12)
+found: err(ParseError.Invalid("12x"))
+
+failed: order
+before
+failing.ax:77:5: assert(4 <= 3)
+expected: at most 3
+found: 4
+
+failed: a condition
+failing.ax:82:5: assert(text.contains("b") and ...
+expected: true
+found: false
+
+failed: a bug
+panic at failing.ax:88:13: index 2 is outside the list, which has 2 items
+
+failed: an error
+panic at failing.ax:92:16: the file is there: nowhere.txt does not exist
+
+failed: leaving
+it ended the program with the exit code 0
+
+failed: long texts
+failing.ax:103:5: assert(a == b)
+expected: ...456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789éx0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é012...
+found: ...456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123456789é0123...
+
+failed: closures and threads
+failing.ax:108:9: assert(x > 1)
+expected: more than 1
+found: 1
+
+failed: sizes
+failing.ax:117:5: assert(Array[u8, 3]([1, 2, 3]) == Array[u8, 3]())
+expected: [0, 0, 0]
+found: [1, 2, 3]
+
+failed: small
+failing.ax:121:5: assert(u8(200) >= 201)
+expected: at least 201
+found: 200
+
+failed: pools
+failing.ax:137:5: assert(pool == other)
+expected: Pool()
+found: Pool("b", "c")
+
+failed: empty
+failing.ax:141:5: assert(Nothing() != Nothing())
+expected: anything but Nothing()
+found: Nothing()
+
+16 of 17 tests failed
+exit code 1

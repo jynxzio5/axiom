@@ -84,6 +84,18 @@ pub enum Value: Show {
         return Error(message: "expected {wanted}, found {self.short()}")
     }
 
+    // Adds a field to an object, or replaces it: `json.object().with("age", json.Value.Int(36))`.
+    pub fn with(own self, name: str, own value: Value) -> Value {
+        match own self {
+            Value.Object(fields) => {
+                var all = fields
+                all.set(name.clone(), value)
+                return Value.Object(all)
+            }
+            _ => panic("only an object can get a field")
+        }
+    }
+
     // The value for a message.
     fn short(self) -> str {
         let text = self.show()
@@ -143,6 +155,11 @@ pub enum Value: Show {
             }
         }
     }
+}
+
+// An object without fields, to start with.
+pub fn object() -> Value {
+    return Value.Object(Map[str, Value]())
 }
 
 const QUOTE = 34

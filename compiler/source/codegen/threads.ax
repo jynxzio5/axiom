@@ -62,7 +62,7 @@ pub fn function(mut g: generator.Generator, mut f: writer.Writer, name: str, arg
 }
 
 pub fn move_value(mut g: generator.Generator, mut f: writer.Writer, ty: int, from: str, to: str) {
-    let value = f.load(g, ty, from)
+    let value = f.load(mut g, ty, from)
     f.store(mut g, ty, value, to)
 }
 
@@ -82,6 +82,10 @@ pub fn method(mut g: generator.Generator, mut f: writer.Writer, name: str, args:
         "sleep" => {
             g.declare("ax_cell_sleep", "void", "ptr, i64, ptr")
             f.line("call void @ax_cell_sleep(ptr {cell}, i64 {values[1]}, ptr {values[2]})")
+        }
+        "sleep_for" => {
+            g.declare("ax_cell_sleep_for", "void", "ptr, i64, ptr")
+            f.line("call void @ax_cell_sleep_for(ptr {cell}, i64 {values[1]}, ptr {values[2]})")
         }
         "look" => {
             let action = closures.load(mut f, values[1])

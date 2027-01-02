@@ -31,7 +31,7 @@ pub fn check(mut c: checker.Checker, mut f: scope.Scope, tree: ast.For, mut out:
         over_channel(mut c, mut f, tree, list, mut out)
         return
     }
-    var item = c.types.item(list.ty)
+    var item = c.types.item_in(list.ty)
     if item == types.ANY {
         item = types.ERROR
         if list.ty != types.ERROR {
@@ -39,8 +39,16 @@ pub fn check(mut c: checker.Checker, mut f: scope.Scope, tree: ast.For, mut out:
             c.words("type-mismatch", list.span, wrong, what_to_go_over(c, list))
         }
     }
-    take_apart(mut c, mut f, mut list, tree.own_word)
-    let taken = list.owned
+    let is_array = c.types.array_item(list.ty) != types.ANY
+    if is_array {
+        match tree.own_word {
+            some(word) => c.change("one-form", word, "the items of an array are copied, `own` means nothing here", word, "")
+            none => {}
+        }
+    } else {
+        take_apart(mut c, mut f, mut list, tree.own_word)
+    }
+    let taken = list.owned and not is_array
     f.open()
     let kind = match taken or c.types.is_copy(item) {
         true => program.LocalKind.Owned

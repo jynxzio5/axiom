@@ -74,6 +74,7 @@ pub fn check(mut c: checker.Checker, mut f: scope.Scope, tree: ast.Closure, want
     inner.declaring = f.declaring.clone()
     inner.closure = some(tree.head)
     inner.on_thread = f.to_threads
+    inner.in_test = f.in_test
     let block = statements.whole_body(mut c, mut inner, tree.body)
     if tree.result == none and (inner.result == types.ERROR or any_error(c, params)) {
         result = types.ERROR
@@ -255,8 +256,12 @@ fn give(mut c: checker.Checker, mut f: scope.Scope, mut value: program.Value) {
         places.take(mut c, mut f, mut value)
         return
     }
-    let name = f.locals[id].name
-    let fix = "write `let {name}2 = {name}.clone()` before the closure, and use `{name}2` inside it"
+    let name = f.locals[id].name.clone()
+    var fix = "write `let {name}2 = {name}.clone()` before the closure, and use `{name}2` inside it"
+    let only_one = c.types.only_one(f.locals[id].ty)
+    if only_one >= 0 {
+        fix = "{c.types.never_copied(only_one)}: make `{name}` a variable or an `own` parameter of the function around the closure"
+    }
     c.words("borrow", value.span, "`{name}` is only borrowed here, so the closure can't take it over", fix)
     value.kind = program.ValueKind.Error
     value.owned = true

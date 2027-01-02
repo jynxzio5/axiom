@@ -1,0 +1,79 @@
+// axiom build --freestanding --driver --output build/sub/quiet.sys driver.ax
+// The start of a driver: it says where to go when it is removed, and keeps what it was given. Copies of structs must not
+// touch the registers for vectors, and the table of the closure has addresses that Windows has to correct.
+extern struct Driver {
+    kind: i16
+    size: i16
+    device: Option[Ptr[u8]]
+    flags: u32
+    start: Option[Ptr[u8]]
+    bytes: u32
+    section: Option[Ptr[u8]]
+    extension: Option[Ptr[u8]]
+    name: Array[u64, 2]
+    hardware: Option[Ptr[u8]]
+    fast: Option[Ptr[u8]]
+    init: Option[Ptr[u8]]
+    start_io: Option[Ptr[u8]]
+    unload: Option[extern fn(Ptr[Driver])]
+    major: Array[u64, 28]
+}
+
+extern struct Packet {
+    id: u64
+    sizes: Array[u32, 8]
+    name: Array[u8, 64]
+}
+
+// A fraction may lie in memory, as long as nobody reads it.
+extern struct Reading {
+    id: u64
+    share: float
+}
+
+extern struct Packets {
+    first: Packet
+    last: Packet
+    reading: Reading
+}
+
+static LOADED = AtomicI64(0)
+
+extern fn on_unload(_: Ptr[Driver]) {
+    LOADED.set(0)
+}
+
+fn empty() -> Packet {
+    return Packet(id: 0, sizes: Array[u32, 8](), name: Array[u8, 64]())
+}
+
+// Calls itself, so that the closure stays a value that is handed on.
+fn sum(count: int, work: fn(int) -> int) -> int {
+    if count == 0 {
+        return 0
+    }
+    return work(count) + sum(count - 1, work) * 3
+}
+
+pub extern fn Keep(mut packets: Packets, given: Ptr[Packet], reading: Ptr[Reading], count: int) -> int {
+    var packet = unsafe given.read()
+    var next = empty()
+    for i in 0..count {
+        packet.sizes[i] = packet.sizes[i].wrapping_add(u32(i))
+        next.name[i] = packet.name[i]
+    }
+    packets.first = packets.last
+    packets.last = packet
+    packets.reading = unsafe reading.read()
+    if packet.id == 0 {
+        packets.last = next
+    }
+    return sum(count, fn(n: int) -> int { return n * count })
+}
+
+pub extern fn DriverEntry(mut driver: Driver, _: Ptr[u8]) -> i32 {
+    LOADED.add(1)
+    driver.unload = some(on_unload)
+    driver.major = Array[u64, 28]()
+    return 0
+}

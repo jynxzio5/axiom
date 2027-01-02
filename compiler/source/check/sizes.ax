@@ -1,0 +1,118 @@
+// Checks what depends on how values lie in memory: `size_of`, `offset_of` and lists of zeros.
+
+use check.checker
+use check.names
+use check.program
+use check.scope
+use check.suggestions
+use check.types
+use check.whole
+use diagnostics.source
+use syntax.ast
+
+// Whether a function of the prelude is known before the program runs.
+pub fn is_size(c: checker.Checker, id: int) -> bool {
+    let function = c.program.functions[id]
+    return function.module == checker.PRELUDE and (function.name == "size_of" or function.name == "offset_of")
+}
+
+pub fn is_field_offset(c: checker.Checker, id: int) -> bool {
+    return is_size(c, id) and c.program.functions[id].name == "offset_of"
+}
+
+// `offset_of[Header](size)`, whose argument is the name of a field and not a value. In the checked program it is the
+// field's number.
+pub fn field_offset(mut c: checker.Checker, f: scope.Scope, id: int, given: List[int], args: List[ast.Arg], span: source.Span) -> program.Value {
+    let form = "write it as `offset_of[Header](size)`, with an `extern struct` and one of its fields"
+    if given.len() != 1 or args.len() != 1 or args[0].name != none {
+        c.words("arguments", span, "`offset_of` needs a struct and the name of a field", form)
+        return c.failed(span)
+    }
+    let ty = given[0]
+    if c.types.has_error(ty) {
+        return c.failed(span)
+    }
+    let def = c.types.def(ty)
+    if def < 0 or not c.types.defs[def].external {
+        let shown = c.written(f.module, ty)
+        var fix = "use an `extern struct`"
+        if def >= 0 and not c.types.defs[def].is_enum {
+            fix = "declare `{shown}` as `extern struct`, or as `packed extern struct`"
+        }
+        c.words("c-type", span, "only an `extern struct` has fields at fixed places, and `{shown}` is none", fix)
+        return c.failed(span)
+    }
+    let word = match args[0].value.kind {
+        ast.ExprKind.Name(name) => name.clone()
+        _ => ""
+    }
+    if word == "" {
+        c.words("arguments", args[0].value.span, "this is not the name of a field", form)
+        return c.failed(span)
+    }
+    if c.at_cursor(word) {
+        names.fit_offsets(mut c, def)
+        return c.failed(span)
+    }
+    let field = c.types.defs[def].field(word)
+    if field < 0 {
+        var known = List[str]()
+        for one in c.types.defs[def].fields {
+            known.push(one.name.clone())
+        }
+        let wrong = "`{c.types.defs[def].name}` has no field `{word}`"
+        c.unknown(args[0].value.span, wrong, suggestions.closest(word, known), "use one of its fields: {known.join(", ")}")
+        return c.failed(span)
+    }
+    c.note(args[0].value.span, names.Meaning.Field(def, field))
+    let number = program.leaf(program.ValueKind.Int(whole.of_int(field)), types.INT, args[0].value.span)
+    let kind = program.ValueKind.Call(program.Call(function: id, types: given.clone(), modes: [ast.Mode.Read]))
+    return program.value(kind, [number], types.INT, span)
+}
+
+// Reports types whose size or zeros mean nothing.
+pub fn check(mut c: checker.Checker, f: scope.Scope, name: str, slots: List[int], span: source.Span) {
+    if name == "size_of" {
+        let def = c.types.def(slots[0])
+        if def >= 0 and c.types.defs[def].external and c.types.defs[def].fields.len() == 0 {
+            let shown = c.written(f.module, slots[0])
+            c.words("c-type", span, "only C knows what is inside `{shown}` and how large it is", "ask the C library for the size, or list the fields of `{shown}`")
+        }
+        return
+    }
+    if name == "List.zeroed" and not c.types.has_error(slots[0]) and not may_be_zero(mut c, slots[0]) {
+        let shown = c.written(f.module, slots[0])
+        let fix = "start with `List[{shown}].with_capacity(count)` and add real values with `push`"
+        c.words("type-mismatch", span, "bytes that are all 0 are no `{shown}`", fix)
+    }
+}
+
+// Whether memory full of zeros is a right value of this type that owns nothing.
+pub fn may_be_zero(mut c: checker.Checker, ty: int) -> bool {
+    if types.is_number(ty) or ty == types.BOOL {
+        return true
+    }
+    let inside = c.types.inside_option(ty)
+    if inside != types.ANY {
+        // A missing pointer is a null one.
+        return match c.types.kinds[inside] {
+            types.Kind.Of(types.Holder.Ptr, _) => true
+            types.Kind.Function(function) => function.external
+            _ => false
+        }
+    }
+    let item = c.types.array_item(ty)
+    if item != types.ANY {
+        return may_be_zero(mut c, item)
+    }
+    let def = c.types.def(ty)
+    if def < 0 or c.types.defs[def].is_enum or not c.types.is_copy(ty) {
+        return false
+    }
+    for part in c.types.fields(ty, 0) {
+        if not may_be_zero(mut c, part) {
+            return false
+        }
+    }
+    return true
+}

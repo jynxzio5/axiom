@@ -1,5 +1,6 @@
 // Turns types as they are written into real ones.
 
+use check.arrays
 use check.checker
 use check.interfaces
 use check.library
@@ -43,6 +44,7 @@ pub fn interface_named(mut c: checker.Checker, module: int, tree: ast.Type) -> i
             c.words("unknown-name", tree.span, "this is not an interface", "write the name of an interface, such as `Show`")
             return -1
         }
+        ast.TypeKind.Count(_) => {}
     }
     let text = c.text(tree.span).clone()
     var known = List[str]()
@@ -71,10 +73,22 @@ pub fn check_c_type(mut c: checker.Checker, ty: int, span: source.Span, field: b
         types.Kind.Basic("str") => "use `Ptr[u8]` and pass `text.to_c()`, or `Ptr[u16]` and `text.to_c16()` for Windows functions that end in W"
         types.Kind.Of(types.Holder.List, item) => "use `Ptr[{c.types.show(item)}]` and pass the list's `.ptr()`"
         types.Kind.Function(_) => "write `extern` before `fn` in this type"
+        types.Kind.Array(item, _) => array_c_fix(c, item, field)
         types.Kind.Named(id, _) => named_c_fix(c, id, shown)
         _ => "use a number, `bool`, `Ptr[T]`, `Option[Ptr[T]]`, an `extern struct` or an `extern fn` type"
     }
     c.words("c-type", span, "C has no type like `{shown}`", fix)
+}
+
+fn array_c_fix(c: checker.Checker, item: int, field: bool) -> str {
+    let id = c.types.def(item)
+    if field and id >= 0 {
+        return named_c_fix(c, id, c.types.show(item))
+    }
+    if field {
+        return "use an array of numbers, `bool`, `Ptr[T]` or an `extern struct`"
+    }
+    return "C gets the address of an array: use `Ptr[{c.types.show(item)}]` and pass the array's `.ptr()`"
 }
 
 fn named_c_fix(c: checker.Checker, id: int, shown: str) -> str {
@@ -92,6 +106,7 @@ fn is_c_type(c: checker.Checker, ty: int, field: bool) -> bool {
     }
     match c.types.kinds[checked] {
         types.Kind.Of(types.Holder.Ptr, _) => return true
+        types.Kind.Array(item, _) => return field and inner == types.ANY and is_c_type(c, item, true)
         types.Kind.Function(f) => return f.external
         types.Kind.Basic(_) => {
             if inner != types.ANY {
@@ -118,7 +133,14 @@ pub fn resolve(mut c: checker.Checker, module: int, generics: List[types.Generic
             }
             return c.types.add(types.Kind.Function(types.Function(external: f.external, modes: f.modes.clone(), params: params, result: result)))
         }
+        ast.TypeKind.Count(_) => {
+            c.words("type-mismatch", tree.span, "a number is not a type", "write a type here; only an `Array[T, n]` has a number, and it stands last")
+            return types.ERROR
+        }
         ast.TypeKind.Named(path, args) => {
+            if path.len() == 1 and path[0].text == "Array" {
+                return arrays.resolve(mut c, module, generics, tree, args)
+            }
             let arguments = resolve_all(mut c, module, generics, args)
             if path.len() == 1 {
                 let ty = resolve_builtin(mut c, module, generics, tree, path[0], arguments)
@@ -173,6 +195,16 @@ fn resolve_builtin(mut c: checker.Checker, module: int, generics: List[types.Gen
         c.note(name.span, names.Meaning.Builtin(word.clone()))
     }
     let basic = types.basic(word)
+    // Only the prelude writes down what they can do.
+    if types.is_atomic(basic) and module != checker.PRELUDE {
+        var example = "{word}(0)"
+        if basic == types.ATOMIC_BOOL {
+            example = "{word}(false)"
+        }
+        let fix = "write `static NAME = {example}` outside of functions; what threads share otherwise is a `thread.Shared`"
+        c.words("static", name.span, "an `{word}` is always a static of its own, and no part of something else", fix)
+        return types.ERROR
+    }
     if basic != types.ANY {
         count_arguments(mut c, tree, word, 0, arguments)
         return basic

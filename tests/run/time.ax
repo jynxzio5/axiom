@@ -1,0 +1,115 @@
+use std.random
+use std.thread
+use std.time
+
+fn moments() {
+    for moment in [0, 1, -1, 951782399999, 951782400000, 1709164800000, 1798828860123, 4107542399999, -62167219200000, -62162208000000, 253402300799999, -2203891200000] {
+        print("{moment} {time.text(moment)}")
+    }
+    // The clock of this computer, and the one that measures.
+    print("{time.text(time.now()).len()} {time.now() > 1767225600000}")
+    let start = time.steady()
+    thread.sleep(50)
+    let passed = time.steady() - start
+    print("{passed >= 49 and passed < 2000}")
+}
+
+fn chance() {
+    var counts = [0, 0, 0, 0, 0, 0]
+    for _ in 0..60000 {
+        counts[random.below(6)] += 1
+    }
+    var fair = true
+    for count in counts {
+        fair = fair and count > 9300 and count < 10700
+    }
+    print("{fair} {random.below(1)} {random.bytes(0)}")
+    var seen = Map[int, bool]()
+    for _ in 0..1000 {
+        seen.set(random.below(9223372036854775807), true)
+    }
+    print("{seen.len()} {random.bytes(20).len()} {random.bytes(16) == random.bytes(16)}")
+}
+
+fn name(arrival: thread.Arrival[str]) -> str {
+    return match arrival {
+        thread.Arrival.Message(text) => "message {text}"
+        thread.Arrival.TimedOut => "timed out"
+        thread.Arrival.Closed => "closed"
+    }
+}
+
+fn waiting() {
+    let channel = thread.Channel[str]()
+    // Nobody else is there, and still the program doesn't stand still: this wait ends by itself.
+    let start = time.steady()
+    print("{name(channel.receive_within(60))} {time.steady() - start >= 60}")
+    print("{name(channel.receive_within(0))}, {name(channel.receive_within(-5))}")
+    channel.send("a")
+    print(name(channel.receive_within(0)))
+    // Woken before the time is over.
+    let mine = channel.clone()
+    let sender = thread.start(own fn() {
+        thread.sleep(30)
+        mine.send("b")
+        thread.sleep(30)
+        mine.close()
+    })
+    let begin = time.steady()
+    print("{name(channel.receive_within(20000))}, {name(channel.receive_within(9223372036854775807))} {time.steady() - begin < 10000}")
+    sender.wait()
+    print(name(channel.receive_within(20000)))
+}
+
+// Many threads wait for a short time while others send: no message may get lost or arrive twice.
+fn crowd() {
+    let channel = thread.Channel[int]()
+    var receivers = List[thread.Thread[int]]()
+    for number in 0..8 {
+        let mine = channel.clone()
+        receivers.push(thread.start(own fn() -> int {
+            var sum = 0
+            while true {
+                // Some wait without an end.
+                if number < 2 {
+                    match mine.receive() {
+                        some(n) => sum += n
+                        none => return sum
+                    }
+                    continue
+                }
+                match mine.receive_within(number % 3) {
+                    thread.Arrival.Message(n) => sum += n
+                    thread.Arrival.TimedOut => {}
+                    thread.Arrival.Closed => return sum
+                }
+            }
+        }))
+    }
+    var senders = List[thread.Thread[Unit]]()
+    for _ in 0..4 {
+        let mine = channel.clone()
+        senders.push(thread.start(own fn() {
+            for n in 1..20001 {
+                mine.send(n)
+                if n % 400 == 0 {
+                    thread.sleep(1)
+                }
+            }
+        }))
+    }
+    senders.clear()
+    channel.close()
+    var total = 0
+    for receiver in own receivers {
+        total += receiver.wait()
+    }
+    print("{total}")
+}
+
+fn main() {
+    moments()
+    chance()
+    waiting()
+    crowd()
+}

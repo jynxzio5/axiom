@@ -19,7 +19,7 @@ fix: insert `unsafe ` at 14:17
 error[unsafe] c_calls.ax:15:5-15:17
     unsafe safe()
     ^^^^^^^^^^^^^
-wrong: `unsafe` is only for calls to C and for reading or writing through a `Ptr`
+wrong: `unsafe` is only for calls to C and for the memory behind a `Ptr`
 fix: delete 15:5-15:11
 
 error[unsafe] c_calls.ax:18:17-18:24

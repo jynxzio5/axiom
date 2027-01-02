@@ -1,0 +1,3 @@
+closure_copy.ax:36:21
+this closure can't be copied: that needs memory from the heap, which a freestanding program doesn't have
+exit code 101

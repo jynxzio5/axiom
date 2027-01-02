@@ -10,12 +10,19 @@ use codegen.maps
 use codegen.numbers
 use codegen.pools
 use codegen.raw
+use codegen.shared
 use codegen.threads
 use codegen.writer
 use syntax.ast
 
+// More bytes than any computer has.
+const MOST = 4611686018427387904
+
 // Runtime functions that can stop the program and therefore get the place of the call.
 const WITH_PLACE = "str.repeat panic launch each"
+
+// How the methods start that calculate without stopping the program.
+const WRAPPING = "wrapping_"
 
 // Calls the function `name`. A result that doesn't fit into a register is written to `out`.
 pub fn call(mut g: generator.Generator, mut f: writer.Writer, name: str, args: List[int], params: List[generator.Param], values: List[str], result: int, out: str, place: str) -> str {
@@ -38,8 +45,14 @@ pub fn call(mut g: generator.Generator, mut f: writer.Writer, name: str, args: L
             "List" => return list_method(mut g, mut f, last, args, values, result, out, place)
             "Pool" => return pools.method(mut g, mut f, last, args[0], values, out, place)
             "Cell" => return threads.method(mut g, mut f, last, args, values, result, out, place)
-            "Ptr" => return ptr_method(mut g, mut f, last, args[0], values, out)
+            "Ptr" => return ptr_method(mut g, mut f, last, args[0], values, out, place)
+            "Array" => return array_method(mut g, mut f, last, params[0].ty, values, place)
+            "AtomicBool" => return shared.method(mut g, mut f, last, types.BOOL, values, place)
+            "AtomicI64" => return shared.method(mut g, mut f, last, types.INT, values, place)
             _ => {}
+        }
+        if last.starts_with(WRAPPING) {
+            return f.value("{last[WRAPPING.len()..last.len()]} {g.scalar(result)} {values[0]}, {values[1]}")
         }
     }
     match name {
@@ -53,6 +66,12 @@ pub fn call(mut g: generator.Generator, mut f: writer.Writer, name: str, args: L
         }
         "hash_of" => return maps.hash_of(mut g, mut f, args[0], values[0])
         "str.len" => return f.load_i64(values[0], layout.LEN)
+        "str.ptr" => return first_item(mut g, mut f, values[0])
+        "size_of" => return "{g.size(args[0])}"
+        "offset_of" => {
+            let field = values[0].parse_int().expect("the checker made it a number")
+            return "{g.parts_of(args[0], 0)[field].offset}"
+        }
         _ => {}
     }
     match threads.function(mut g, mut f, name, args, values, out, place) {
@@ -119,6 +138,14 @@ fn float_method(mut g: generator.Generator, mut f: writer.Writer, name: str, val
     return ""
 }
 
+// The address of the first item of a list or text. Empty ones have an address, too.
+fn first_item(mut g: generator.Generator, mut f: writer.Writer, list: str) -> str {
+    let items = f.load_pointer(list)
+    let nothing = g.nothing()
+    let empty = f.value("icmp eq ptr {items}, null")
+    return f.value("select i1 {empty}, ptr {nothing}, ptr {items}")
+}
+
 // Makes room for one more item and returns the address of the items.
 fn reserve(mut g: generator.Generator, mut f: writer.Writer, list: str, size: int) -> str {
     let len = f.load_i64(list, layout.LEN)
@@ -137,8 +164,76 @@ fn move_bytes(mut g: generator.Generator, mut f: writer.Writer, to: str, from: s
     f.line("call void @llvm.memmove.p0.p0.i64(ptr {to}, ptr {from}, i64 {bytes}, i1 false)")
 }
 
+// Stops the program when memory can't have this many items. A negative number is huge when read without its sign.
+fn check_count(mut g: generator.Generator, mut f: writer.Writer, count: str, size: int, place: str) {
+    let wrong = f.value("icmp ugt i64 {count}, {MOST / size}")
+    let message = g.message("the number of items is negative, or larger than any memory")
+    f.stop_if_at(mut g, wrong, message, place)
+}
+
+// `List[T].zeroed(count)` and `List[T].with_capacity(count)`
+fn new_list(mut g: generator.Generator, mut f: writer.Writer, zeroed: bool, size: int, count: str, out: str, place: str) {
+    check_count(mut g, mut f, count, size, place)
+    f.store_empty(mut g, types.STR, out)
+    g.declare("ax_list_room", "void", "ptr, i64, i64")
+    f.line("call void @ax_list_room(ptr {out}, i64 {size}, i64 {count})")
+    if zeroed {
+        let items = f.load_pointer(out)
+        fill(mut g, mut f, items, "0", count, size)
+        f.store_i64(count, out, layout.LEN)
+    }
+}
+
+fn fill(mut g: generator.Generator, mut f: writer.Writer, at: str, byte: str, count: str, size: int) {
+    g.declare("llvm.memset.p0.i64", "void", "ptr, i8, i64, i1")
+    let bytes = f.value("mul i64 {count}, {size}")
+    f.line("call void @llvm.memset.p0.i64(ptr {at}, i8 {byte}, i64 {bytes}, i1 false)")
+}
+
+fn array_method(mut g: generator.Generator, mut f: writer.Writer, name: str, ty: int, values: List[str], place: str) -> str {
+    let count = "{g.types.array_count(ty)}"
+    match name {
+        "len" => return count
+        "ptr" => return values[0].clone()
+        "copy_from" => {
+            let size = g.size(g.types.array_item(ty))
+            copy_items(mut g, mut f, values[0], count, values, size, place)
+            return "0"
+        }
+        _ => panic("the compiler doesn't know the method {name} of an array")
+    }
+}
+
+// `to.copy_from(at, source, start, count)`, where `items` are the `len` ones of `to`.
+fn copy_items(mut g: generator.Generator, mut f: writer.Writer, items: str, len: str, values: List[str], size: int, place: str) {
+    let source_len = f.load_i64(values[2], layout.LEN)
+    check_range(mut g, mut f, len, values[1], values[4], place)
+    check_range(mut g, mut f, source_len, values[3], values[4], place)
+    let source = f.load_pointer(values[2])
+    let to = f.item(items, values[1], size)
+    let from = f.item(source, values[3], size)
+    move_bytes(mut g, mut f, to, from, values[4], size)
+}
+
+// Stops the program unless `count` items from `start` on are among `len`.
+fn check_range(mut g: generator.Generator, mut f: writer.Writer, len: str, start: str, count: str, place: str) {
+    let late = f.value("icmp ugt i64 {start}, {len}")
+    let rest = f.value("sub i64 {len}, {start}")
+    let long = f.value("icmp ugt i64 {count}, {rest}")
+    let bad = f.value("or i1 {late}, {long}")
+    let good = f.stop_if(bad)
+    let end = f.value("add i64 {start}, {count}")
+    g.declare_with("ax_panic_range", "void", "i64, i64, i64, ptr", "#1")
+    f.line("call void @ax_panic_range(i64 {start}, i64 {end}, i64 {len}, ptr {place})")
+    f.go_on(good)
+}
+
 fn list_method(mut g: generator.Generator, mut f: writer.Writer, name: str, args: List[int], values: List[str], result: int, out: str, place: str) -> str {
     let item = args[0]
+    if name == "zeroed" or name == "with_capacity" {
+        new_list(mut g, mut f, name == "zeroed", g.size(item), values[0], out, place)
+        return "0"
+    }
     let list = values[0].clone()
     let size = g.size(item)
     match name {
@@ -177,6 +272,11 @@ fn list_method(mut g: generator.Generator, mut f: writer.Writer, name: str, args
             f.store_i64(less, list, layout.LEN)
             return removed
         }
+        "copy_from" => {
+            let len = f.load_i64(list, layout.LEN)
+            let items = f.load_pointer(list)
+            copy_items(mut g, mut f, items, len, values, size, place)
+        }
         "clear" => helpers.clear(mut g, mut f, list, item)
         "swap" => {
             let len = f.load_i64(list, layout.LEN)
@@ -192,12 +292,7 @@ fn list_method(mut g: generator.Generator, mut f: writer.Writer, name: str, args
             threads.move_value(mut g, mut f, item, y, a)
             threads.move_value(mut g, mut f, item, x, b)
         }
-        "ptr" => {
-            let items = f.load_pointer(list)
-            let nothing = g.nothing()
-            let empty = f.value("icmp eq ptr {items}, null")
-            return f.value("select i1 {empty}, ptr {nothing}, ptr {items}")
-        }
+        "ptr" => return first_item(mut g, mut f, list)
         "sort" => {
             if item == types.STR {
                 sort_by_texts(mut g, mut f, list, list, size)
@@ -262,25 +357,66 @@ fn pop(mut g: generator.Generator, mut f: writer.Writer, list: str, item: int, r
     f.store_i64(less, list, layout.LEN)
     let items = f.load_pointer(list)
     let at = f.item(items, less, size)
-    let value = f.load(g, item, at)
+    let value = f.load(mut g, item, at)
     let to = f.offset(out, offset)
     f.store(mut g, item, value, to)
     if not nullable {
         f.line("store i32 0, ptr {out}")
     }
     f.start(after)
-    return f.load(g, result, out)
+    return f.load(mut g, result, out)
 }
 
-fn ptr_method(mut g: generator.Generator, mut f: writer.Writer, name: str, item: int, values: List[str], out: str) -> str {
+fn ptr_method(mut g: generator.Generator, mut f: writer.Writer, name: str, item: int, values: List[str], out: str, place: str) -> str {
     match name {
-        "read" => return pools.hand_over(mut g, mut f, item, values[0], out)
+        // A pointer may point anywhere, also between two places that fit its type.
+        "read" => {
+            let at = f.loosen(values[0])
+            return pools.hand_over(mut g, mut f, item, at, out)
+        }
         "write" => {
-            f.store(mut g, item, values[1], values[0])
+            let at = f.loosen(values[0])
+            f.store(mut g, item, values[1], at)
+            return "0"
+        }
+        "read_volatile" => {
+            let scalar = g.scalar(item)
+            if scalar != "" {
+                return f.value("load volatile {scalar}, ptr {values[0]}")
+            }
+            copy_volatile(mut g, mut f, out, values[0], g.size(item))
+            return ""
+        }
+        "write_volatile" => {
+            let scalar = g.scalar(item)
+            if scalar != "" {
+                f.line("store volatile {scalar} {values[1]}, ptr {values[0]}")
+            } else {
+                copy_volatile(mut g, mut f, values[0], values[1], g.size(item))
+            }
+            return "0"
+        }
+        "cast" => return values[0].clone()
+        "from_address" => return f.value("inttoptr i64 {values[0]} to ptr")
+        "copy_to" => {
+            let size = g.size(item)
+            check_count(mut g, mut f, values[2], size, place)
+            move_bytes(mut g, mut f, values[1], values[0], values[2], size)
+            return "0"
+        }
+        "fill" => {
+            let size = g.size(item)
+            check_count(mut g, mut f, values[2], size, place)
+            fill(mut g, mut f, values[0], values[1], values[2], size)
             return "0"
         }
         "offset" => return f.value("getelementptr [{g.size(item)} x i8], ptr {values[0]}, i64 {values[1]}")
         "address" => return f.value("ptrtoint ptr {values[0]} to i64")
         _ => panic("the compiler doesn't know Ptr.{name}")
     }
+}
+
+fn copy_volatile(mut g: generator.Generator, mut f: writer.Writer, to: str, from: str, size: int) {
+    g.declare("llvm.memcpy.p0.p0.i64", "void", "ptr, ptr, i64, i1")
+    f.line("call void @llvm.memcpy.p0.p0.i64(ptr {to}, ptr {from}, i64 {size}, i1 true)")
 }

@@ -1,0 +1,8 @@
+failed: a loop
+stopped after 2 seconds; it may have a loop without an end
+
+failed: a function that calls itself
+panic: the stack is full; a function probably calls itself without an end
+
+2 of 2 tests failed
+exit code 1

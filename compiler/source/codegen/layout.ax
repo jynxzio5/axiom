@@ -8,10 +8,13 @@
 // | `Cell[T]` | address of memory it shares with its copies (see `threads.ax`) |
 // | `Id[T]` | 64 bits: generation and slot number |
 // | struct | its fields in order, aligned as in C |
+// | `packed extern struct` | its fields in order without gaps, at any address |
 // | enum | a 32-bit number for the variant, then the variant's values |
 // | `fn` | address of the code, address of what a closure brings along (see `closures.ax`) |
 // | `extern fn` | address of the code |
 // | `Option` of a pointer or `extern fn` | just the pointer; null is `none` |
+// | `Array` | its items one after the other |
+// | `AtomicBool`, `AtomicI64` | 1 and 8 bytes that only whole steps change; each is a static |
 
 use check.types
 
@@ -24,6 +27,8 @@ pub struct Layout {
 pub struct Part {
     pub ty: int
     pub offset: int
+    // In a packed struct: its address may not fit its type.
+    pub loose: bool
 }
 
 // The slots of a pool.
@@ -88,7 +93,7 @@ pub fn scalar(known: types.Types, ty: int) -> str {
                 return "ptr"
             }
         }
-        types.Kind.Param(_, _) => {}
+        _ => {}
     }
     return ""
 }
@@ -96,6 +101,8 @@ pub fn scalar(known: types.Types, ty: int) -> str {
 fn basic(ty: int) -> str {
     return match ty {
         types.STR => ""
+        types.ATOMIC_BOOL => ""
+        types.ATOMIC_I64 => ""
         types.BOOL => "i1"
         types.FLOAT => "double"
         types.F32 => "float"
@@ -127,6 +134,11 @@ pub fn of(mut known: types.Types, mut found: Map[int, Layout], ty: int) -> Layou
         let size = scalar_size(word)
         return Layout(size: size, align: size)
     }
+    let item = known.array_item(ty)
+    if item != types.ANY {
+        let one = of(mut known, mut found, item)
+        return Layout(size: one.size * known.array_count(ty), align: one.align)
+    }
     let size = match known.kinds[ty] {
         types.Kind.Of(holder, _) => holder_size(holder)
         types.Kind.Function(_) => 16
@@ -157,7 +169,7 @@ fn calculate(mut known: types.Types, mut found: Map[int, Layout], ty: int) -> La
     let id = known.def(ty)
     if not known.defs[id].is_enum {
         let inside = known.fields(ty, 0)
-        let end = place(mut known, mut found, inside, 0).end
+        let end = place(mut known, mut found, inside, 0, known.defs[id].packed).end
         return Layout(size: up_to(end.size, end.align).max(1), align: end.align)
     }
     var whole = Layout(size: 4, align: 4)
@@ -165,19 +177,22 @@ fn calculate(mut known: types.Types, mut found: Map[int, Layout], ty: int) -> La
     for i in 0..known.defs[id].variants.len() {
         let inside = known.fields(ty, i)
         if inside.len() > 0 {
-            let end = place(mut known, mut found, inside, start).end
+            let end = place(mut known, mut found, inside, start, false).end
             whole = Layout(size: whole.size.max(end.size), align: whole.align.max(end.align))
         }
     }
     return Layout(size: up_to(whole.size, whole.align), align: whole.align)
 }
 
-// Puts values one after the other, starting at `start`.
-pub fn place(mut known: types.Types, mut found: Map[int, Layout], all: List[int], start: int) -> Placed {
+// Puts values one after the other, starting at `start`. With `packed`, they have no gaps between them.
+pub fn place(mut known: types.Types, mut found: Map[int, Layout], all: List[int], start: int, packed: bool) -> Placed {
     var end = Layout(size: start, align: 1)
     var offsets = List[int]()
     for ty in all {
-        let layout = of(mut known, mut found, ty)
+        var layout = of(mut known, mut found, ty)
+        if packed {
+            layout.align = 1
+        }
         let at = up_to(end.size, layout.align)
         offsets.push(at)
         end = Layout(size: at + layout.size, align: end.align.max(layout.align))
@@ -197,21 +212,23 @@ fn payload(mut known: types.Types, mut found: Map[int, Layout], ty: int) -> int 
 // The fields of a struct, or the values of an enum's variant.
 pub fn parts(mut known: types.Types, mut found: Map[int, Layout], ty: int, variant: int) -> List[Part] {
     let all = known.fields(ty, variant)
+    let def = known.def(ty)
+    let packed = known.defs[def].packed
     var start = 0
-    if known.defs[known.def(ty)].is_enum {
+    if known.defs[def].is_enum {
         start = payload(mut known, mut found, ty)
     }
-    let placed = place(mut known, mut found, all, start)
+    let placed = place(mut known, mut found, all, start, packed)
     var list = List[Part]()
     for i in 0..all.len() {
-        list.push(Part(ty: all[i], offset: placed.offsets[i]))
+        list.push(Part(ty: all[i], offset: placed.offsets[i], loose: packed))
     }
     return list
 }
 
 // Where a closure keeps the values it uses, and the memory it needs for them.
 pub fn environment(mut known: types.Types, mut found: Map[int, Layout], all: List[int]) -> Placed {
-    var placed = place(mut known, mut found, all, TABLE)
+    var placed = place(mut known, mut found, all, TABLE, false)
     placed.end.align = placed.end.align.max(8)
     return placed
 }

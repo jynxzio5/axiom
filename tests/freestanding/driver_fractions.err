@@ -1,0 +1,54 @@
+error[freestanding] driver_fractions.ax:17:12-17:17
+    return a == b
+           ^^^^^^
+wrong: this needs a number with a fraction, and a driver can't use the registers for those: they belong to the program that Windows has interrupted
+fix: calculate with whole numbers, such as thousandths in an `int`
+
+error[freestanding] driver_fractions.ax:20:22
+pub extern fn Unused(_: float) {
+                     ^
+wrong: this needs a number with a fraction, and a driver can't use the registers for those: they belong to the program that Windows has interrupted
+fix: calculate with whole numbers, such as thousandths in an `int`
+
+error[freestanding] driver_fractions.ax:28:9-28:12
+    for part in unsafe parts.read() {
+        ^^^^
+wrong: this needs a number with a fraction, and a driver can't use the registers for those: they belong to the program that Windows has interrupted
+fix: calculate with whole numbers, such as thousandths in an `int`
+
+error[freestanding] driver_fractions.ax:31:12-31:21
+    unsafe scale(1.5)
+           ^^^^^^^^^^
+wrong: this needs a number with a fraction, and a driver can't use the registers for those: they belong to the program that Windows has interrupted
+fix: calculate with whole numbers, such as thousandths in an `int`
+
+error[freestanding] driver_fractions.ax:33:5-33:15
+    total.share += 2.0
+    ^^^^^^^^^^^
+wrong: this needs a number with a fraction, and a driver can't use the registers for those: they belong to the program that Windows has interrupted
+fix: calculate with whole numbers, such as thousandths in an `int`
+
+error[freestanding] driver_fractions.ax:33:20-33:22
+    total.share += 2.0
+                   ^^^
+wrong: this needs a number with a fraction, and a driver can't use the registers for those: they belong to the program that Windows has interrupted
+fix: calculate with whole numbers, such as thousandths in an `int`
+
+error[freestanding] driver_fractions.ax:34:17-34:44
+    let least = half(reading.share).min(0.5)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: this needs a number with a fraction, and a driver can't use the registers for those: they belong to the program that Windows has interrupted
+fix: calculate with whole numbers, such as thousandths in an `int`
+
+error[freestanding] driver_fractions.ax:35:36-35:40
+    return same(reading, other) or least > 0.1
+                                   ^^^^^
+wrong: this needs a number with a fraction, and a driver can't use the registers for those: they belong to the program that Windows has interrupted
+fix: calculate with whole numbers, such as thousandths in an `int`
+
+error[freestanding] driver_fractions.ax:35:44-35:46
+    return same(reading, other) or least > 0.1
+                                           ^^^
+wrong: this needs a number with a fraction, and a driver can't use the registers for those: they belong to the program that Windows has interrupted
+fix: calculate with whole numbers, such as thousandths in an `int`
+

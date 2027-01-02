@@ -1,0 +1,59 @@
+// axiom build --freestanding --entry Start closures.ax
+// Closures that read variables lie on the stack. The exit code says what went wrong.
+struct Size {
+    wide: int
+    high: int
+}
+
+fn twice(n: int, work: fn(int) -> int) -> int {
+    return work(work(n))
+}
+
+// Calls itself, so that the closure stays a value that is handed on.
+fn sum(count: int, work: fn(int) -> int) -> int {
+    if count == 0 {
+        return 0
+    }
+    return work(count) + sum(count - 1, work)
+}
+
+fn double(n: int) -> int {
+    return n * 2
+}
+
+fn failed(size: Size) -> Result[int, Size] {
+    return err(size)
+}
+
+fn check(extra: int, size: Size, parts: Array[u8, 4], name: str) -> i32 {
+    let add = fn(n: int) -> int { return n + extra }
+    if twice(1, add) != 11 or twice(1, double) != 4 {
+        return 1
+    }
+    // One closure in another.
+    if sum(4, fn(n: int) -> int { return add(n) * size.wide }) != 90 {
+        return 2
+    }
+    if sum(4, fn(n: int) -> int { return int(parts[n - 1]) + name.len() + size.high }) != 46 {
+        return 3
+    }
+    // A function of the library gets one, too.
+    match failed(size).map_err(fn(s: Size) -> int { return s.wide + extra }) {
+        ok(_) => return 4
+        err(n) => {
+            if n != 8 {
+                return 4
+            }
+        }
+    }
+    // Without variables, a function value can be copied.
+    let copy = double.clone()
+    if copy(4) != 8 {
+        return 5
+    }
+    return 42
+}
+
+pub extern fn Start() -> i32 {
+    return check(5, Size(wide: 3, high: 4), Array[u8, 4]([1, 2, 3, 4]), "five!")
+}

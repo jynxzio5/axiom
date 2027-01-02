@@ -195,11 +195,10 @@ fn with_suffixes(mut p: parser.Parser) -> Result[ast.Expr, parser.Failed] {
                 value = ast.Expr(kind: ast.ExprKind.Try([value]), span: start.to(p.last_span()))
             }
             token.Kind.Newline => {
+                // No statement starts with `.`, so such a line goes on with the one above.
                 if p.peek_at(1) != token.Kind.Dot {
                     return ok(value)
                 }
-                let gap = p.last_span().after().to(p.span_at(1).before())
-                p.error(report.change("syntax", p.span_at(1), "a line break ends the statement, so a line can't start with `.`", gap, ""))
                 p.advance()
             }
             _ => {
@@ -364,6 +363,9 @@ fn read_item(mut p: parser.Parser, mut items: Items) -> Result[Unit, parser.Fail
     items.values.push(read(mut p)?)
     if items.values.len() == 1 and p.peek() == token.Kind.Colon {
         return err(habits.no_map_literal(mut p, items.start))
+    }
+    if items.values.len() == 1 and p.peek() == token.Kind.Semicolon {
+        return err(habits.no_repeated_item(mut p, items.start))
     }
     return ok()
 }

@@ -1,0 +1,45 @@
+// Values with a `free` that are used after they ended or were given away. No fix may copy them.
+
+struct File {
+    handle: u64
+
+    fn free(self) {
+        print("closed")
+    }
+}
+
+struct Folder {
+    first: File
+    files: List[File]
+}
+
+fn take(own _: File) {
+}
+
+fn both(a: File, mut files: List[File]) {
+    files.clear()
+    print("{a.handle}")
+}
+
+fn main() {
+    let a = File(handle: 1)
+    take(a)
+    print("{a.handle}")
+    var list = [File(handle: 4)]
+    let look = list[0]
+    list.clear()
+    print("{look.handle}")
+    let late = [File(handle: 5)][0]
+    print("{late.handle}")
+    let b = File(handle: 6)
+    let inside = own fn() { print("{b.handle}") }
+    inside()
+    print("{b.handle}")
+    both(list[0], mut list)
+    let c = File(handle: 7)
+    for _ in 0..2 {
+        take(c)
+    }
+    let folder = Folder(first: File(handle: 8), files: list)
+    print("{folder.files.len()} {list.len()}")
+}

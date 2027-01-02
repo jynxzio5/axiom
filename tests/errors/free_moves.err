@@ -1,0 +1,42 @@
+error[moved-value] free_moves.ax:27:13
+    print("{a.handle}")
+            ^
+wrong: `a` was given away at 26:10
+fix: use `a` before it is given away, or only lend it to a function without `own`; a `File` can't be copied, because `free` would run for each copy
+
+error[borrow] free_moves.ax:31:13-31:16
+    print("{look.handle}")
+            ^^^^
+wrong: `look` looks into `list`, which changes at 30:5
+fix: use `look` before that change, or change `list` later; a `File` can't be copied, because `free` would run for each copy
+
+error[borrow] free_moves.ax:32:16-32:35
+    let late = [File(handle: 5)][0]
+               ^^^^^^^^^^^^^^^^^^^^
+wrong: this looks into a value that has no name and is freed at the end of the line
+fix: give that value a variable of its own first; a `File` can't be copied, because `free` would run for each copy
+
+error[moved-value] free_moves.ax:37:13
+    print("{b.handle}")
+            ^
+wrong: `b` was given to a closure at 35:37
+fix: use `b` before the closure; a `File` can't be copied, because `free` would run for each copy
+
+error[borrow] free_moves.ax:38:10-38:16
+    both(list[0], mut list)
+         ^^^^^^^
+wrong: the call changes `list`, so it can't use `list[0]` at the same time
+fix: do the change in a statement of its own, before or after; a `File` can't be copied, because `free` would run for each copy
+
+error[moved-value] free_moves.ax:41:14
+        take(c)
+             ^
+wrong: `c` is given away in the first round of the loop and is missing in the next one
+fix: use `c` before it is given away, or only lend it to a function without `own`; a `File` can't be copied, because `free` would run for each copy
+
+error[moved-value] free_moves.ax:44:34-44:37
+    print("{folder.files.len()} {list.len()}")
+                                 ^^^^
+wrong: `list` was given away at 43:56
+fix: use `list` before it is given away, or only lend it to a function without `own`; a `File` can't be copied, because `free` would run for each copy
+

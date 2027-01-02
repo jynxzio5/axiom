@@ -12,6 +12,7 @@ use codegen.closures
 use codegen.expressions
 use codegen.generator
 use codegen.helpers
+use codegen.tests
 use codegen.writer
 use syntax.ast
 
@@ -28,8 +29,19 @@ fn is_simple(value: program.Value) -> bool {
     }
 }
 
+// A `mut` argument that lies in a packed struct, where the function couldn't use it: it gets a copy, which is written back.
+struct Copy {
+    ty: int
+    at: str
+    to: str
+}
+
 // Calls a function. A result that doesn't fit into a register is written to `out`, otherwise that is empty.
 pub fn call(mut g: generator.Generator, mut f: writer.Writer, value: program.Value, callee: program.Call, ty: int, out: str) -> str {
+    if callee.function >= 0 and g.functions[callee.function].name == "assert" and g.in_library(callee.function) {
+        tests.check(mut g, mut f, value)
+        return "0"
+    }
     var function = ""
     var first = 0
     if callee.function < 0 {
@@ -42,10 +54,24 @@ pub fn call(mut g: generator.Generator, mut f: writer.Writer, value: program.Val
     }
     var values = List[str]()
     var held = List[int]()
+    var copies = List[Copy]()
     for i in 0..callee.modes.len() {
         let mode = callee.modes[i]
-        if mode == ast.Mode.Mut {
-            values.push(expressions.address(mut g, mut f, value.parts[first + i]))
+        if callee.function >= 0 and g.functions[callee.function].name == "Array.ptr" {
+            // The place of the array itself, never that of a copy.
+            values.push(expressions.address(mut g, mut f, value.parts[i]))
+        } else if mode == ast.Mode.Mut {
+            let at = expressions.address(mut g, mut f, value.parts[first + i])
+            let changed = f.ty(mut g, value.parts[first + i].ty)
+            if f.is_out_of_place(mut g, changed, at) {
+                let copy = f.slot(mut g, changed)
+                let now = f.load(mut g, changed, at)
+                f.store(mut g, changed, now, copy)
+                copies.push(Copy(ty: changed, at: copy.clone(), to: at))
+                values.push(copy)
+            } else {
+                values.push(at)
+            }
         } else if mode == ast.Mode.Own and value.parts[first + i].owned {
             let taken = expressions.take(mut g, mut f, value.parts[first + i])
             held.push(expressions.hold(mut g, mut f, value.parts[first + i], taken))
@@ -67,6 +93,11 @@ pub fn call(mut g: generator.Generator, mut f: writer.Writer, value: program.Val
     }
     if ty == types.NEVER {
         f.end("unreachable")
+        return result
+    }
+    for copy in copies {
+        let now = f.load(mut g, copy.ty, copy.at)
+        f.store(mut g, copy.ty, now, copy.to)
     }
     return result
 }

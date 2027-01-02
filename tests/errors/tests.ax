@@ -1,0 +1,43 @@
+// Mistakes in tests are found by every command.
+use std.fs
+use std.time
+
+test "same" {
+    let text = fs.read_text("a")?
+    let first = [1].get(0)?
+    assert(text == 1)
+    asert(true)
+    assert(first)
+    assert()
+    assert(first == 1, "they are the same")
+    assert_eq(first + 1, 2)
+    assertNotEqual(1, 2)
+    let check = assert
+    first == 2
+    assert(fn() {} == fn() {})
+    missing()
+}
+
+test "same" {
+    if time.steady() > 0 {
+        return 1
+    }
+}
+
+fn helper(x: int) {
+    assert(x == 1)
+    assert_eq(x, 1)
+    let check = fn(y: int) {
+        assert(y == 1)
+    }
+    check(2)
+}
+
+// These are names like all others.
+fn test(x: int) -> int {
+    return x
+}
+
+fn main() {
+    helper(test(1))
+}

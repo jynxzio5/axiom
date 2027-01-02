@@ -81,14 +81,33 @@ pub fn methods(mut c: checker.Checker, module: int, item: int, owner: Owner, tre
             c.words("duplicate-name", name.span, "every type already has `clone`", "delete this method, or give it another name")
         }
         let id = add_function(mut c, module, trees[i].public, "{owner.name}.{name.text}", name.span)
-        if not has_self(f) {
+        // `List[u8].zeroed(4)`
+        let of_type = module == checker.PRELUDE and owner.generics.len() > 0
+        if not has_self(f) and not of_type {
             c.words("self", name.span, "`{name.text}` has no `self`, so it can't be called on a value", "make `self` its first parameter, or move the function out of the type")
         }
         declare(mut c, checker.Body(function: id, module: module, item: item, method: i), f, owner, program.FunctionKind.Axiom)
+        if name.text == "free" and not c.modules[module].library {
+            check_free(mut c, f, owner)
+        }
         known.push(name.text.clone())
         found.push(types.Method(name: name.text.clone(), function: id))
     }
     return found
+}
+
+// `free` runs by itself when a value of the struct ends.
+fn check_free(mut c: checker.Checker, f: ast.Function, owner: Owner) {
+    let id = c.types.def(owner.ty)
+    let wrong = "`free` is what runs by itself when a value ends"
+    if id < 0 or c.types.defs[id].is_enum {
+        c.words("free", f.name.span, "{wrong}, and only a struct can have it", "give this method another name, or put the value into a struct that has the `free`")
+        return
+    }
+    let plain = f.params.len() == 1 and f.params[0].mode == ast.Mode.Read and f.result == none and f.generics.len() == 0
+    if has_self(f) and not plain {
+        c.words("free", f.name.span, "{wrong}, so nobody can give it anything or use its result", "write it as `fn free(self)`, or give this method another name")
+    }
 }
 
 // Resolves a signature. `place` says which function it is, and where its body stands.

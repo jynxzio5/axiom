@@ -1,0 +1,32 @@
+// Pointers and lists that are made or used wrong.
+use std.bytes
+
+fn main() {
+    let numbers = [1, 2]
+    let p = numbers.ptr()
+    p.cast[u8]()
+    unsafe p.cast().read()
+    let q = unsafe p.cast[str]()
+    unsafe q.read_volatile()
+    unsafe q.copy_to(q, 1)
+    p.fill(0, 1)
+    p.write_volatile(1)
+    let n = Ptr[u8].from_address(3)
+    let m = unsafe Ptr.from_address(3)
+    let o = unsafe p.from_address(3)
+    let far = unsafe p.offset(3)
+    let k = List[str].zeroed(3)
+    let l = List.zeroed(3)
+    let v = [1].zeroed(3)
+    let u = List[int].push(3)
+    let t = List[int].zero(3)
+    let s = List[int].zeroed
+    let r = Map[str, int].with_capacity(3)
+    numbers.copy_from(0, [1], 0, 1)
+    var names = ["a"]
+    names.copy_from(0, ["b"], 0, 1)
+    let data = [u8(1), 2, 3, 4]
+    bytes.write_u32(mut data, 0, 1)
+    print("{bytes.read_u32(data)} {bytes.read_u8(data, 0)}")
+    print("{1.wrapping_add(2)} {1.5.wrapping_add(2)} {u8(1).wrapping_add(300)}")
+}

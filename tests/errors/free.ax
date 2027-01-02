@@ -1,0 +1,91 @@
+// Structs with a `free` of their own, and what would run it twice.
+use std.thread
+
+struct Early {
+    files: List[File]
+}
+
+struct File {
+    handle: u64
+
+    fn free(self) {
+        print("closed")
+    }
+
+    fn reset(mut self) {
+        self.free()
+    }
+
+    fn twin(self) -> File {
+        return self.clone()
+    }
+}
+
+struct Wrong {
+    a: int
+
+    fn free(mut self) {
+    }
+}
+
+struct Result2 {
+    a: int
+
+    fn free(self) -> bool {
+        return true
+    }
+}
+
+struct More {
+    a: int
+
+    fn free(self, now: bool) {
+    }
+}
+
+enum Some {
+    One
+
+    fn free(self) {
+    }
+}
+
+fn take(own _: File) {
+}
+
+fn give(file: File) {
+    take(file)
+}
+
+fn first(files: List[File]) -> File {
+    return files[0]
+}
+
+fn keep(file: File) -> fn() {
+    return fn() { print("{file.handle}") }
+}
+
+fn main() {
+    let a = File(handle: 1)
+    a.free()
+    let b = a.clone()
+    let early = Early(files: [a])
+    let c = early.clone()
+    take(a)
+    let d = [File(handle: 2)]
+    let e = d.clone()
+    let f = some(File(handle: 3))
+    let g = f.clone()
+    var list = [File(handle: 4)]
+    let look = list[0]
+    list.clear()
+    print("{look.handle}")
+    let late = [File(handle: 5)][0]
+    let inside = own fn() { print("{late.handle}") }
+    for file in d {
+        take(file)
+    }
+    let shared = thread.Shared(File(handle: 6))
+    let copy = shared.get()
+    list.push(list[0])
+}

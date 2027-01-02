@@ -1,0 +1,12 @@
+pub static HITS = AtomicI64(0)
+// The same name as in the other module, but another static.
+static NEXT = AtomicI64(100)
+
+pub fn hit() {
+    HITS.add(1)
+    NEXT.add(-1)
+}
+
+pub fn misses() -> int {
+    return NEXT.get()
+}

@@ -1,0 +1,55 @@
+// The time of day, and how long something takes.
+//
+//     let start = time.steady()
+//     work()
+//     print("{time.text(time.now())}: done in {time.steady() - start} ms")
+
+use std.system
+
+// This moment: milliseconds since the start of 1970 in UTC, as most programs write it down. Somebody can set the clock of
+// the computer, so this may also jump back.
+pub fn now() -> int {
+    return system.now()
+}
+
+// Milliseconds on a clock that only goes forward, to measure how long something takes. The number alone means nothing.
+pub fn steady() -> int {
+    return system.steady()
+}
+
+const DAY = 86400000
+// The days from 1 March of the year 0 to the start of 1970, and in 400 years.
+const TO_1970 = 719468
+const ERA = 146097
+// The first moment of the year 0, and of the year 10000.
+const FIRST = -62167219200000
+const AFTER_LAST = 253402300800000
+
+// The moment as text, in UTC: "2027-01-01T18:41:00.123Z". That form is understood everywhere, and sorts by time.
+pub fn text(moment: int) -> str {
+    if moment < FIRST or moment >= AFTER_LAST {
+        panic("{moment} is no moment in the years 0 to 9999")
+    }
+    // Counted from a start that lies before all of them, so that nothing is negative.
+    let since = moment + (TO_1970 + ERA) * DAY
+    let in_day = since % DAY
+    let days = since / DAY
+    // Years that start in March have their extra day at the end.
+    let in_era = days % ERA
+    let year_of_era = (in_era - in_era / 1460 + in_era / 36524 - in_era / 146096) / 365
+    let in_year = in_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100)
+    let from_march = (5 * in_year + 2) / 153
+    let day = in_year - (153 * from_march + 2) / 5 + 1
+    var month = from_march + 3
+    var year = year_of_era + days / ERA * 400 - 400
+    if month > 12 {
+        month -= 12
+        year += 1
+    }
+    return "{digits(year, 4)}-{digits(month, 2)}-{digits(day, 2)}T{digits(in_day / 3600000, 2)}:{digits(in_day / 60000 % 60, 2)}:{digits(in_day / 1000 % 60, 2)}.{digits(in_day % 1000, 3)}Z"
+}
+
+fn digits(number: int, count: int) -> str {
+    let text = "{number}"
+    return "{"0".repeat(count - text.len())}{text}"
+}

@@ -59,11 +59,11 @@ fn test(mut g: generator.Generator, mut f: writer.Writer, pattern: program.Patte
         program.Pattern.Any => return
         program.Pattern.Bind(_) => return
         program.Pattern.Int(number) => {
-            let value = f.load(g, ty, at)
+            let value = f.load(mut g, ty, at)
             fits = f.value("icmp eq {g.scalar(ty)} {value}, {number}")
         }
         program.Pattern.Bool(yes) => {
-            let value = f.load(g, ty, at)
+            let value = f.load(mut g, ty, at)
             fits = f.value("icmp eq i1 {value}, {yes}")
         }
         program.Pattern.Text(text) => {
@@ -73,7 +73,7 @@ fn test(mut g: generator.Generator, mut f: writer.Writer, pattern: program.Patte
         }
         program.Pattern.Variant(variant, _) => {
             if g.is_nullable(ty) {
-                let value = f.load(g, ty, at)
+                let value = f.load(mut g, ty, at)
                 var word = "eq"
                 if variant == 0 {
                     word = "ne"

@@ -84,6 +84,11 @@ pub fn read(mut c: checker.Checker, trees: List[List[ast.Item]], open: str) -> I
     var found = List[Name]()
     var last = source.Span(file: -1, start: 0, end: 0)
     for noted in c.names.uses {
+        if is_test(c, noted.meaning) {
+            // Its name is a text, and only the outline shows it.
+            number(c, trees, mut numbers, noted.meaning)
+            continue
+        }
         if shown[noted.span.file] and noted.span != last {
             last = noted.span
             found.push(Name(span: noted.span, declaration: number(c, trees, mut numbers, noted.meaning)))
@@ -103,6 +108,13 @@ pub fn read(mut c: checker.Checker, trees: List[List[ast.Item]], open: str) -> I
         fitting.push(Fitting(text: one.text.clone(), declaration: declaration))
     }
     return Inspection(declarations: numbers.declarations.clone(), names: found, outline: outline, fitting: fitting)
+}
+
+fn is_test(c: checker.Checker, meaning: names.Meaning) -> bool {
+    return match meaning {
+        names.Meaning.Function(id) => c.program.functions[id].is_test()
+        _ => false
+    }
 }
 
 // Which files an editor wants to hear about: those of the program, and the open one.
@@ -142,6 +154,7 @@ fn note_declarations(mut c: checker.Checker, trees: List[List[ast.Item]]) {
         for entry in c.modules[i].names {
             match entry.value.definition {
                 checker.Definition.Constant(index) => found.push(names.Use(span: entry.value.span, meaning: names.Meaning.Constant(index)))
+                checker.Definition.Static(index) => found.push(names.Use(span: entry.value.span, meaning: names.Meaning.Static(index)))
                 _ => {}
             }
         }
@@ -219,6 +232,9 @@ fn type_text(c: checker.Checker, def: types.TypeDef) -> str {
     var head = "{word} {def.name}{generics_text(c, def.generics)}"
     if def.external {
         head = "extern {head}"
+    }
+    if def.packed {
+        head = "packed {head}"
     }
     if interfaces.len() > 0 {
         head = "{head}: {interfaces.join(", ")}"
@@ -320,6 +336,10 @@ fn declaration(c: checker.Checker, trees: List[List[ast.Item]], meaning: names.M
         names.Meaning.Function(id) => {
             let f = c.program.functions[id]
             let short = f.short_name()
+            if f.is_test() {
+                let name = c.text(f.span)
+                return make(c, "test", name[1..name.len() - 1], "test {name}", f.module, some(f.span))
+            }
             if short == f.name {
                 return make(c, "function", short, function_text(c, f), f.module, some(f.span))
             }
@@ -340,6 +360,11 @@ fn declaration(c: checker.Checker, trees: List[List[ast.Item]], meaning: names.M
                 none => {}
             }
             return make(c, "constant", constant.name, constant_text(c, constant), constant.module, place)
+        }
+        names.Meaning.Static(index) => {
+            let declared = c.statics[index].clone()
+            let text = "static {declared.name.text} = {c.text(declared.tree.span)}"
+            return make(c, "constant", declared.name.text, text, declared.module, some(declared.name.span))
         }
         names.Meaning.Field(id, i) => {
             let def = c.types.defs[id]
@@ -397,6 +422,8 @@ fn builtin_type(c: checker.Checker, trees: List[List[ast.Item]], name: str) -> D
     var text = name.clone()
     if types.holder(name) != none {
         text = "{name}[T]"
+    } else if name == "Array" {
+        text = "Array[T, N]"
     }
     var found = make(c, "type", name, text, checker.PRELUDE, place)
     if name == "Never" {
@@ -468,6 +495,7 @@ fn outline_of(c: checker.Checker, trees: List[List[ast.Item]], numbers: Numbers,
         match item.kind {
             ast.ItemKind.Use(_) => {}
             ast.ItemKind.Const(constant) => add(mut outline, numbers, constant.name, item.span, List[Part]())
+            ast.ItemKind.Static(tree) => add(mut outline, numbers, tree.name, item.span, List[Part]())
             ast.ItemKind.Struct(tree) => {
                 var parts = List[Part]()
                 for field in tree.fields {
@@ -496,6 +524,7 @@ fn outline_of(c: checker.Checker, trees: List[List[ast.Item]], numbers: Numbers,
                 add(mut outline, numbers, tree.name, item.span, parts)
             }
             ast.ItemKind.Function(tree) => add(mut outline, numbers, tree.name, item.span, List[Part]())
+            ast.ItemKind.Test(tree) => add(mut outline, numbers, tree.name, item.span, List[Part]())
             ast.ItemKind.Extern(tree) => add_methods(mut outline, numbers, tree.functions)
             ast.ItemKind.Builtin(tree) => {
                 var parts = List[Part]()

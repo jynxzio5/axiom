@@ -1,0 +1,120 @@
+error[syntax] sizes.ax:3:1-3:6
+packed struct Words {
+^^^^^^
+wrong: only an `extern struct` can be `packed`; Axiom lays out the others itself
+fix: insert `extern ` at 3:8
+
+error[syntax] sizes.ax:7:1-7:13
+extern packed struct Turned {
+^^^^^^^^^^^^^
+wrong: `packed` stands in front of `extern`
+fix: replace 7:1-7:13 with `packed extern`
+
+error[syntax] sizes.ax:11:1-11:6
+packed enum Kind {
+^^^^^^
+wrong: `packed` stands only in front of an `extern struct`
+fix: write `packed extern struct Name { ... }`
+
+error[c-type] sizes.ax:28:11-28:13
+    name: str
+          ^^^
+wrong: C has no type like `str`
+fix: use `Ptr[u8]` and pass `text.to_c()`, or `Ptr[u16]` and `text.to_c16()` for Windows functions that end in W
+
+error[constant] sizes.ax:32:14-32:32
+const LATE = Head(a: 1, size: 2)
+             ^^^^^^^^^^^^^^^^^^^
+wrong: a constant's value must be known before the program runs
+fix: use numbers, texts without `{ }`, `true`, `false`, other constants and operators; for everything else write a function
+
+error[c-type] sizes.ax:47:13-47:29
+    print("{size_of[Window]()} {size_of()} {size_of[int, int]()} {size_of[Foo]()}")
+            ^^^^^^^^^^^^^^^^^
+wrong: only C knows what is inside `Window` and how large it is
+fix: ask the C library for the size, or list the fields of `Window`
+
+error[type-mismatch] sizes.ax:47:33-47:41
+    print("{size_of[Window]()} {size_of()} {size_of[int, int]()} {size_of[Foo]()}")
+                                ^^^^^^^^^
+wrong: nothing here says what the type `T` of `size_of` is
+fix: write the types after the name: `size_of[int](...)`
+
+error[type-mismatch] sizes.ax:47:45-47:51
+    print("{size_of[Window]()} {size_of()} {size_of[int, int]()} {size_of[Foo]()}")
+                                            ^^^^^^^
+wrong: `size_of` takes 1 type argument, found 2
+fix: write all of them, such as `size_of[int](...)`, or none
+
+error[c-type] sizes.ax:48:13-48:31
+    print("{offset_of[Plain](a)} {offset_of[Head](sise)} {offset_of(a)} {offset_of[Head]("a")} {offset_of[int](a)}")
+            ^^^^^^^^^^^^^^^^^^^
+wrong: only an `extern struct` has fields at fixed places, and `Plain` is none
+fix: declare `Plain` as `extern struct`, or as `packed extern struct`
+
+error[unknown-name] sizes.ax:48:51-48:54
+    print("{offset_of[Plain](a)} {offset_of[Head](sise)} {offset_of(a)} {offset_of[Head]("a")} {offset_of[int](a)}")
+                                                  ^^^^
+wrong: `Head` has no field `sise`
+fix: replace 48:51-48:54 with `size`
+
+error[arguments] sizes.ax:48:59-48:70
+    print("{offset_of[Plain](a)} {offset_of[Head](sise)} {offset_of(a)} {offset_of[Head]("a")} {offset_of[int](a)}")
+                                                          ^^^^^^^^^^^^
+wrong: `offset_of` needs a struct and the name of a field
+fix: write it as `offset_of[Header](size)`, with an `extern struct` and one of its fields
+
+error[arguments] sizes.ax:48:90-48:92
+    print("{offset_of[Plain](a)} {offset_of[Head](sise)} {offset_of(a)} {offset_of[Head]("a")} {offset_of[int](a)}")
+                                                                                         ^^^
+wrong: this is not the name of a field
+fix: write it as `offset_of[Header](size)`, with an `extern struct` and one of its fields
+
+error[c-type] sizes.ax:48:97-48:113
+    print("{offset_of[Plain](a)} {offset_of[Head](sise)} {offset_of(a)} {offset_of[Head]("a")} {offset_of[int](a)}")
+                                                                                                ^^^^^^^^^^^^^^^^^
+wrong: only an `extern struct` has fields at fixed places, and `int` is none
+fix: use an `extern struct`
+
+error[type-mismatch] sizes.ax:49:5-49:13
+    nothing()
+    ^^^^^^^^^
+wrong: nothing here says what the type `T` of `nothing` is
+fix: write the types after the name: `nothing[int](...)`
+
+error[type-mismatch] sizes.ax:50:5-50:11
+    nothing[int, str]()
+    ^^^^^^^
+wrong: `nothing` takes 1 type argument, found 2
+fix: write all of them, such as `nothing[int](...)`, or none
+
+error[type-mismatch] sizes.ax:51:5-51:9
+    plain[int]()
+    ^^^^^
+wrong: `plain` takes 0 type arguments, found 1
+fix: write the name without `[ ]`
+
+error[type-mismatch] sizes.ax:53:5-53:7
+    two[int](3)
+    ^^^
+wrong: `two` takes 2 type arguments, found 1
+fix: write all of them, such as `two[int, int](...)`, or none
+
+error[type-mismatch] sizes.ax:54:13-54:24
+    let s = size_of[int]
+            ^^^^^^^^^^^^
+wrong: types after the name of a function belong to a call
+fix: write `size_of[int](...)`
+
+error[type-mismatch] sizes.ax:55:13-55:21
+    let t = List[int]
+            ^^^^^^^^^
+wrong: `List[int]` is a type, not a value
+fix: insert `()` at 55:22
+
+error[pattern] sizes.ax:57:9-57:12
+        SIZE => print("a size")
+        ^^^^
+wrong: the value of `SIZE` can't be a pattern
+fix: compare with `==` and `if` instead
+

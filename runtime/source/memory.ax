@@ -47,7 +47,9 @@ struct Bin {
 const BIN = u64(24)
 // What the bins of a thread need, and what all threads share: for each size the first batch and a lock.
 pub const FOR_A_THREAD = SIZES * BIN
-pub const FOR_ALL_THREADS = SIZES * 16
+pub const FOR_ALL_THREADS = (SIZES + 1) * 16
+// Behind the sizes stands what ended threads have left of their fresh memory. Each piece starts with its length.
+const RESTS = SIZES
 
 struct Shared {
     batches: u64
@@ -220,8 +222,14 @@ fn find(here: u64, number: u64) -> u64 {
     return block
 }
 
-// The more memory a program uses, the more it gets at once.
+// The more memory a program uses, the more it gets at once. But each thread starts small, because many of them only need a
+// little.
 fn add_region(here: u64) -> bool {
+    let rest = take_batch(RESTS)
+    if rest != 0 {
+        refresh(here, rest, raw.word(rest))
+        return true
+    }
     var shared = all_shared()
     let taken = raw.address_of(mut shared[0].taken)
     let known = raw.shared_word(taken)
@@ -231,16 +239,27 @@ fn add_region(here: u64) -> bool {
     } else if size > LARGEST_REGION {
         size = LARGEST_REGION
     }
+    var me = local.facts(here)
+    if me[0].region == 0 {
+        size = SMALLEST_REGION
+    } else if size > me[0].region * 2 {
+        size = me[0].region * 2
+    }
+    me[0].region = size
     let region = system.new_region(size)
     if region == 0 {
         return false
     }
     raw.add_shared(taken, size)
+    refresh(here, region, size)
+    return true
+}
+
+fn refresh(here: u64, region: u64, size: u64) {
     use_up(here)
     var me = local.facts(here)
     me[0].fresh = region
     me[0].left = size
-    return true
 }
 
 // Puts what is left of the fresh memory into the lists, in blocks as large as possible.
@@ -262,15 +281,25 @@ fn use_up(here: u64) {
     }
 }
 
-// Gives everything to the other threads.
+// Gives everything to the other threads. Nothing in here may need memory, not even a list: what the thread takes now, nobody
+// gives back.
 pub fn give_back(here: u64) {
+    var me = local.facts(here)
+    if me[0].left >= LARGEST {
+        // In one piece, because the next thread may need blocks of any size. In blocks of one size, it would be of no use to
+        // most threads, and each of them would ask Windows for more.
+        raw.set(me[0].fresh, me[0].left)
+        give_batch(RESTS, me[0].fresh)
+        me[0].left = 0
+    }
     use_up(here)
     for i in 0..int(SIZES) {
         let bin = bin_at(here, u64(i))
-        for batch in [bin[0].free, bin[0].spare] {
-            if batch != 0 {
-                give_batch(u64(i), batch)
-            }
+        if bin[0].free != 0 {
+            give_batch(u64(i), bin[0].free)
+        }
+        if bin[0].spare != 0 {
+            give_batch(u64(i), bin[0].spare)
         }
     }
 }

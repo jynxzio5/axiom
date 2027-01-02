@@ -18,3 +18,6 @@
 11: panic at threads.ax:114:21: every thread waits for another one, so the program stands still
   threads.ax:114:21 waits for a message, but nobody is left who could send one or call `close()`
 12: panic at threads.ax:119:30: 5000 threads run at the same time; use `thread.map`, or a few threads that take their work from a channel
+13: panic at threads.ax:133:21: every thread waits for another one, so the program stands still
+  threads.ax:133:21 waits for a thread to end
+  threads.ax:131:24 waits for a message, but nobody is left who could send one or call `close()`

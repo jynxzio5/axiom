@@ -119,6 +119,19 @@ fn main() {
                 workers.push(thread.start(fn() { thread.sleep(60_000) }))
             }
         }
+        "13" => {
+            // As long as a wait has a limit, it isn't the last one. What comes after it is.
+            let channel = thread.Channel[int]()
+            let mine = channel.clone()
+            let worker = thread.start(own fn() -> int {
+                match mine.receive_within(50) {
+                    thread.Arrival.TimedOut => print("nothing yet")
+                    _ => print("?")
+                }
+                return mine.receive().unwrap_or(0)
+            })
+            print("{worker.wait()}")
+        }
         _ => print("done")
     }
 }

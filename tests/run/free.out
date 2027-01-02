@@ -1,0 +1,64 @@
+block
+  anna says hello
+  anna leaves
+moved
+  on the way
+  ben leaves
+temporary
+  cleo says hello
+  cleo leaves
+replaced
+  dora leaves
+loop
+  round 0, 0
+  ticket 0 is torn
+  ticket 1 is torn
+  round 2, 2
+  ticket 2 is torn
+list
+  fay says hello
+  hal leaves
+  removed gus
+  fay leaves
+struct
+  ida says hello
+  ida leaves
+  jon leaves
+early
+  first leaves
+  ok 1
+  second leaves
+  first leaves
+  err two
+  first says hello
+  second leaves
+  first leaves
+  ok 3
+option
+  got 7
+  ticket 7 is torn
+enum
+  nobody
+  on the way
+  kim leaves
+  ticket 9 is torn
+  lea says hello
+  lea leaves
+generic
+  3 5
+  box 4 is opened
+  box 3 is opened
+  max leaves
+c
+  handle 44 is closed
+closure
+  nora says hello
+  nora says hello
+  nora leaves
+shared
+  true true
+  gus leaves
+end
+  quin leaves
+  gus leaves
+  emil leaves

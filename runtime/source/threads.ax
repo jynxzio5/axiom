@@ -107,17 +107,11 @@ fn wake(mut all: World, address: u64, held: bool, everyone: bool) -> u32 {
             at = next
             continue
         }
-        if before == 0 {
-            all.first = next
-        } else {
-            var one = local.facts(before)
-            one[0].next = next
+        take_out(mut all, before, at)
+        if not waiter[0].timed {
+            all.waiting -= 1
+            count_running(mut all, waiter[0].number, waiter[0].counted, 1)
         }
-        if next == 0 {
-            all.last = before
-        }
-        all.waiting -= 1
-        count_running(mut all, waiter[0].number, waiter[0].counted, 1)
         // The thread sleeps until this changes, and may be gone right afterwards.
         let woken = raw.address_of(mut waiter[0].woken)
         raw.store_shared(woken, u32(1))
@@ -126,6 +120,20 @@ fn wake(mut all: World, address: u64, held: bool, everyone: bool) -> u32 {
         at = next
     }
     return count
+}
+
+// Takes a thread out of the chain, in which it stands behind `before`.
+fn take_out(mut all: World, before: u64, at: u64) {
+    let next = local.facts(at)[0].next
+    if before == 0 {
+        all.first = next
+    } else {
+        var one = local.facts(before)
+        one[0].next = next
+    }
+    if next == 0 {
+        all.last = before
+    }
 }
 
 const MAIN = u32(1)
@@ -183,8 +191,9 @@ fn stand_still(all: World) -> Never {
     panics.stop(message, waiting[0].place)
 }
 
-// Sleeps until another thread calls `wake` for this address. The caller has the lock of the world and loses it.
-fn wait(address: u64, reason: int, place: u64) {
+// Sleeps until another thread calls `wake` for this address. The caller has the lock of the world and loses it. With a
+// limit in milliseconds the thread counts as running, because it goes on by itself; `false` says that nobody woke it.
+fn wait(address: u64, reason: int, place: u64, limit: u32) -> bool {
     let here = local.here()
     var me = local.facts(here)
     let woken = raw.address_of(mut me[0].woken)
@@ -193,6 +202,7 @@ fn wait(address: u64, reason: int, place: u64) {
     me[0].reason = reason
     me[0].place = place
     me[0].next = 0
+    me[0].timed = limit != system.FOREVER
     var all = world()
     if all[0].last == 0 {
         all[0].first = here
@@ -201,6 +211,11 @@ fn wait(address: u64, reason: int, place: u64) {
         last[0].next = here
     }
     all[0].last = here
+    if me[0].timed {
+        unlock_world()
+        system.wait_while(woken, 0, limit)
+        return not is_asleep(woken) or not give_up(here, woken)
+    }
     all[0].waiting += 1
     if me[0].counted {
         count_running(mut all[0], me[0].number, true, -1)
@@ -210,8 +225,28 @@ fn wait(address: u64, reason: int, place: u64) {
     }
     unlock_world()
     while is_asleep(woken) {
-        system.wait_while(woken, 0)
+        system.wait_while(woken, 0, system.FOREVER)
     }
+    return true
+}
+
+// The time of this thread is over, so it doesn't wait any more. `false` if somebody has woken it a moment ago.
+fn give_up(here: u64, woken: u64) -> bool {
+    lock_world()
+    let alone = is_asleep(woken)
+    if alone {
+        var all = world()
+        var before = u64(0)
+        var at = all[0].first
+        while at != here {
+            before = at
+            at = local.facts(at)[0].next
+        }
+        take_out(mut all[0], before, at)
+        raw.store_shared(woken, u32(1))
+    }
+    unlock_world()
+    return alone
 }
 
 fn is_asleep(woken: u64) -> bool {
@@ -296,7 +331,7 @@ fn wait_for_lock(cell: u64, place: u64) {
             unlock_world()
             return
         }
-        wait(cell, LOCK, place)
+        wait(cell, LOCK, place, system.FOREVER)
     }
 }
 
@@ -339,8 +374,16 @@ fn wake_others(cell: u64, wanted: bool, asleep: bool, everyone: bool) {
 
 // Lets go of the lock, sleeps until `ax_cell_unlock` wakes this thread, and takes the lock again.
 pub fn ax_cell_sleep(cell: Ptr[u8], reason: int, place: Ptr[u8]) {
+    sleep(cell.address(), reason, place.address(), system.FOREVER)
+}
+
+// The same, but for a message and at most so many milliseconds. May also end earlier.
+pub fn ax_cell_sleep_for(cell: Ptr[u8], milliseconds: int, place: Ptr[u8]) {
+    sleep(cell.address(), MESSAGE, place.address(), u32(milliseconds.max(0).min(LONGEST_PAUSE)))
+}
+
+fn sleep(address: u64, reason: int, place: u64, limit: u32) {
     program.ax_flush()
-    let address = cell.address()
     lock_world()
     raw.add_shared(address + SLEEPERS, u32(1))
     raw.store_shared(address + HOLDER, NOBODY)
@@ -348,8 +391,10 @@ pub fn ax_cell_sleep(cell: Ptr[u8], reason: int, place: Ptr[u8]) {
         var all = world()
         wake(mut all[0], address, true, false)
     }
-    wait(address, reason, place.address())
-    lock(address, place.address())
+    if not wait(address, reason, place, limit) {
+        raw.add_shared(address + SLEEPERS, 0 - u32(1))
+    }
+    lock(address, place)
 }
 
 // ---- new threads
@@ -493,7 +538,7 @@ pub fn ax_each(count: int, work: fn(int), place: Ptr[u8]) {
     lock_world()
     let left = raw.shared_whole(raw.address_of(mut spread.left))
     if left != 0 {
-        wait(address, OTHERS, place.address())
+        wait(address, OTHERS, place.address(), system.FOREVER)
     } else {
         unlock_world()
     }

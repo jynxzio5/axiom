@@ -1,0 +1,33 @@
+// Random numbers from the operating system, which nobody can guess: also good for keys and passwords.
+
+use std.system
+
+// A number from 0 to `limit` - 1, each as likely as the others: `random.below(6) + 1` is a die.
+pub fn below(limit: int) -> int {
+    if limit < 1 {
+        panic("there is no number from 0 on below {limit}")
+    }
+    // The numbers after the last whole round would make the small ones more likely.
+    let most = 9223372036854775807
+    let end = most - most % limit
+    while true {
+        var number = 0
+        for byte in bytes(8) {
+            number = ((number & 36028797018963967) << 8) | int(byte)
+        }
+        if number < end {
+            return number % limit
+        }
+    }
+}
+
+pub fn bytes(count: int) -> List[u8] {
+    var found = List[u8]()
+    for _ in 0..count {
+        found.push(0)
+    }
+    if count > 0 {
+        system.randomize(found)
+    }
+    return found
+}

@@ -1,0 +1,56 @@
+// Bytes, lists and numbers that don't fit. Every message has to name the line here, not the one in the library.
+use std.bytes
+use std.env
+
+static COUNT = AtomicI64(9223372036854775807)
+
+fn main() {
+    let number = env.args()[0].parse_int().expect("a number")
+    let minus = number - number - 1
+    var data = List[u8].zeroed(8)
+    if number == 1 {
+        bytes.write_u32(mut data, 5, 1)
+    }
+    if number == 2 {
+        print("{bytes.read_u64(data, minus)}")
+    }
+    if number == 3 {
+        print("{bytes.read_u16(data, 9223372036854775807)}")
+    }
+    if number == 4 {
+        print(bytes.read_c(data, 9))
+    }
+    if number == 5 {
+        bytes.write_c(mut data, 4, "long")
+    }
+    if number == 6 {
+        bytes.write_c16(mut data, 1, "abc")
+    }
+    if number == 7 {
+        data.copy_from(6, [1, 2, 3], 0, 3)
+    }
+    if number == 8 {
+        data.copy_from(0, [1, 2, 3], 1, 3)
+    }
+    if number == 9 {
+        data.copy_from(0, [1, 2, 3], 1, minus)
+    }
+    if number == 10 {
+        print("{List[int].zeroed(minus).len()}")
+    }
+    if number == 11 {
+        print("{List[int].with_capacity(4611686018427387904).len()}")
+    }
+    if number == 12 {
+        unsafe data.ptr().fill(1, minus)
+    }
+    if number == 13 {
+        unsafe data.ptr().copy_to(data.ptr(), minus)
+    }
+    if number == 14 {
+        print("{COUNT.add(1)}")
+    }
+    if number == 15 {
+        print("{bytes.read_c16(data, minus)}")
+    }
+}

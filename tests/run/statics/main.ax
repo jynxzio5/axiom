@@ -1,0 +1,64 @@
+// Statics: shared by every thread, by C's callbacks and by all modules.
+use counters
+use std.thread
+
+extern "msvcrt" {
+    fn qsort(items: Ptr[i32], count: u64, size: u64, compare: extern fn(Ptr[i32], Ptr[i32]) -> i32)
+}
+
+const START = 40
+
+static COMPARED = AtomicI64(0)
+static STOPPED = AtomicBool(false)
+static READY = AtomicBool(true)
+static NEXT = AtomicI64(START + 2)
+static LOWEST = AtomicI64(-9223372036854775808)
+
+// C passes nothing else along here, so the count has to be a static.
+extern fn compare(a: Ptr[i32], b: Ptr[i32]) -> i32 {
+    COMPARED.add(1)
+    let x = unsafe a.read()
+    let y = unsafe b.read()
+    if x == y {
+        return 0
+    }
+    return match x < y {
+        true => -1
+        false => 1
+    }
+}
+
+fn next() -> int {
+    return NEXT.add(1)
+}
+
+fn main() {
+    print("{NEXT.get()} {next()} {next()} {LOWEST.get()} {READY.get()}")
+    let numbers = [i32(3), 1, 2]
+    unsafe qsort(numbers.ptr(), 3, 4, compare)
+    print("{numbers} {COMPARED.get() > 0}")
+
+    print("{STOPPED.get()} {STOPPED.swap(true)} {STOPPED.get()}")
+    STOPPED.set(false)
+    print("{STOPPED.get()}")
+    print("{NEXT.swap(7)} {NEXT.replace(7, 8)} {NEXT.replace(7, 9)} {NEXT.get()} {NEXT.add(-10)}")
+
+    var threads = List[thread.Thread[int]]()
+    for _ in 0..8 {
+        threads.push(thread.start(fn() -> int {
+            for _ in 0..1000 {
+                counters.HITS.add(1)
+                counters.hit()
+            }
+            while not STOPPED.get() {
+                thread.sleep(1)
+            }
+            return counters.HITS.get()
+        }))
+    }
+    STOPPED.set(true)
+    for one in own threads {
+        one.wait()
+    }
+    print("{counters.HITS.get()} {counters.misses()}")
+}

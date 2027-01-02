@@ -1,0 +1,40 @@
+// axiom build --freestanding --driver driver_fractions.ax
+// A driver can't calculate with fractions, whatever way it gets them.
+extern "ntoskrnl" {
+    fn scale(by: f32) -> f32
+}
+
+extern struct Reading {
+    id: u64
+    share: float
+}
+
+fn half(x: float) -> float {
+    return x / 2.0
+}
+
+fn same[T](a: T, b: T) -> bool {
+    return a == b
+}
+
+pub extern fn Unused(_: float) {
+}
+
+pub extern fn Look(given: Ptr[Reading], parts: Ptr[Array[f32, 4]]) -> bool {
+    // Copies are fine.
+    let reading = unsafe given.read()
+    let other = reading
+    var count = 0
+    for part in unsafe parts.read() {
+        count += 1
+    }
+    unsafe scale(1.5)
+    var total = unsafe given.read()
+    total.share += 2.0
+    let least = half(reading.share).min(0.5)
+    return same(reading, other) or least > 0.1
+}
+
+pub extern fn DriverEntry(_: Ptr[u8], _2: Ptr[u8]) -> i32 {
+    return 0
+}

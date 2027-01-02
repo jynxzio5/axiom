@@ -12,9 +12,12 @@
 
 use std.http.message
 use std.http.server
+use std.http.socket
 use std.http.url
 use std.json
 use std.net
+use std.net.system
+use std.random
 use std.thread
 use std.unicode
 
@@ -77,12 +80,56 @@ pub struct Request {
 
     // Adds a field of a form to the body, as a browser sends it.
     pub fn with_field(own self, name: str, value: str) -> Request {
+        if self.boundary() != none {
+            return self.with_part("name=\"{in_quotes(name)}\"\r\n", value.bytes())
+        }
         let field = "{url.encode(name)}={url.encode(value)}"
         if self.body.len() == 0 {
             return self.with_body("application/x-www-form-urlencoded", field.bytes())
         }
         let body = "{self.body_text()}&{field}".bytes()
         return self.with_body("application/x-www-form-urlencoded", body)
+    }
+
+    // Adds a file to a form, as a browser sends it. `file` is its name there, and `kind` its media type.
+    pub fn with_file(own self, name: str, file: str, kind: str, bytes: List[u8]) -> Request {
+        var request = self
+        if request.boundary() == none {
+            // A form with files has another form of body, in which the fields that are there come first.
+            let fields = url.fields(request.body_text())
+            message.set(mut request.headers, "content-type", "{FORM}{random_name()}")
+            request.body.clear()
+            for field in fields {
+                request = request.with_field(field.name, field.value)
+            }
+        }
+        match message.problem([message.Header(name: "type", value: kind.clone())]) {
+            some(_) => request.problem = some("the type of the file \"{file}\" contains a sign that can't be there")
+            none => {}
+        }
+        return request.with_part("name=\"{in_quotes(name)}\"; filename=\"{in_quotes(file)}\"\r\ncontent-type: {kind}\r\n", bytes)
+    }
+
+    // What stands between the parts of a form with files, if the body is one.
+    fn boundary(self) -> Option[str] {
+        let kind = self.header("content-type")?
+        if not kind.starts_with(FORM) {
+            return none
+        }
+        return some(kind[FORM.len()..kind.len()].clone())
+    }
+
+    fn with_part(own self, head: str, bytes: List[u8]) -> Request {
+        var request = self
+        let boundary = request.boundary().unwrap_or("")
+        let end = "--{boundary}--\r\n"
+        for _ in 0..end.len().min(request.body.len()) {
+            request.body.pop()
+        }
+        net.add_all(mut request.body, "--{boundary}\r\ncontent-disposition: form-data; {head}\r\n".bytes())
+        net.add_all(mut request.body, bytes)
+        net.add_all(mut request.body, "\r\n{end}".bytes())
+        return request
     }
 
     // Any body. `kind` is its media type, such as "image/png".
@@ -102,12 +149,9 @@ pub struct Request {
     // Sends the request and waits for the whole answer. Any answer is `ok`, also one with the status 404 or 500.
     // Redirects are followed.
     pub fn send(self) -> Result[Response, net.Error] {
-        match self.problem {
-            some(problem) => return err(net.Error.Invalid(problem.clone()))
-            none => {}
-        }
-        if self.place.host == "" {
-            return err(net.Error.Invalid("\"{self.place.target}\" has no host; a request needs an address such as https://example.com{self.place.target}"))
+        self.check()?
+        if self.place.socket {
+            return err(net.Error.Invalid("{self.place.show()} is the address of a WebSocket; open it with `.connect()` instead of `.send()`"))
         }
         var request = self.clone()
         for _ in 0..MOST_REDIRECTS {
@@ -119,14 +163,70 @@ pub struct Request {
         }
         return err(net.Error.Invalid("{self.place.host} redirects more than {MOST_REDIRECTS} times"))
     }
+
+    // Opens a WebSocket at an address that starts with "wss://" or "ws://".
+    pub fn connect(self) -> Result[Socket, net.Error] {
+        self.check()?
+        if not self.place.socket {
+            return err(net.Error.Invalid("{self.place.show()} is no address of a WebSocket, it has to start with wss:// or ws://"))
+        }
+        let key = socket.new_key()
+        var headers = usual_headers(self)?
+        message.set(mut headers, "connection", "Upgrade")
+        message.set(mut headers, "upgrade", "websocket")
+        message.set(mut headers, "sec-websocket-version", "13")
+        message.set(mut headers, "sec-websocket-key", key)
+        let connection = connect(self)?
+        connection.set_timeout(self.milliseconds)
+        message.write(connection, "GET {self.place.target} HTTP/1.1", headers, List[u8]())?
+        let answer = read_start(connection)?
+        if answer.status != SWITCHED {
+            return err(net.Error.Invalid("{self.place.place()} opens no WebSocket, it answers with the status {answer.status}"))
+        }
+        if answer.header("sec-websocket-accept").unwrap_or("") != socket.proof(key) {
+            return err(net.Error.Invalid("{self.place.place()} opens no WebSocket, its answer doesn't fit the request"))
+        }
+        return ok(new_socket(connection, true, LARGEST_MESSAGE))
+    }
+
+    fn check(self) -> Result[Unit, net.Error] {
+        match self.problem {
+            some(problem) => return err(net.Error.Invalid(problem.clone()))
+            none => {}
+        }
+        if self.place.host == "" {
+            return err(net.Error.Invalid("\"{self.place.target}\" has no host; a request needs an address such as https://example.com{self.place.target}"))
+        }
+        return ok()
+    }
+}
+
+const FORM = "multipart/form-data; boundary="
+
+// A name that doesn't occur anywhere else.
+fn random_name() -> str {
+    var name = "axiom"
+    for byte in random.bytes(16) {
+        name = "{name}-{byte}"
+    }
+    return name
+}
+
+// A name as it can stand in quotes in a form.
+fn in_quotes(name: str) -> str {
+    return name.replace("\"", "%22").replace("\r", "%0D").replace("\n", "%0A")
 }
 
 const MOST_REDIRECTS = 10
 const PATIENCE = 30000
+// The status with which a connection becomes a WebSocket.
+const SWITCHED = 101
+// The most bytes of a message from a server.
+const LARGEST_MESSAGE = 67108864
 
 // A request with this method to an address.
 fn request(method: str, address: str) -> Request {
-    var place = url.Url(secure: false, host: "", port: 0, target: "/")
+    var place = url.Url(secure: false, socket: false, host: "", port: 0, target: "/")
     var problem = no_problem()
     match url.parse(address) {
         ok(found) => place = found
@@ -173,8 +273,8 @@ fn connect(request: Request) -> Result[net.Connection, net.Error] {
     return net.opened(request.place.host, request.place.port, request.milliseconds)
 }
 
-// One request and its answer.
-fn once(request: Request) -> Result[Response, net.Error] {
+// The headers of a request, with those that are always there.
+fn usual_headers(request: Request) -> Result[List[message.Header], net.Error] {
     var headers = request.headers.clone()
     match message.problem(headers) {
         some(problem) => return err(net.Error.Invalid(problem.clone()))
@@ -186,6 +286,12 @@ fn once(request: Request) -> Result[Response, net.Error] {
         }
     }
     message.set(mut headers, "host", request.place.place())
+    return ok(headers)
+}
+
+// One request and its answer.
+fn once(request: Request) -> Result[Response, net.Error] {
+    var headers = usual_headers(request)?
     message.set(mut headers, "connection", "close")
     if request.body.len() > 0 or request.method != "GET" and request.method != "DELETE" {
         message.set(mut headers, "content-length", "{request.body.len()}")
@@ -198,23 +304,29 @@ fn once(request: Request) -> Result[Response, net.Error] {
 
 fn read_response(connection: net.Connection) -> Result[Response, net.Error] {
     while true {
-        match message.read_head(connection)? {
-            none => return err(net.Error.Closed(connection.name.clone()))
-            some(head) => {
-                let words = head.first.split(" ")
-                if not head.first.starts_with("HTTP/1.") or words.len() < 2 {
-                    return err(net.Error.Invalid("{connection.name} doesn't answer with HTTP"))
-                }
-                let status = words[1].parse_int().unwrap_or(0)
-                if status < 100 or status > 999 {
-                    return err(net.Error.Invalid("{connection.name} doesn't answer with HTTP"))
-                }
-                // 100 to 199 only say that the real answer is coming.
-                if status >= 200 {
-                    let body = response_body(connection, status, head.headers)?
-                    return ok(Response(status: status, body: body, headers: head.headers.clone()))
-                }
+        var response = read_start(connection)?
+        // 100 to 199 only say that the real answer is coming.
+        if response.status >= 200 {
+            response.body = response_body(connection, response.status, response.headers)?
+            return ok(response)
+        }
+    }
+}
+
+// An answer without its body.
+fn read_start(connection: net.Connection) -> Result[Response, net.Error] {
+    match message.read_head(connection)? {
+        none => return err(net.Error.Closed(connection.name.clone()))
+        some(head) => {
+            let words = head.first.split(" ")
+            if not head.first.starts_with("HTTP/1.") or words.len() < 2 {
+                return err(net.Error.Invalid("{connection.name} doesn't answer with HTTP"))
             }
+            let status = words[1].parse_int().unwrap_or(0)
+            if status < 100 or status > 999 {
+                return err(net.Error.Invalid("{connection.name} doesn't answer with HTTP"))
+            }
+            return ok(Response(status: status, body: List[u8](), headers: head.headers.clone(), talk: no_talk()))
         }
     }
 }
@@ -277,6 +389,8 @@ pub struct Response {
     pub status: int
     pub body: List[u8]
     headers: List[message.Header]
+    // What happens with the connection after a WebSocket was opened.
+    talk: Option[fn(Socket)]
 
     // The header with this name; large and small letters are the same.
     pub fn header(self, name: str) -> Option[str] {
@@ -297,7 +411,7 @@ pub struct Response {
 
 // An answer with any body. `kind` is its media type, such as "image/png".
 pub fn bytes(status: int, kind: str, own body: List[u8]) -> Response {
-    return Response(status: status, body: body, headers: [message.Header(name: "content-type", value: kind.clone())])
+    return Response(status: status, body: body, headers: [message.Header(name: "content-type", value: kind.clone())], talk: no_talk())
 }
 
 pub fn text(status: int, text: str) -> Response {
@@ -314,12 +428,196 @@ pub fn json(status: int, value: json.Value) -> Response {
 
 // An answer without a body, such as 204 when there is nothing to say.
 pub fn empty(status: int) -> Response {
-    return Response(status: status, body: List[u8](), headers: List[message.Header]())
+    return Response(status: status, body: List[u8](), headers: List[message.Header](), talk: no_talk())
+}
+
+fn no_talk() -> Option[fn(Socket)] {
+    return none
 }
 
 // Sends the browser to another address.
 pub fn redirect(address: str) -> Response {
     return empty(303).with_header("location", url.sendable(address))
+}
+
+// Opens a WebSocket for whoever asks, and runs `talk` with it. The socket is closed when `talk` returns.
+pub fn socket(own talk: fn(Socket)) -> Response {
+    var response = empty(SWITCHED)
+    response.talk = some(talk)
+    return response
+}
+
+// What arrives through a WebSocket.
+pub enum Message {
+    Text(str)
+    Bytes(List[u8])
+    // The connection has ended, with the code and the reason of the side that ended it. 1000 is a normal end, 1005 means
+    // that there is no code.
+    End(int, str)
+}
+
+struct Ending {
+    // What the first side has said that wanted to end it.
+    message: Option[Message]
+    // How many threads are in `receive`.
+    receivers: int
+}
+
+// Messages in both directions. A copy is the same socket, so that one thread can receive while others send.
+pub struct Socket {
+    connection: net.Connection
+    // This side has opened it, so it masks what it sends.
+    is_client: bool
+    // The most bytes of a message.
+    most: int
+    receiving: thread.Shared[bool]
+    ending: thread.Shared[Ending]
+
+    // Waits for the next message, as long as it takes. An error means that the connection is broken; after an error or an
+    // `End` nothing more will come.
+    pub fn receive(self) -> Result[Message, net.Error] {
+        self.ending.change(fn(mut ending: Ending) { ending.receivers += 1 })
+        let result = self.receiving.change(fn(mut _busy: bool) -> Result[Message, net.Error] { return self.next() })
+        self.ending.change(fn(mut ending: Ending) { ending.receivers -= 1 })
+        return result
+    }
+
+    fn next(self) -> Result[Message, net.Error] {
+        var bytes = List[u8]()
+        var kind = socket.MORE
+        while true {
+            match self.ending.get().message {
+                some(known) => return ok(known.clone())
+                none => {}
+            }
+            match socket.read(self.connection, not self.is_client, self.most - bytes.len()) {
+                err(socket.Problem.Broken(code, why)) => return self.broken(code, why)
+                err(socket.Problem.Network(error)) => {
+                    // Closed by another thread of this program.
+                    match self.ending.get().message {
+                        some(known) => return ok(known.clone())
+                        none => return err(error)
+                    }
+                }
+                ok(frame) => {
+                    if frame.kind == socket.PING {
+                        self.write(socket.PONG, frame.bytes)?
+                        continue
+                    }
+                    if frame.kind == socket.PONG {
+                        continue
+                    }
+                    if frame.kind == socket.END {
+                        return self.ended(frame.bytes)
+                    }
+                    if (frame.kind == socket.MORE) != (kind != socket.MORE) {
+                        return self.broken(socket.BROKEN, "the parts of a message are mixed up")
+                    }
+                    if kind == socket.MORE {
+                        kind = frame.kind
+                    }
+                    net.add_all(mut bytes, frame.bytes)
+                    if frame.last and kind == socket.BYTES {
+                        return ok(Message.Bytes(bytes))
+                    }
+                    if frame.last {
+                        match unicode.decode(bytes) {
+                            some(text) => return ok(Message.Text(text))
+                            none => return self.broken(socket.NO_TEXT, "a text is not valid UTF-8")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The other side has broken the rules.
+    fn broken(self, code: int, why: str) -> Result[Message, net.Error] {
+        self.finish(code, why, true)
+        return err(net.Error.Invalid("{self.connection.name} breaks the rules of WebSocket: {why}"))
+    }
+
+    // The other side has ended the connection.
+    fn ended(self, bytes: List[u8]) -> Result[Message, net.Error] {
+        if bytes.len() == 0 {
+            self.finish(socket.NO_CODE, "", true)
+            return ok(Message.End(socket.NO_CODE, ""))
+        }
+        if bytes.len() == 1 {
+            return self.broken(socket.BROKEN, "the code of the end is missing")
+        }
+        let code = int(bytes[0]) * 256 + int(bytes[1])
+        match unicode.decode(bytes[2..bytes.len()]) {
+            some(why) => {
+                if not socket.is_code(code) {
+                    return self.broken(socket.BROKEN, "{code} is no code for the end")
+                }
+                self.finish(code, why, true)
+                return ok(Message.End(code, why))
+            }
+            none => return self.broken(socket.NO_TEXT, "the reason of the end is not valid UTF-8")
+        }
+    }
+
+    // Sends a text. It only waits when the other side is slower than this one.
+    pub fn send(self, text: str) -> Result[Unit, net.Error] {
+        return self.write(socket.TEXT, text.bytes())
+    }
+
+    pub fn send_bytes(self, bytes: List[u8]) -> Result[Unit, net.Error] {
+        return self.write(socket.BYTES, bytes)
+    }
+
+    fn write(self, kind: int, bytes: List[u8]) -> Result[Unit, net.Error] {
+        if self.ending.get().message != none {
+            return err(net.Error.Closed(self.connection.name.clone()))
+        }
+        return socket.write(self.connection, kind, bytes, self.is_client)
+    }
+
+    // Ends the connection. The code is 1000 for a normal end, and 3000 to 4999 are free for programs. Whoever still waits
+    // in `receive` gets the same end.
+    pub fn close(self, code: int, why: str) {
+        self.finish(code, why, false)
+    }
+
+    // Says the end once. `receives` tells that this is the thread that receives.
+    fn finish(self, code: int, why: str, receives: bool) {
+        let alone = self.ending.change(fn(mut ending: Ending) -> Option[bool] {
+            if ending.message != none {
+                return none
+            }
+            ending.message = some(Message.End(code, why.clone()))
+            return some(receives or ending.receivers == 0)
+        })
+        match alone {
+            none => return
+            some(nobody_else_reads) => {
+                let bytes = match code == socket.NO_CODE {
+                    true => List[u8]()
+                    false => socket.ending(code, why)
+                }
+                match socket.write(self.connection, socket.END, bytes, self.is_client) {
+                    ok(_) => {
+                        // Otherwise the other thread would take the answer.
+                        if nobody_else_reads {
+                            self.connection.part()
+                        }
+                    }
+                    // The other side has already gone.
+                    err(_) => {}
+                }
+                self.connection.close()
+            }
+        }
+    }
+}
+
+fn new_socket(connection: net.Connection, is_client: bool, most: int) -> Socket {
+    // It is normal that nothing happens for a long time.
+    system.set_limit(connection.socket, 0)
+    let ending = thread.Shared(Ending(message: none, receivers: 0))
+    return Socket(connection: connection.clone(), is_client: is_client, most: most, receiving: thread.Shared(false), ending: ending)
 }
 
 // A server that is running. When it is freed, the program waits until it was stopped. A copy is the same server.

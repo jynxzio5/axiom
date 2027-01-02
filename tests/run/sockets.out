@@ -1,0 +1,67 @@
+text hällo
+bytes [0, 255, 7]
+0 true
+1 true
+125 true
+126 true
+127 true
+65535 true
+65536 true
+1000000 true
+end 1000 [done]
+end 1000 [done]
+nothing can be sent any more
+501000 1000
+4321 122 enough: é
+end 4000 [over]
+localhost:PORT opens no WebSocket, it answers with the status 200
+http://localhost:PORT/echo is no address of a WebSocket, it has to start with wss:// or ws://
+"/echo" has no host; a request needs an address such as https://example.com/echo
+ws://localhost:PORT/echo is the address of a WebSocket; open it with `.connect()` instead of `.send()`
+426 websocket Here is only a WebSocket.
+HERE opens no WebSocket, its answer doesn't fit the request
+sec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+proof: [136, 2, 3, 232]
+parts: [138, 2, 1, 2, 129, 3, 72, 105, 33, 136, 2, 3, 232]
+no code: [136, 0]
+half a code: end 1002, 30 bytes of reason
+wrong code: end 1002, 27 bytes of reason
+wrong reason: end 1007, 40 bytes of reason
+no mask: end 1002, 35 bytes of reason
+extension: end 1002, 51 bytes of reason
+unknown kind: end 1002, 31 bytes of reason
+unknown end: end 1002, 32 bytes of reason
+long ping: end 1002, 38 bytes of reason
+ping in parts: end 1002, 38 bytes of reason
+part of nothing: end 1002, 35 bytes of reason
+message in message: end 1002, 35 bytes of reason
+no text: end 1007, 25 bytes of reason
+huge: end 1009, 22 bytes of reason
+endless: end 1002, 27 bytes of reason
+multipart/form-data; boundary=B
+--B
+content-disposition: form-data; name="a"
+
+1 &
+--B
+content-disposition: form-data; name="b"; filename="x%22y%0D.txt"
+content-type: text/plain
+
+hi
+
+--B
+content-disposition: form-data; name="c"
+
+ä
+--B
+content-disposition: form-data; name="d"; filename="e"
+content-type: image/png
+
+
+--B--
+
+application/x-www-form-urlencoded: a=1&b=2
+the type of the file "b" contains a sign that can't be there
+{"a":null,"b":{}}
+101
+ended

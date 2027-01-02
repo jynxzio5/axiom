@@ -1,0 +1,190 @@
+// Programs without the runtime, in `tests/freestanding/`. Their first line is the command that builds them. The `.out` file
+// has what the program prints and its exit code, the `.err` file the messages of one that must be rejected. A driver can't
+// be started here, so what counts is the head of the file and its machine code.
+
+use programs
+use setup
+use std.bytes
+use std.fs
+use std.process
+use std.thread
+
+const START = "// axiom build "
+
+pub fn all(s: setup.Setup) -> List[str] {
+    let folder = s.folder("freestanding")
+    let source = "{s.root}/tests/freestanding"
+    var files = List[str]()
+    for name in setup.names(source) {
+        if name.ends_with(".ax") {
+            setup.needed(fs.copy("{source}/{name}", "{folder}/{name}"))
+            files.push(name.clone())
+        }
+    }
+    var problems = setup.all_of(thread.map(files, fn(name: str) -> List[str] { return build_and_run(s, source, folder, name) }))
+    for problem in options(s, folder) {
+        problems.push(problem.clone())
+    }
+    for problem in with_vectors(s, folder) {
+        problems.push(problem.clone())
+    }
+    return problems
+}
+
+fn build_and_run(s: setup.Setup, source: str, folder: str, name: str) -> List[str] {
+    let start = "{source}/{setup.without_ending(name)}"
+    let line = setup.read("{source}/{name}").lines()[0].clone()
+    if not line.starts_with(START) {
+        return ["{name} doesn't start with `{START}...`"]
+    }
+    let words = line[START.len()..line.len()].split(" ")
+    let output = s.axiom(folder, with_first("build", words))
+    if fs.exists("{start}.err") or output.code != 0 {
+        // The check alone finds the same.
+        let checked = s.axiom(folder, with_first("check", words))
+        if output.code != 1 or checked.errors != output.errors {
+            return ["{name} ended with {output.code} and {checked.code}\n{output.errors}"]
+        }
+        return programs.compare(s, "{start}.err", setup.same(output.errors))
+    }
+    var program = "{folder}/build/{setup.without_ending(name)}.exe"
+    for i in 0..words.len() {
+        if words[i] == "--output" {
+            program = "{folder}/{words[i + 1]}"
+        }
+    }
+    if program.ends_with(".sys") {
+        return programs.compare(s, "{start}.out", "{head_of(program)}{beyond_integers(program)} instructions for vectors or fractions\n")
+    }
+    let ran = setup.finished(process.command(program, List[str]()).with_folder(folder))
+    return programs.compare(s, "{start}.out", "{setup.same(ran.text)}exit code {ran.code}\n")
+}
+
+fn with_first(first: str, words: List[str]) -> List[str] {
+    var all = [first.clone()]
+    for word in words {
+        all.push(word.clone())
+    }
+    return all
+}
+
+// What the head of a program file says about it.
+fn head_of(path: str) -> str {
+    let data = fs.read_bytes(path).expect("the driver is there")
+    let head = int(bytes.read_u32(data, 60)) + 24
+    var kind = "another kind of file"
+    if bytes.read_u16(data, head) == 523 {
+        kind = "PE32+"
+    }
+    var checksum = "a wrong checksum"
+    if int(bytes.read_u32(data, head + 64)) == checksum_of(data, head + 64) {
+        checksum = "the right checksum"
+    }
+    // The second of the directories has the functions of other files.
+    let first = "{kind}, subsystem {bytes.read_u16(data, head + 68)}, {checksum}, {bytes.read_u32(data, head + 124)} bytes of imports"
+    let flags = int(bytes.read_u16(data, head + 70))
+    var place = "at a fixed address"
+    // Without the mark that its table for other addresses was removed.
+    if (flags & 64) != 0 and (int(bytes.read_u16(data, head - 2)) & 1) == 0 {
+        place = "anywhere in memory"
+    }
+    // The sixth of the directories says which addresses have to be corrected there.
+    var table = "no addresses to correct"
+    if bytes.read_u32(data, head + 156) != 0 {
+        table = "a table of addresses to correct"
+    }
+    var servers = "nothing about terminal servers"
+    if (flags & 32768) != 0 {
+        servers = "made for terminal servers"
+    }
+    return "{first}\n{bytes.read_u64(data, head + 72)} bytes of stack, {place}, {table}, {servers}\n"
+}
+
+// The sum that Windows expects in the head of a driver, at `place`: of all pairs of bytes except itself, and the size.
+fn checksum_of(data: List[u8], place: int) -> int {
+    var sum = 0
+    var at = 0
+    while at + 1 < data.len() {
+        if at != place and at != place + 2 {
+            sum += int(bytes.read_u16(data, at))
+            sum = (sum & 65535) + (sum >> 16)
+        }
+        at += 2
+    }
+    return sum + data.len()
+}
+
+// How many instructions of a program use other registers than those for whole numbers.
+fn beyond_integers(path: str) -> int {
+    let shown = setup.finished(process.command("{programs.llvm_folder()}/bin/llvm-objdump.exe", ["-d", "--no-show-raw-insn", path.clone()]))
+    var all = 0
+    var found = 0
+    for line in setup.same(shown.text).lines() {
+        // The address, the instruction and what it works with. The first line has the name of the file instead.
+        let parts = line.split("\t")
+        if parts.len() < 2 or parts[1].starts_with("file format") {
+            continue
+        }
+        all += 1
+        if parts[1].starts_with("f") or has_vector(line) {
+            found += 1
+        }
+    }
+    if all < 50 {
+        panic("the machine code of {path} can't be read\n{shown.errors}")
+    }
+    return found
+}
+
+fn has_vector(line: str) -> bool {
+    for register in ["%mm", "%xmm", "%ymm", "%zmm"] {
+        if line.contains(register) {
+            return true
+        }
+    }
+    return false
+}
+
+// The same code as an ordinary program does use vectors. Otherwise the driver without them would prove nothing.
+fn with_vectors(s: setup.Setup, folder: str) -> List[str] {
+    let output = s.axiom(folder, "build --freestanding --subsystem native --entry DriverEntry --output build/vectors.exe driver.ax".split(" "))
+    if output.code != 0 {
+        return ["driver.ax isn't built as a program\n{output.errors}"]
+    }
+    if beyond_integers("{folder}/build/vectors.exe") == 0 {
+        return ["driver.ax needs no vectors as a program either, so it has to copy more"]
+    }
+    return List[str]()
+}
+
+struct Question {
+    words: str
+    answer: str
+}
+
+// Options that don't fit are explained.
+fn options(s: setup.Setup, folder: str) -> List[str] {
+    let all = [
+        Question(words: "build --driver start.ax", answer: "add `--freestanding`"),
+        Question(words: "check --entry Start start.ax", answer: "add `--freestanding`"),
+        Question(words: "build --freestanding --entry=Start start.ax", answer: "as a word of its own: `--entry <function>`"),
+        Question(words: "build --freestanding start.ax --entry", answer: "`--entry` needs a value"),
+        Question(words: "build --freestanding --subsystem gui start.ax", answer: "there is no subsystem `gui`"),
+        Question(words: "run --freestanding --driver driver.ax", answer: "only Windows can start a driver"),
+        Question(words: "build --fast start.ax", answer: "there is no option `--fast`"),
+        Question(words: "build start.ax trap.ax", answer: "with one file"),
+        Question(words: "build --freestanding start.ax", answer: "--entry Start"),
+        Question(words: "build --freestanding --entry Stat start.ax", answer: "--entry Start"),
+        Question(words: "check start.ax", answer: "axiom build --freestanding --entry Start"),
+        Question(words: "build --freestanding --entry Start --lib nothing start.ax", answer: "there is no library nothing.lib"),
+        Question(words: "build --freestanding --entry Missing --lib kernel32 start.ax", answer: "no library has a function `Missing`"),
+    ]
+    var problems = List[str]()
+    for question in all {
+        let output = s.axiom(folder, question.words.split(" "))
+        if output.code == 0 or not output.errors.contains(question.answer) {
+            problems.push("axiom {question.words} ended with {output.code} and doesn't say: {question.answer}\n{output.errors}")
+        }
+    }
+    return problems
+}

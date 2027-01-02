@@ -1,5 +1,7 @@
 // Threads: parts of a program that run at the same time.
 
+use std.system
+
 // Memory with a lock in front of it. A copy refers to the same memory, which is freed with the last copy.
 builtin Cell[T] {
     fn lock(self)
@@ -7,6 +9,8 @@ builtin Cell[T] {
     fn unlock(self, wake: int)
     // Lets go of the lock until another thread wakes this one. `place` is named if that never happens.
     fn sleep(self, reason: int, place: Ptr[u8])
+    // The same while waiting for a message, but not longer than this.
+    fn sleep_for(self, milliseconds: int, place: Ptr[u8])
     // Runs `action` on the content where it lies.
     fn look[R](self, action: fn(mut T) -> R) -> R
     // Moves the content out; until `put`, the cell is empty. Only while the lock is held.
@@ -138,6 +142,19 @@ fn new_shared[T](own value: T) -> Shared[T] {
     return Shared[T](value: new_cell(value))
 }
 
+// What `receive_within` has found.
+pub enum Arrival[T] {
+    Message(T)
+    // Nothing has come in this time.
+    TimedOut
+    // The channel is closed and empty.
+    Closed
+}
+
+// "Without an end" as a moment of `system.steady`, and the longest time until such a moment: 30 years.
+const NEVER = -1
+const LONGEST = 1000000000000
+
 struct Arrived[T] {
     // The newest message is the last.
     messages: List[T]
@@ -167,6 +184,19 @@ pub struct Channel[T] {
     // Waits for the next message; `none` when the channel is closed and empty. `for message in channel`
     // does this until then.
     pub fn receive(self) -> Option[T] {
+        return match self.next(NEVER) {
+            Arrival.Message(message) => some(message)
+            _ => none
+        }
+    }
+
+    // The same, but waits only so many milliseconds; not at all for 0.
+    pub fn receive_within(self, milliseconds: int) -> Arrival[T] {
+        return self.next(system.steady() + milliseconds.max(0).min(LONGEST))
+    }
+
+    // Waits for the next message until this moment.
+    fn next(self, end: int) -> Arrival[T] {
         while true {
             self.leaving.lock()
             var leaving = self.leaving.take()
@@ -174,7 +204,7 @@ pub struct Channel[T] {
                 let message = leaving.pop()
                 self.leaving.put(leaving)
                 self.leaving.unlock(WAKE_NOBODY)
-                return message
+                return arrival(message)
             }
             self.arrived.lock()
             var arrived = self.arrived.take()
@@ -188,15 +218,24 @@ pub struct Channel[T] {
                 let message = leaving.pop()
                 self.leaving.put(leaving)
                 self.leaving.unlock(WAKE_NOBODY)
-                return message
+                return arrival(message)
             }
             self.leaving.put(leaving)
             self.leaving.unlock(WAKE_NOBODY)
             if closed {
                 self.arrived.unlock(WAKE_NOBODY)
-                return none
+                return Arrival.Closed
             }
-            self.arrived.sleep(FOR_MESSAGE, here())
+            if end == NEVER {
+                self.arrived.sleep(FOR_MESSAGE, here())
+            } else {
+                let left = end - system.steady()
+                if left <= 0 {
+                    self.arrived.unlock(WAKE_NOBODY)
+                    return Arrival.TimedOut
+                }
+                self.arrived.sleep_for(left, here())
+            }
             self.arrived.unlock(WAKE_NOBODY)
         }
     }
@@ -225,6 +264,13 @@ pub struct Channel[T] {
         self.arrived.lock()
         self.arrived.look(fn(mut arrived: Arrived[T]) { arrived.closed = true })
         self.arrived.unlock(WAKE_ALL)
+    }
+}
+
+fn arrival[T](own message: Option[T]) -> Arrival[T] {
+    return match own message {
+        some(found) => Arrival.Message(found)
+        none => Arrival.Closed
     }
 }
 

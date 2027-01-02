@@ -107,6 +107,10 @@ fn exact(mut c: checker.Checker, f: scope.Scope, value: program.Value, want: int
     if item != types.ANY and same_kind(c, item, ty) {
         return "[{text}]"
     }
+    let array_item = c.types.array_item(ty)
+    if array_item != types.ANY and c.types.item(want) == array_item {
+        return "{text}[0..{c.types.array_count(ty)}]"
+    }
     let around = wrapper(mut c, f, want, ty)
     if around != "" {
         return "{around}({text})"
@@ -132,6 +136,12 @@ fn in_words(mut c: checker.Checker, f: scope.Scope, value: program.Value, want: 
     let text = c.text(span).clone()
     if want == types.STR and c.types.item(ty) != types.ANY {
         c.words("type-mismatch", span, wrong.clone(), "read the bytes as text with `unicode.repair({text})` from `std.unicode`")
+        return
+    }
+    if c.types.array_item(want) != types.ANY and c.types.item(ty) != types.ANY {
+        let array = c.written(f.module, want)
+        let fix = "start with `var array = {array}()`, copy the items with `array.copy_from(0, {text}, 0, {c.types.array_count(want)})` and use `array` here"
+        c.words("type-mismatch", span, wrong.clone(), fix)
         return
     }
     let inside = content(c, ty)

@@ -20,7 +20,7 @@ pub fn call(mut g: generator.Generator, mut f: writer.Writer, symbol: str, param
         if params[i].mode == ast.Mode.Mut or g.is_scalar(params[i].ty) {
             list.push(values[i].clone())
         } else if number != "" {
-            list.push(f.value("load {number}, ptr {values[i]}"))
+            list.push(f.value("load {number}, ptr {values[i]}, align {g.layout(params[i].ty).align}"))
         } else {
             // C may change its copy.
             let copy = f.slot(mut g, params[i].ty)
@@ -35,7 +35,7 @@ pub fn call(mut g: generator.Generator, mut f: writer.Writer, symbol: str, param
     }
     let given = f.value(text)
     if not g.is_scalar(result) {
-        f.line("store {signature.result} {given}, ptr {out}")
+        f.line("store {signature.result} {given}, ptr {out}, align {g.layout(result).align}")
         return ""
     }
     if layout.is_address(g.types, result) {
@@ -70,7 +70,7 @@ pub fn callback(mut g: generator.Generator, id: int, args: List[int], symbol: st
                 values.push(value)
             } else {
                 let slot = f.slot(mut g, params[i].ty)
-                f.line("store {number} {value}, ptr {slot}")
+                f.line("store {number} {value}, ptr {slot}, align {g.layout(params[i].ty).align}")
                 values.push(slot)
             }
             continue
@@ -95,7 +95,7 @@ pub fn callback(mut g: generator.Generator, id: int, args: List[int], symbol: st
     } else {
         let scalar = signature.result.replace("zeroext ", "")
         if out != "" {
-            given = f.value("load {scalar}, ptr {out}")
+            given = f.value("load {scalar}, ptr {out}, align {g.layout(result).align}")
         }
         f.end("ret {scalar} {given}")
     }

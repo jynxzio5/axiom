@@ -1,6 +1,7 @@
 // Types, such as `List[fs.Error]` and `fn(int) -> bool`.
 
 use diagnostics.report
+use diagnostics.source
 use syntax.ast
 use syntax.parser
 use syntax.token
@@ -33,6 +34,9 @@ fn read_type(mut p: parser.Parser) -> Result[ast.Type, parser.Failed] {
         let wrong = "Axiom has no reference types; every parameter that isn't `mut` or `own` is only read"
         p.error(report.change("syntax", sign, wrong, sign, ""))
     }
+    if p.peek() == token.Kind.OpenBracket and has_semicolon(p) {
+        return foreign_array(mut p, start)
+    }
     if p.peek() == token.Kind.OpenBracket {
         return err(p.fail(report.change("syntax", start, "a list type is written `List[T]`", start.before(), "List")))
     }
@@ -51,6 +55,40 @@ fn read_type(mut p: parser.Parser) -> Result[ast.Type, parser.Failed] {
     return ok(ast.Type(kind: ast.TypeKind.Named(path, args), span: start.to(p.last_span())))
 }
 
+// Whether the bracket here has a `;` directly in it.
+fn has_semicolon(p: parser.Parser) -> bool {
+    var open = 1
+    var ahead = 1
+    while open > 0 and p.peek_at(ahead) != token.Kind.End {
+        match p.peek_at(ahead) {
+            token.Kind.OpenBracket => open += 1
+            token.Kind.CloseBracket => open -= 1
+            token.Kind.Semicolon => {
+                if open == 1 {
+                    return true
+                }
+            }
+            _ => {}
+        }
+        ahead += 1
+    }
+    return false
+}
+
+// `[u8; 16]`
+fn foreign_array(mut p: parser.Parser, start: source.Span) -> Result[ast.Type, parser.Failed] {
+    p.advance()
+    let item = read(mut p)?
+    p.advance()
+    var args = [item]
+    read_argument(mut p, mut args)?
+    p.expect(token.Kind.CloseBracket, "to end the type")?
+    let span = start.to(p.last_span())
+    let text = "Array[{p.text(args[0].span)}, {p.text(args[1].span)}]"
+    p.error(report.change("syntax", span, "a fixed number of items has the type `Array[T, n]`", span, text))
+    return ok(ast.Type(kind: ast.TypeKind.Named([ast.Name(text: "Array", span: start)], args), span: span))
+}
+
 fn read_parameter(mut p: parser.Parser, mut function: ast.FunctionType) -> Result[Unit, parser.Failed] {
     let mode = p.mode()
     function.params.push(read(mut p)?)
@@ -59,6 +97,13 @@ fn read_parameter(mut p: parser.Parser, mut function: ast.FunctionType) -> Resul
 }
 
 pub fn read_argument(mut p: parser.Parser, mut args: List[ast.Type]) -> Result[Unit, parser.Failed] {
-    args.push(read(mut p)?)
+    let count = match p.content() {
+        token.Content.Int(value) => some(value)
+        _ => none
+    }
+    match count {
+        some(number) => args.push(ast.Type(kind: ast.TypeKind.Count(number), span: p.advance()))
+        none => args.push(read(mut p)?)
+    }
     return ok()
 }

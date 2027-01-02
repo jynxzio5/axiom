@@ -1,0 +1,87 @@
+// axiom build --freestanding hello.ax
+// Memory from Windows that is given back, a stack larger than a page, and a bug that the program reports itself.
+extern "kernel32" {
+    fn GetStdHandle(number: i32) -> u64
+    fn WriteFile(file: u64, bytes: Ptr[u8], count: u32, mut written: u32, overlapped: u64) -> i32
+    fn ExitProcess(code: u32) -> Never
+    fn VirtualAlloc(at: u64, size: u64, kind: u32, access: u32) -> Option[Ptr[u8]]
+    fn VirtualFree(at: Ptr[u8], size: u64, kind: u32) -> i32
+}
+
+const SIZE = 64
+
+struct Memory {
+    bytes: Ptr[u8]
+    size: int
+
+    fn free(self) {
+        unsafe VirtualFree(self.bytes, 0, 0x8000)
+        write("freed\n")
+    }
+}
+
+fn allocate(size: int) -> Memory {
+    let bytes = unsafe VirtualAlloc(0, u64(size), 0x3000, 4).expect("no memory")
+    return Memory(bytes: bytes, size: size)
+}
+
+fn write(text: str) {
+    var written = u32(0)
+    unsafe WriteFile(output(), text.ptr(), u32(text.len()), mut written, 0)
+}
+
+fn show(number: int) {
+    var digits = Array[u8, 24]()
+    var at = 24
+    var rest = number
+    while rest > 0 or at == 24 {
+        at -= 1
+        digits[at] = u8(48 + rest % 10)
+        rest /= 10
+    }
+    var written = u32(0)
+    unsafe WriteFile(output(), digits[at..24].ptr(), u32(24 - at), mut written, 0)
+    write("\n")
+}
+
+pub extern fn axiom_trap(message: Ptr[u8], place: Ptr[u8]) -> Never {
+    for part in Array[Ptr[u8], 2]([place, message]) {
+        var len = 0
+        while unsafe part.offset(len).read() != 0 {
+            len += 1
+        }
+        var written = u32(0)
+        unsafe WriteFile(output(), part, u32(len), mut written, 0)
+        write("\n")
+    }
+    unsafe ExitProcess(7)
+}
+
+fn main() {
+    let memory = allocate(4096)
+    unsafe memory.bytes.fill(1, 4096)
+    var total = 0
+    for i in 0..memory.size {
+        total += int(unsafe memory.bytes.offset(i).read())
+    }
+    write("hello\n")
+    show(total)
+    var large = Array[int, 20000]()
+    for i in 0..large.len() {
+        large[i] = i
+    }
+    show(large[total])
+    if write_it("x") == "x" {
+        show(1)
+    }
+    let index = total * 5
+    show(large[index])
+}
+
+fn write_it(text: str) -> str from text {
+    return text
+}
+
+fn output() -> u64 {
+    return unsafe GetStdHandle(-11)
+}

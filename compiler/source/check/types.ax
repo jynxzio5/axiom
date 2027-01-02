@@ -25,11 +25,14 @@ pub const U8 = 12
 pub const U16 = 13
 pub const U32 = 14
 pub const U64 = 15
+// What a `static` holds. No other value has these types.
+pub const ATOMIC_BOOL = 16
+pub const ATOMIC_I64 = 17
 
-const BASIC = "? ? Never Unit bool str float f32 i8 i16 i32 int u8 u16 u32 u64"
+const BASIC = "? ? Never Unit bool str float f32 i8 i16 i32 int u8 u16 u32 u64 AtomicBool AtomicI64"
 
 // The types a program can name without declaring them.
-pub const BUILTIN = "int float bool str i8 i16 i32 u8 u16 u32 u64 f32 List Pool Id Ptr"
+pub const BUILTIN = "int float bool str i8 i16 i32 u8 u16 u32 u64 f32 List Array Pool Id Ptr"
 
 // What holds values of another type.
 pub enum Holder {
@@ -44,6 +47,9 @@ pub enum Holder {
 pub enum Kind {
     Basic(str)
     Of(Holder, int)
+    // `Array[T, N]`: what it holds, and how much as a type of its own, a `Count`.
+    Array(int, int)
+    Count(int)
     // A struct or enum with its type arguments.
     Named(int, List[int])
     // A type parameter by its position. Methods count the parameters of their type first.
@@ -101,6 +107,8 @@ pub struct TypeDef {
     pub span: source.Span
     // C's memory layout.
     pub external: bool
+    // No gaps between the fields.
+    pub packed: bool
     pub generics: List[Generic]
     pub interfaces: List[Supported]
     pub is_enum: bool
@@ -179,6 +187,7 @@ pub struct Types {
     fn any_part(self, kind: Kind, flags: List[bool]) -> bool {
         match kind {
             Kind.Of(_, of) => return flags[of]
+            Kind.Array(item, count) => return flags[item] or flags[count]
             Kind.Named(_, args) => return any_of(args, flags)
             Kind.Function(f) => return flags[f.result] or any_of(f.params, flags)
             _ => return false
@@ -229,6 +238,14 @@ pub struct Types {
                 }
                 return self.of(holder, item)
             }
+            Kind.Array(of, length) => {
+                let item = self.fill(of, args)
+                let count = self.fill(length, args)
+                if item == ANY or count == ANY {
+                    return ANY
+                }
+                return self.add(Kind.Array(item, count))
+            }
             Kind.Named(id, old) => {
                 let parts = self.fill_all(old, args)
                 if parts.contains(ANY) {
@@ -245,6 +262,7 @@ pub struct Types {
                 return self.add(Kind.Function(Function(external: f.external, modes: f.modes.clone(), params: params, result: result)))
             }
             Kind.Basic(_) => return ty
+            Kind.Count(_) => return ty
         }
     }
 
@@ -295,6 +313,12 @@ pub struct Types {
                     _ => {}
                 }
             }
+            Kind.Array(item, count) => {
+                match self.kinds[actual] {
+                    Kind.Array(other, length) => return self.unify(item, mut slots, other) and self.unify(count, mut slots, length)
+                    _ => {}
+                }
+            }
             Kind.Named(id, args) => {
                 match self.kinds[actual] {
                     Kind.Named(other, found) => return id == other and self.unify_all(args, mut slots, found)
@@ -310,6 +334,7 @@ pub struct Types {
                 }
             }
             Kind.Basic(_) => {}
+            Kind.Count(_) => {}
         }
         return self.fits(pattern, actual)
     }
@@ -337,6 +362,43 @@ pub struct Types {
             Kind.Of(Holder.List, item) => item
             _ => ANY
         }
+    }
+
+    // What an array holds, or `ANY` when this is no array.
+    pub fn array_item(self, ty: int) -> int {
+        return match self.kinds[ty] {
+            Kind.Array(item, _) => item
+            _ => ANY
+        }
+    }
+
+    // How many items an array has, or 0.
+    pub fn array_count(self, ty: int) -> int {
+        return match self.kinds[ty] {
+            Kind.Array(_, count) => self.number(count)
+            _ => 0
+        }
+    }
+
+    fn number(self, count: int) -> int {
+        return match self.kinds[count] {
+            Kind.Count(number) => number
+            _ => 0
+        }
+    }
+
+    pub fn array(mut self, item: int, count: int) -> int {
+        let length = self.add(Kind.Count(count))
+        return self.add(Kind.Array(item, length))
+    }
+
+    // What a list or an array holds, or `ANY`.
+    pub fn item_in(self, ty: int) -> int {
+        let item = self.item(ty)
+        if item != ANY {
+            return item
+        }
+        return self.array_item(ty)
     }
 
     // The type arguments of a struct or enum.
@@ -426,9 +488,60 @@ pub struct Types {
         return found
     }
 
-    // Whether a type of the standard library has a method `free`, which runs before its fields are freed.
+    // Whether a struct has a method `free`, which runs before its fields are freed.
     pub fn has_free(self, id: int) -> bool {
-        return self.defs[id].library and self.defs[id].method("free") >= 0
+        return not self.defs[id].is_enum and self.defs[id].method("free") >= 0
+    }
+
+    // Whether any struct of the program has a `free`.
+    pub fn has_own_free(self) -> bool {
+        for id in 0..self.defs.len() {
+            if not self.defs[id].library and self.has_free(id) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The struct of the program inside a value that has a `free` of its own, or -1. Such a value can't be copied: each
+    // copy would free the same thing. The library knows what it does with its own.
+    pub fn only_one(mut self, ty: int) -> int {
+        var seen = Map[int, bool]()
+        return self.find_only_one(ty, mut seen)
+    }
+
+    pub fn never_copied(self, id: int) -> str {
+        let name = self.defs[id].name
+        return "a `{name}` can't be copied, because `free` would run for each copy"
+    }
+
+    fn find_only_one(mut self, ty: int, mut seen: Map[int, bool]) -> int {
+        if self.is_copy(ty) or seen.contains(ty) {
+            return -1
+        }
+        seen.set(ty, true)
+        match self.kinds[ty] {
+            Kind.Of(holder, item) => {
+                // Copies of a cell share what is in it.
+                if holder == Holder.Cell {
+                    return -1
+                }
+                return self.find_only_one(item, mut seen)
+            }
+            Kind.Named(id, _) => {
+                if self.has_free(id) and not self.defs[id].library {
+                    return id
+                }
+            }
+            _ => return -1
+        }
+        for part in self.contents(ty) {
+            let found = self.find_only_one(part, mut seen)
+            if found >= 0 {
+                return found
+            }
+        }
+        return -1
     }
 
     // Whether values are copied instead of moved: numbers and what consists only of them.
@@ -450,8 +563,10 @@ pub struct Types {
 
     fn find_copy(mut self, ty: int) -> bool {
         match self.kinds[ty] {
-            Kind.Basic(_) => return ty != STR
+            Kind.Basic(_) => return ty != STR and not is_atomic(ty)
             Kind.Of(holder, _) => return holder == Holder.Id or holder == Holder.Ptr
+            Kind.Array(item, _) => return self.is_copy(item)
+            Kind.Count(_) => return true
             Kind.Param(_, _) => return false
             // A closure may own what it uses. C's functions are just addresses.
             Kind.Function(f) => return f.external
@@ -480,6 +595,8 @@ pub struct Types {
         match self.kinds[ty] {
             Kind.Basic(word) => return word.clone()
             Kind.Of(holder, item) => return "{holder_name(holder)}[{self.show_with(item, name)}]"
+            Kind.Array(item, count) => return "Array[{self.show_with(item, name)}, {self.show_with(count, name)}]"
+            Kind.Count(number) => return "{number}"
             Kind.Param(_, param) => return param.clone()
             Kind.Named(id, args) => {
                 if args.len() == 0 {
@@ -560,6 +677,10 @@ pub fn basic(name: str) -> int {
 
 pub fn is_builtin(name: str) -> bool {
     return BUILTIN.split(" ").contains(name)
+}
+
+pub fn is_atomic(ty: int) -> bool {
+    return ty == ATOMIC_BOOL or ty == ATOMIC_I64
 }
 
 pub fn holder_name(holder: Holder) -> str {

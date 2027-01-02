@@ -1,0 +1,6 @@
+use parts.sneaky
+use std.fs
+
+fn main() {
+    print("{fs.exists("x")} {sneaky.peek("x")}")
+}

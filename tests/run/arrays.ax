@@ -1,0 +1,139 @@
+// Arrays: a fixed number of items directly in a variable, a struct or C's memory.
+use std.bytes
+
+const NAME = 8
+const ROWS = NAME / 4 + 1
+
+enum Color {
+    Red
+    Mixed(Array[u8, 3])
+}
+
+struct Board {
+    title: str
+    cells: Array[Array[int, 4], ROWS]
+    color: Color
+}
+
+packed extern struct Entry {
+    kind: u8
+    name: Array[u8, NAME]
+    sizes: Array[u32, 3]
+}
+
+extern struct Guid {
+    a: u32
+    b: u16
+    c: u16
+    d: Array[u8, 8]
+}
+
+extern "ole32" {
+    fn StringFromGUID2(mut guid: Guid, text: Ptr[u16], count: i32) -> i32
+}
+
+extern "kernel32" {
+    fn lstrlenA(text: Ptr[u8]) -> i32
+}
+
+fn sum(list: List[int]) -> int {
+    var total = 0
+    for n in list {
+        total += n
+    }
+    return total
+}
+
+fn doubled(numbers: Array[int, 4]) -> Array[int, 4] {
+    var result = numbers
+    for i in 0..result.len() {
+        result[i] *= 2
+    }
+    return result
+}
+
+fn clear(mut numbers: Array[int, 4]) {
+    numbers = Array[int, 4]()
+}
+
+fn half(entry: Entry) -> List[u8] from entry {
+    return entry.name[1..3]
+}
+
+fn same[T](a: T, b: T) -> bool {
+    return a == b
+}
+
+fn main() {
+    var a = Array[int, 4]()
+    print("{a} {a.len()} {size_of[Array[int, 4]]()}")
+    a[2] = 7
+    a[3] += 5
+    let b = a
+    a[0] = -1
+    print("{a} {b} {a == b} {b == [0, 0, 7, 5]} {a[2]}")
+    for n in a {
+        print("{n}")
+    }
+    print("{sum(a[0..4])} {a[1..3]} {doubled(a)} {a}")
+    clear(mut a)
+    print("{a}")
+    a.copy_from(1, [9, 8, 7, 6], 1, 2)
+    print("{a} {a[1..3].contains(8)} {a[0..4].len()}")
+    let c = Array[u8, 3]([1, 2, 3])
+    print("{c} {c[1]} {same(c, [1, 2, 3])} {same(c, [1, 2, 4])}")
+    print("{Array[float, 2]([0.0, 1.5]) == [-0.0, 1.5]}")
+
+    var board = Board(title: "b", cells: Array[Array[int, 4], ROWS](), color: Color.Mixed([1, 2, 3]))
+    board.cells[1][2] = 5
+    board.cells[2] = [1, 2, 3, 4]
+    let other = board.clone()
+    board.cells[1][2] += 1
+    print("{board.cells} {other.cells} {other == board}")
+    print("{board.cells[1][0..3]}")
+    match board.color {
+        Color.Mixed(parts) => print("{parts[2]} {parts.len()}")
+        Color.Red => print("red")
+    }
+
+    // In a packed struct the numbers stand at odd addresses.
+    print("{size_of[Entry]()} {offset_of[Entry](name)} {offset_of[Entry](sizes)}")
+    var entry = Entry(kind: 1, name: Array[u8, NAME](), sizes: [10, 20, 30])
+    entry.name.copy_from(0, "file".bytes(), 0, 4)
+    entry.sizes[1] += 1
+    print("{entry.sizes} {entry.sizes[1]} {half(entry)} {entry.name[0..4]}")
+    print("{bytes.read_c(entry.name[0..NAME], 0)} {unsafe lstrlenA(entry.name.ptr())}")
+    let sizes = entry.sizes
+    print("{sizes[1..3]}")
+    unsafe entry.sizes.ptr().offset(2).write(99)
+    print("{entry.sizes}")
+    for size in entry.sizes {
+        print("{size}")
+    }
+    let data = List[u8].zeroed(size_of[Entry]())
+    unsafe data.ptr().cast[Entry]().write(entry)
+    print("{data}")
+    let all = [entry, entry]
+    print("{all[1].sizes[2]} {all[0] == all[1]} {all[0].name[1..3]}")
+
+    // C reads and writes them.
+    var guid = Guid(a: 0x00020400, b: 1, c: 2, d: [0xc0, 0, 0, 0, 0, 0, 0, 0x46])
+    var text = Array[u16, 40]()
+    let count = unsafe StringFromGUID2(mut guid, text.ptr(), i32(text.len()))
+    print("{count} {text[0..3]} {size_of[Guid]()}")
+
+    var seen = Map[Array[u8, 2], str]()
+    seen.set([1, 2], "x")
+    seen.set([1, 3], "y")
+    print("{seen[[1, 2]]} {seen.contains([3, 1])} {seen.len()}")
+    var maybe = some(c)
+    match maybe {
+        some(found) => print("{found[0]}")
+        none => print("none")
+    }
+    let pairs = List[Array[u16, 2]].zeroed(3)
+    print("{pairs}")
+    let add = own fn(i: int) -> int { return a[i] + 1 }
+    a[1] = 100
+    print("{add(1)}")
+}

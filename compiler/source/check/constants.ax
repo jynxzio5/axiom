@@ -4,7 +4,9 @@ use check.checker
 use check.expressions
 use check.program
 use check.scope
+use check.sizes
 use check.types
+use check.whole
 use diagnostics.source
 
 pub fn check(mut c: checker.Checker) {
@@ -27,7 +29,7 @@ pub fn value(mut c: checker.Checker, index: int, here: source.Span) -> program.V
         let tree = c.constants[index].tree.clone()
         var f = scope.new_scope(c.constants[index].module, List[types.Generic](), types.UNIT, span)
         var found = expressions.check(mut c, mut f, tree, types.ANY)
-        if not is_fixed(found) {
+        if not is_fixed(c, found) {
             let fix = "use numbers, texts without `{{ }}`, `true`, `false`, other constants and operators; for everything else write a function"
             c.words("constant", span, "a constant's value must be known before the program runs", fix)
             found = failed
@@ -40,7 +42,7 @@ pub fn value(mut c: checker.Checker, index: int, here: source.Span) -> program.V
     return found
 }
 
-fn is_fixed(value: program.Value) -> bool {
+fn is_fixed(c: checker.Checker, value: program.Value) -> bool {
     let good = match value.kind {
         program.ValueKind.Int(_) => true
         program.ValueKind.Float(_) => true
@@ -51,15 +53,53 @@ fn is_fixed(value: program.Value) -> bool {
         program.ValueKind.Negate => true
         program.ValueKind.Convert => true
         program.ValueKind.Binary(_) => true
+        program.ValueKind.Call(callee) => callee.function >= 0 and sizes.is_size(c, callee.function)
         _ => false
     }
     if not good {
         return false
     }
     for part in value.parts {
-        if not is_fixed(part) {
+        if not is_fixed(c, part) {
             return false
         }
     }
     return true
+}
+
+// What a fixed value is worth, as a pattern. None for a `float`, and when the calculation would stop the program.
+pub fn known(value: program.Value) -> Option[program.Pattern] {
+    match value.kind {
+        program.ValueKind.Int(number) => return fitting(number, value.ty)
+        program.ValueKind.Bool(answer) => return some(program.Pattern.Bool(answer))
+        program.ValueKind.Text(text) => return some(program.Pattern.Text(text.clone()))
+        program.ValueKind.Negate => return fitting(known_number(value.parts[0])?.negated(), value.ty)
+        program.ValueKind.Convert => return fitting(known_number(value.parts[0])?, value.ty)
+        program.ValueKind.Not => {
+            return match known(value.parts[0])? {
+                program.Pattern.Bool(answer) => some(program.Pattern.Bool(not answer))
+                _ => none
+            }
+        }
+        program.ValueKind.Binary(op) => {
+            let a = known_number(value.parts[0])?
+            let b = known_number(value.parts[1])?
+            return some(program.Pattern.Int(whole.calculate(op, a, b, value.ty)?))
+        }
+        _ => return none
+    }
+}
+
+fn known_number(value: program.Value) -> Option[whole.Whole] {
+    return match known(value)? {
+        program.Pattern.Int(number) => some(number)
+        _ => none
+    }
+}
+
+fn fitting(number: whole.Whole, ty: int) -> Option[program.Pattern] {
+    if types.is_int(ty) and not number.fits(ty) {
+        return none
+    }
+    return some(program.Pattern.Int(number))
 }

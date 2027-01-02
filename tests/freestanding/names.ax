@@ -1,0 +1,19 @@
+// axiom build --freestanding --entry Start names.ax
+// Names that C knows, and a function for bugs that isn't right.
+extern "kernel32" {
+    fn ExitProcess(code: u32) -> Never
+    fn Sleep(time: u32)
+}
+
+pub extern fn ExitProcess2(code: u32) {
+}
+
+pub extern fn axiom_trap(message: Ptr[u8]) {
+}
+
+extern fn Start() -> i32 {
+    return 0
+}
+
+pub fn Other() {
+}

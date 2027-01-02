@@ -1,0 +1,114 @@
+// `packed extern struct` at every kind of place, and what the compiler knows about sizes.
+use std.bytes
+
+packed extern struct Header {
+    magic: u16
+    size: u32
+    place: Place
+    kind: u8
+}
+
+extern struct Place {
+    flag: u8
+    at: u64
+}
+
+packed extern struct Small {
+    a: u8
+    b: u64
+}
+
+extern struct Mixed {
+    first: u8
+    small: Small
+    last: u32
+}
+
+extern struct Bits {
+    on: bool
+    half: f32
+    full: float
+    pointer: Option[Ptr[u8]]
+}
+
+struct Plain {
+    name: str
+    header: Header
+}
+
+const HEADER_SIZE = size_of[Header]()
+const AFTER = HEADER_SIZE * 2 + offset_of[Header](place)
+
+fn add(mut number: u32, by: u32) {
+    number += by
+}
+
+fn move_on(mut place: Place) {
+    place.at += 1000
+    place.flag = 7
+}
+
+fn sum(place: Place) -> u64 {
+    return place.at + u64(place.flag)
+}
+
+fn show(h: Header) -> str {
+    return "{h.magic} {h.size} {h.place.flag} {h.place.at} {h.kind}"
+}
+
+fn largest[T](items: List[T], own size: fn(T) -> u64) -> u64 {
+    var most = u64(0)
+    for item in items {
+        let found = size(item)
+        if found > most {
+            most = found
+        }
+    }
+    return most
+}
+
+fn main() {
+    print("{HEADER_SIZE} {AFTER} {size_of[Place]()} {size_of[Small]()} {size_of[Mixed]()} {size_of[Bits]()}")
+    print("{offset_of[Header](magic)} {offset_of[Header](size)} {offset_of[Header](place)} {offset_of[Header](kind)}")
+    print("{offset_of[Place](at)} {offset_of[Small](b)} {offset_of[Mixed](small)} {offset_of[Mixed](last)} {offset_of[Bits](half)}")
+    print("{size_of[u8]()} {size_of[int]()} {size_of[float]()} {size_of[bool]()} {size_of[Ptr[u8]]()}")
+
+    var h = Header(magic: 1, size: 2, place: Place(flag: 3, at: 4), kind: 5)
+    let first = h
+    add(mut h.size, 40)
+    move_on(mut h.place)
+    h.place.at += 1
+    h.magic = 65535
+    print("{show(first)} / {show(h)}")
+    print("{sum(h.place)} {h == first} {first == Header(magic: 1, size: 2, place: Place(flag: 3, at: 4), kind: 5)}")
+    h.place = first.place
+    let place = h.place
+    print("{place.at} {h.place == first.place}")
+
+    var all = [first, h, first]
+    all[1].place.at = 99
+    all[2].place = Place(flag: 1, at: 200)
+    move_on(mut all[0].place)
+    print("{largest(all, fn(one: Header) -> u64 { return one.place.at })}")
+    for one in all {
+        print(show(one))
+    }
+
+    var plain = Plain(name: "inside", header: h)
+    plain.header.place.at = 12
+    let copy = plain.clone()
+    print("{copy.name} {show(copy.header)} {copy == plain}")
+
+    var mixed = Mixed(first: 1, small: Small(a: 2, b: 3), last: 4)
+    mixed.small.b = 18446744073709551615
+    print("{mixed.first} {mixed.small.a} {mixed.small.b} {mixed.last}")
+
+    // The same bytes through pointers and through `std.bytes`.
+    var data = List[u8].zeroed(HEADER_SIZE + 1)
+    unsafe data[1..HEADER_SIZE + 1].ptr().cast[Header]().write(h)
+    print("{data}")
+    print("{bytes.read_u32(data, 1 + offset_of[Header](size))}")
+    bytes.write_u64(mut data, 1 + offset_of[Header](place) + offset_of[Place](at), 123456789)
+    print(show(unsafe data[1..HEADER_SIZE + 1].ptr().cast[Header]().read()))
+    print("{unsafe data.ptr().offset(1).cast[Place]().read().flag}")
+}

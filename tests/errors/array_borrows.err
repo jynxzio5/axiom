@@ -1,0 +1,48 @@
+error[borrow] array_borrows.ax:22:12-22:27
+    return other.name[0..2]
+           ^^^^^^^^^^^^^^^^
+wrong: this looks into a value that is freed when the function returns
+fix: return a part of `entry`, or remove `from entry` from the signature and return the value itself
+
+error[borrow] array_borrows.ax:29:13-29:16
+    print("{part}")
+            ^^^^
+wrong: `part` looks into `a`, which changes at 28:5
+fix: keep a copy from the start: insert `.clone()` at 27:23
+
+error[borrow] array_borrows.ax:34:13-34:16
+    print("{name}")
+            ^^^^
+wrong: `name` looks into `entry`, which changes at 33:5
+fix: keep a copy from the start: insert `.clone()` at 32:30
+
+error[borrow] array_borrows.ax:39:13-39:17
+    print("{again}")
+            ^^^^^
+wrong: `again` looks into `entry`, which changes at 38:5
+fix: keep a copy from the start: insert `.clone()` at 35:33
+
+error[borrow] array_borrows.ax:42:9-42:12
+        a[0] = x
+        ^^^^
+wrong: `a` changes here while the loop still goes over it
+fix: collect the changes in a second list and make them after the loop, or count with `for i in 0..a.len()`
+
+error[borrow] array_borrows.ax:44:17-44:28
+    let short = lost()[0..1]
+                ^^^^^^^^^^^^
+wrong: this looks into a value that has no name and is freed at the end of the line
+fix: give that value a variable of its own first, or keep a copy: insert `.clone()` at 44:29
+
+error[borrow] array_borrows.ax:53:13-53:18
+    print("{direct}")
+            ^^^^^^
+wrong: `direct` looks into `shelf`, which changes at 52:5
+fix: keep a copy from the start: insert `.clone()` at 51:45
+
+error[borrow] array_borrows.ax:54:20-54:26
+    a.copy_from(0, a[2..4], 0, 2)
+                   ^^^^^^^
+wrong: the call changes `a`, so it can't use `a[2..4]` at the same time
+fix: pass a copy: insert `.clone()` at 54:27
+

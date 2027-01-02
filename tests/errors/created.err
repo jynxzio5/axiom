@@ -169,7 +169,7 @@ fix: write `"text"[0..0 + 1]` for one byte, or go through `"text".chars()`
 error[type-mismatch] created.ax:76:16-76:22
     let part = 5[0..1]
                ^^^^^^^
-wrong: only a `List` or a `str` has parts, not an `int`
+wrong: only a `List`, an `Array` or a `str` has parts, not an `int`
 fix: use a list or a text here
 
 error[type-mismatch] created.ax:77:16-77:22
@@ -286,11 +286,11 @@ error[unknown-name] created.ax:95:20-95:24
 wrong: `int` has nothing called `parse`
 fix: call methods on a value of the type, not on the type itself
 
-error[type-mismatch] created.ax:96:17-96:23
+error[type-mismatch] created.ax:96:22
     let weird = List[5]()
-                ^^^^^^^
-wrong: `List[5]` is not a type
-fix: write a type with names and brackets, such as `List[List[int]]()`
+                     ^
+wrong: a number is not a type
+fix: write a type here; only an `Array[T, n]` has a number, and it stands last
 
 error[type-mismatch] created.ax:97:17-97:20
     let maybe = some

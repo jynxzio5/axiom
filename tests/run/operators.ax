@@ -55,6 +55,15 @@ fn main() {
         1 +
         2,
     )
+    let words = " b,a ,c "
+        .split(",")
+        // A comment may stand in between.
+
+        .join("-")
+        .trim()
+        .clone()
+    print(words
+        .to_upper())
     print("{long}")    // the rest of the line is a comment: " {
     print("// not a comment")
 }

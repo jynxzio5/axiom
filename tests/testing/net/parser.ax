@@ -1,0 +1,22 @@
+use net.words
+
+pub enum Token {
+    Word(str)
+    Number(int)
+    End
+}
+
+pub fn read(text: str) -> List[Token] {
+    var found = List[Token]()
+    for word in words.of(text) {
+        match word.parse_int() {
+            ok(number) => found.push(Token.Number(number))
+            err(_) => found.push(Token.Word(word.clone()))
+        }
+    }
+    return found
+}
+
+test "numbers and words" {
+    assert(read("a 1") == [Token.Word("a"), Token.Number(2), Token.End])
+}

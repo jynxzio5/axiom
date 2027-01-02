@@ -44,7 +44,7 @@ pub fn satisfies(mut c: checker.Checker, ty: int, bound: int, generics: List[typ
         }
         return false
     }
-    let item = c.types.item(ty)
+    let item = c.types.item_in(ty)
     if item != types.ANY and not satisfies(mut c, item, bound, generics) {
         return false
     }
@@ -61,6 +61,8 @@ fn hashable(mut c: checker.Checker, ty: int, generics: List[types.Generic], mut 
         types.Kind.Of(types.Holder.Id, _) => return true
         types.Kind.Of(types.Holder.List, item) => return hashable(mut c, item, generics, mut inside)
         types.Kind.Of(_, _) => return false
+        types.Kind.Array(item, _) => return hashable(mut c, item, generics, mut inside)
+        types.Kind.Count(_) => return false
         types.Kind.Param(i, _) => return i < generics.len() and generics[i].bounds.contains(c.prelude_interface("Hash"))
         types.Kind.Function(_) => return false
         types.Kind.Named(id, _) => {
@@ -94,6 +96,7 @@ fn comparable(c: checker.Checker, ty: int, mut inside: List[int]) -> bool {
         types.Kind.Of(types.Holder.Cell, _) => return false
         types.Kind.Of(types.Holder.List, item) => return comparable(c, item, mut inside)
         types.Kind.Of(types.Holder.Pool, item) => return comparable(c, item, mut inside)
+        types.Kind.Array(item, _) => return comparable(c, item, mut inside)
         types.Kind.Named(id, args) => {
             for arg in args {
                 if not comparable(c, arg, mut inside) {
@@ -178,6 +181,7 @@ fn builtin_name(c: checker.Checker, ty: int) -> str {
     match c.types.kinds[ty] {
         types.Kind.Basic(name) => return name.clone()
         types.Kind.Of(holder, _) => return types.holder_name(holder)
+        types.Kind.Array(_, _) => return "Array"
         _ => return ""
     }
 }
@@ -218,12 +222,18 @@ pub fn methods_of(c: checker.Checker, ty: int, generics: List[types.Generic]) ->
     }
 }
 
+// Whether a function is called on a built-in type itself, as in `List[u8].zeroed(4)`.
+pub fn is_of_type(c: checker.Checker, id: int) -> bool {
+    let function = c.program.functions[id]
+    return function.module == checker.PRELUDE and function.type_generics > 0 and (function.params.len() == 0 or function.params[0].name != "self")
+}
+
 // The methods that the code here may use.
 pub fn visible_methods(c: checker.Checker, f: scope.Scope, ty: int) -> List[types.Method] {
     var found = List[types.Method]()
     for method in methods_of(c, ty, f.generics) {
         let function = c.program.functions[method.function]
-        if function.public or c.same_module(f.module, function.module) {
+        if (function.public or c.same_module(f.module, function.module)) and not is_of_type(c, method.function) {
             found.push(method.clone())
         }
     }
@@ -236,6 +246,7 @@ pub fn method_arguments(c: checker.Checker, ty: int) -> List[int] {
         types.Kind.Named(_, args) => args.clone()
         types.Kind.Param(_, _) => [ty]
         types.Kind.Of(_, item) => [item]
+        types.Kind.Array(item, count) => [item, count]
         _ => List[int]()
     }
 }
@@ -244,7 +255,7 @@ pub fn method_arguments(c: checker.Checker, ty: int) -> List[int] {
 pub fn public_members(c: checker.Checker, f: scope.Scope, ty: int) -> str {
     var found = List[str]()
     for method in methods_of(c, ty, f.generics) {
-        if c.program.functions[method.function].public {
+        if c.program.functions[method.function].public and not is_of_type(c, method.function) {
             found.push(method.name.clone())
         }
     }

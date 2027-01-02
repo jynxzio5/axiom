@@ -1,0 +1,68 @@
+// Everything a `Ptr` can do.
+
+extern struct Pair {
+    a: i32
+    b: u64
+}
+
+extern "kernel32" {
+    fn lstrlenA(text: Ptr[u8]) -> i32
+}
+
+fn first_of(at: Option[Ptr[i32]]) -> i32 {
+    return match at {
+        some(found) => unsafe found.read()
+        none => -1
+    }
+}
+
+fn main() {
+    let numbers = [i32(10), 20, 30, 40, 50]
+    let p = numbers.ptr()
+    print("{unsafe p.read()} {unsafe p.offset(4).read()}")
+    unsafe p.offset(1).write(21)
+    print("{numbers}")
+
+    // There and back again.
+    let address = p.address()
+    print("{first_of(unsafe Ptr[i32].from_address(address + 8))} {first_of(unsafe Ptr[i32].from_address(0))}")
+    print("{unsafe Ptr[Pair].from_address(0) == none}")
+
+    // Another type at the same place.
+    let low = unsafe p.cast[u8]()
+    print("{unsafe low.read()} {unsafe low.offset(4).read()}")
+    unsafe low.offset(3).cast[u16]().write(513)
+    print("{numbers[0]} {numbers[1]}")
+    print("{unsafe low.offset(3).cast[u16]().read()}")
+
+    // Whole structs, at an address that doesn't fit them.
+    let room = List[u8].zeroed(40)
+    let at = unsafe room.ptr().offset(3).cast[Pair]()
+    unsafe at.write(Pair(a: -5, b: 18446744073709551615))
+    let back = unsafe at.read()
+    print("{back.a} {back.b} {room[3]} {room[2]}")
+
+    let pairs = [Pair(a: 1, b: 2), Pair(a: 3, b: 4)]
+    unsafe pairs.ptr().write_volatile(Pair(a: 5, b: 6))
+    let seen = unsafe pairs.ptr().read_volatile()
+    print("{seen.a} {seen.b} {pairs[1].b}")
+    unsafe p.write_volatile(77)
+    print("{unsafe p.read_volatile()} {numbers[0]}")
+
+    // Both ranges may overlap, in both directions.
+    let steps = [1, 2, 3, 4, 5, 6]
+    let s = steps.ptr()
+    unsafe s.copy_to(s.offset(2), 4)
+    print("{steps}")
+    unsafe s.offset(1).copy_to(s, 5)
+    print("{steps}")
+    unsafe s.copy_to(s.offset(1), 0)
+    unsafe s.fill(0, 2)
+    print("{steps}")
+    unsafe s.offset(2).cast[u8]().fill(255, 4)
+    print("{steps[2]}")
+
+    let text = List[u8].zeroed(8)
+    unsafe text.ptr().fill(65, 5)
+    print("{unsafe lstrlenA(text.ptr())}")
+}

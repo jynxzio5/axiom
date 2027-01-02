@@ -53,7 +53,7 @@ fn main() {
 |---|---|
 | Start | `http.get(address)`, `http.post(address)`, `http.put(address)`, `http.patch(address)`, `http.delete(address)`; the address starts with `https://` or `http://` |
 | Add | `.with_query(name, value)` (to the address), `.with_header(name, value)`, `.with_timeout(milliseconds)` (how long the server may be silent, 30 seconds without it) |
-| Body | `.with_json(value)`, `.with_text(text)`, `.with_field(name, value)` (one field of a form), `.with_body(type, bytes)` |
+| Body | `.with_json(value)`, `.with_text(text)`, `.with_field(name, value)` (one field of a form), `.with_file(name, file_name, type, bytes)` (a file in a form), `.with_body(type, bytes)` |
 | Send | `.send() -> Result[http.Response, net.Error]`; nothing happens before |
 | Answer | `reply.status`, `reply.text()`, `reply.body` (a `List[u8]`), `reply.header(name) -> Option[str]` |
 
@@ -114,6 +114,79 @@ What the server does by itself:
 - A bug in `answer` stops the whole program, like every bug. What a request can get wrong belongs in a `Result`, not in an `expect`.
 - A connection that is silent for 30 seconds is closed. There can be 1000 at the same time, the others wait.
 
+## WebSockets
+
+A WebSocket carries messages in both directions for as long as both sides want. The client:
+
+```axiom
+use std.http
+use std.net
+
+fn listen(address: str) -> Result[Unit, net.Error] {
+    let socket = http.get(address).connect()?
+    socket.send("hello")?
+    while true {
+        match socket.receive()? {
+            http.Message.Text(text) => print(text)
+            http.Message.Bytes(bytes) => print("{bytes.len()} bytes")
+            http.Message.End(code, why) => {
+                print("the end: {code} {why}")
+                return ok()
+            }
+        }
+    }
+}
+
+fn main() {
+    match listen("wss://example.com/news") {
+        ok(_) => {}
+        err(e) => print("{e}")
+    }
+}
+```
+
+The server answers a request with `http.socket(talk)`. `talk` runs as long as the connection lasts:
+
+```axiom
+use std.http
+
+fn echo(socket: http.Socket) {
+    while true {
+        match socket.receive() {
+            ok(http.Message.Text(text)) => {
+                match socket.send(text) {
+                    ok(_) => {}
+                    err(_) => return
+                }
+            }
+            _ => return
+        }
+    }
+}
+
+fn main() {
+    let server = http.serve("localhost", 8080, fn(request: http.Request) -> http.Response {
+        return match request.path {
+            "/echo" => http.socket(echo)
+            _ => http.text(404, "There is nothing here.")
+        }
+    }).expect("the port is free")
+    server.wait()
+}
+```
+
+| | |
+|---|---|
+| Open | `http.get(address).connect() -> Result[http.Socket, net.Error]`; the address starts with `wss://` or `ws://`, and headers and queries are added as for every request |
+| Receive | `.receive() -> Result[http.Message, net.Error]` waits as long as it takes: `http.Message.Text(str)`, `Bytes(List[u8])`, or `End(int, str)` with the code and the reason of whoever ended it |
+| Send | `.send(text)`, `.send_bytes(bytes)`, both `-> Result[Unit, net.Error]` |
+| End | `.close(code, why)`; 1000 is a normal end, 3000 to 4999 are free for programs |
+
+- A copy of a socket is the same socket, so one thread can receive while others send. `.close()` also wakes the one that receives; it gets the same `End`.
+- An error of `.receive()` means that the connection is broken, and nothing more will come. Pings are answered while a thread is in `.receive()`.
+- A message can have 64 MB from a server and 16 MB from a client.
+- A browser sends its user's cookies along, whichever page opens the socket. A server that relies on them has to check `request.header("origin")`.
+
 ## JSON
 
 `json.parse(text)` gives a `json.Value`. Each step into it can fail, and the error says what was found instead: `expected a whole number, found "12"`.
@@ -122,7 +195,7 @@ What the server does by itself:
 |---|---|
 | Read | `.get(name) -> Result[json.Value, json.Error]` (out of an object), `.text()`, `.int()`, `.float()`, `.bool()`, `.list()`, all as a `Result` with `json.Error`; `.is_null()` |
 | Cases | `json.Value.Null`, `Bool(bool)`, `Int(int)`, `Float(float)`, `Text(str)`, `List(List[json.Value])`, `Object(Map[str, json.Value])` |
-| Write | `"{value}"` is the value as JSON |
+| Write | `"{value}"` is the value as JSON; `json.object()` is an object without fields, and `.with(name, value)` adds one or replaces it |
 
 ```axiom
 use std.json
@@ -132,10 +205,7 @@ fn user(name: str, skills: List[str]) -> json.Value {
     for skill in skills {
         items.push(json.Value.Text(skill.clone()))
     }
-    var fields = Map[str, json.Value]()
-    fields.set("name", json.Value.Text(name.clone()))
-    fields.set("skills", json.Value.List(items))
-    return json.Value.Object(fields)
+    return json.object().with("name", json.Value.Text(name.clone())).with("skills", json.Value.List(items))
 }
 
 fn main() {
@@ -194,4 +264,4 @@ A copy of a connection is the same connection, so one thread can read while anot
 
 ## Not there yet
 
-Servers with `https` (until then, such a server stands behind a program like Caddy or nginx), WebSockets, HTTP/2, compressed answers, using one connection for several requests of `http.get`, and the proxy settings of Windows.
+Servers with `https` (until then, such a server stands behind a program like Caddy or nginx), reading the files of a form, HTTP/2, compressed WebSockets, compressed answers, using one connection for several requests of `http.get`, and the proxy settings of Windows.

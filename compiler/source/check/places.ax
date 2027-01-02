@@ -72,7 +72,14 @@ pub fn take(mut c: checker.Checker, mut f: scope.Scope, mut value: program.Value
             if text.len() > 40 or text.contains("\n") {
                 what = "this value"
             }
-            c.change("borrow", value.span, "{what} is only borrowed here and can't be given away", value.span.after(), ".clone()")
+            let wrong = "{what} is only borrowed here and can't be given away"
+            let only_one = c.types.only_one(value.ty)
+            if only_one >= 0 {
+                let fix = "{c.types.never_copied(only_one)}: take it over with an `own` parameter, or share it in a `thread.Shared`"
+                c.words("borrow", value.span, wrong, fix)
+            } else {
+                c.change("borrow", value.span, wrong, value.span.after(), ".clone()")
+            }
             value.parts = [value.clone()]
             value.kind = program.ValueKind.Clone
         }
@@ -94,7 +101,12 @@ fn keep_closure(mut c: checker.Checker, f: scope.Scope, value: program.Value) {
     }
     let wrong = "this closure only looks at {used.join(", ")}, so it can't be kept"
     if borrowed >= 0 {
-        let name = f.locals[borrowed].name
+        let name = f.locals[borrowed].name.clone()
+        let only_one = c.types.only_one(f.locals[borrowed].ty)
+        if only_one >= 0 {
+            c.words("borrow", value.span, wrong, "{c.types.never_copied(only_one)}: take `{name}` over with `own {name}: ...` in the function around the closure, and start the closure with `own fn`")
+            return
+        }
         let fix = "write `let {name}2 = {name}.clone()` before the closure, use `{name}2` inside it, and start it with `own fn`"
         c.words("borrow", value.span, wrong, fix)
         return

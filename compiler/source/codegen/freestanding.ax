@@ -1,0 +1,195 @@
+// What takes the place of the runtime in a program without it, built with `axiom build --freestanding`.
+//
+// Most of Axiom needs no runtime: numbers, structs, enums, arrays, pointers, closures on the stack and calls of C. A few
+// small functions are written here. Everything else, above all memory from the heap, is a mistake in such a program and
+// is reported at the place that needs it.
+
+use check.entry
+use check.types
+use codegen.generator
+use codegen.layout
+
+// Math functions that come from the C library, as LLVM calls them.
+pub const FROM_C = "pow exp log sin cos tan atan2"
+
+// A function of the runtime that stops the program.
+struct Stop {
+    name: str
+    // The last one is always the place of the bug.
+    params: str
+    message: str
+}
+
+fn stops() -> List[Stop] {
+    let too_large = "the number doesn't fit into the type"
+    return [
+        Stop(name: "ax_panic_index", params: "i64 %index, i64 %len", message: "the index is outside the list"),
+        Stop(name: "ax_panic_range", params: "i64 %start, i64 %end, i64 %len", message: "the range doesn't fit into the list"),
+        Stop(name: "ax_panic_int", params: "i64 %value, ptr %type", message: too_large.clone()),
+        Stop(name: "ax_panic_u64", params: "i64 %value, ptr %type", message: too_large.clone()),
+        Stop(name: "ax_panic_float", params: "double %value, ptr %type", message: too_large),
+    ]
+}
+
+// The others that are written here.
+const OTHERS = "ax_panic ax_panic_fixed ax_free ax_str_equal"
+
+fn is_written(name: str) -> bool {
+    for one in stops() {
+        if one.name == name {
+            return true
+        }
+    }
+    return OTHERS.split(" ").contains(name)
+}
+
+// Whether this file has the function of the runtime itself, which is written at the end. Reports those that don't exist.
+pub fn replaces(mut g: generator.Generator, name: str) -> bool {
+    if not name.starts_with(generator.EXPORTED) {
+        return false
+    }
+    if g.stubs.contains(name) {
+        return true
+    }
+    if is_written(name) {
+        g.stubs.push(name.clone())
+        return true
+    }
+    let what = needs(g)
+    if name == "ax_print" or name == "ax_eprint" {
+        g.problem("freestanding", "{what} Axiom's runtime, which a freestanding program doesn't have", "call a function of the system that writes the text, and give it `text.ptr()` and `text.len()`")
+    } else if name.starts_with("ax_cell") {
+        g.problem("freestanding", "{what} Axiom's threads, which a freestanding program doesn't have", "start threads with the functions of the system, and share numbers in a `static`")
+    } else if name.starts_with("ax_str") {
+        g.problem("freestanding", "{what} memory for a text, which a freestanding program doesn't have", "only look at texts: `==`, `text.len()` and `text.ptr()` need no memory")
+    } else if name.starts_with("ax_sort") {
+        g.problem("freestanding", "{what} Axiom's runtime, which a freestanding program doesn't have", "sort the items with a loop of your own")
+    } else {
+        g.problem("freestanding", "{what} memory from the heap, which a freestanding program doesn't have", "use an `Array[T, n]`, or memory from a function of the system in a struct with `fn free(self)`")
+    }
+    return true
+}
+
+// The start of a message about the place in the program, or about the function of the library that it calls.
+fn needs(g: generator.Generator) -> str {
+    if g.by != "" {
+        return "`{g.by}` needs"
+    }
+    return "this needs"
+}
+
+// Reports a number with a fraction in a driver, see `llvm.DRIVER_FEATURES`. Returns whether this is one.
+pub fn refuses(mut g: generator.Generator, ty: int) -> bool {
+    if not types.is_float(ty) {
+        return false
+    }
+    let driver = match g.freestanding {
+        some(wanted) => wanted.driver
+        none => false
+    }
+    if driver {
+        g.problem("freestanding", "{needs(g)} a number with a fraction, and a driver can't use the registers for those: they belong to the program that Windows has interrupted", "calculate with whole numbers, such as thousandths in an `int`")
+    }
+    return driver
+}
+
+// Reports C functions of the C library, and those that Axiom's own library relies on.
+pub fn check_library(mut g: generator.Generator, name: str, library: str) {
+    match g.freestanding.clone() {
+        some(wanted) => {
+            if library == "c" {
+                g.problem("freestanding", "a freestanding program has no C library, where `{name}` would come from", "name the library that has it, such as `extern \"ucrt\"`, or write the function in Axiom")
+            } else if g.by != "" and not wanted.libraries.contains(library) {
+                g.problem("freestanding", "`{g.by}` needs the library `{library}`, which a freestanding program only has when it asks for it", "call the functions of the system directly, or build with `--lib {library}`")
+            }
+        }
+        none => {}
+    }
+}
+
+// Reports math that the processor doesn't do itself.
+pub fn check_math(mut g: generator.Generator, name: str) {
+    match g.freestanding.clone() {
+        some(wanted) => {
+            if wanted.libraries.len() == 0 {
+                g.problem("freestanding", "`{name}` for numbers with a fraction comes from the C library, which a freestanding program doesn't have", "use whole numbers, or build with `--lib` and a library that has it, such as `ucrt`")
+            }
+        }
+        none => {}
+    }
+}
+
+// Writes the functions that replace those of the runtime.
+pub fn write(mut g: generator.Generator) {
+    g.generic = true
+    for name in g.stubs.clone() {
+        if name == "ax_free" {
+            // Nothing is ever on the heap. Values that could be there are only looked through.
+            g.define("@ax_free", "void", "ptr %items, i64 %bytes", "  ret void\n")
+        } else if name == "ax_str_equal" {
+            write_equal(mut g)
+        } else if name == "ax_panic" {
+            // Every text stands in the program, and all of those end with a zero here.
+            let nothing = g.nothing()
+            let body = "  %items = load ptr, ptr %text\n  %empty = icmp eq ptr %items, null\n  %message = select i1 %empty, ptr {nothing}, ptr %items\n"
+            g.define("@ax_panic", "void", "ptr %text, ptr %place", "{body}{stop(mut g, "%message")}")
+        } else if name == "ax_panic_fixed" {
+            g.define("@ax_panic_fixed", "void", "ptr %message, ptr %place", stop(mut g, "%message"))
+        } else {
+            for one in stops() {
+                if one.name == name {
+                    let message = g.message(one.message)
+                    g.define("@{name}", "void", "{one.params}, ptr %place", stop(mut g, message))
+                }
+            }
+        }
+    }
+}
+
+// Hands a bug to the program's own function, or stops with an instruction that the processor doesn't have.
+fn stop(mut g: generator.Generator, message: str) -> str {
+    if g.exports.contains("@{entry.TRAP}") {
+        return "  call void @{entry.TRAP}(ptr {message}, ptr %place)\n  unreachable\n"
+    }
+    g.declare("llvm.trap", "void", "")
+    return "  call void @llvm.trap()\n  unreachable\n"
+}
+
+fn write_equal(mut g: generator.Generator) {
+    g.declare("memcmp", "i32", "ptr, ptr, i64")
+    let lens = "  %a_len_at = getelementptr i8, ptr %a, i64 {layout.LEN}\n  %b_len_at = getelementptr i8, ptr %b, i64 {layout.LEN}\n  %a_len = load i64, ptr %a_len_at\n  %b_len = load i64, ptr %b_len_at\n"
+    let first = "  %same_len = icmp eq i64 %a_len, %b_len\n  br i1 %same_len, label %compare, label %differ\ndiffer:\n  ret i1 false\n"
+    let second = "compare:\n  %a_items = load ptr, ptr %a\n  %b_items = load ptr, ptr %b\n  %order = call i32 @memcmp(ptr %a_items, ptr %b_items, i64 %a_len)\n  %same = icmp eq i32 %order, 0\n  ret i1 %same\n"
+    g.define("@ax_str_equal", "zeroext i1", "ptr %a, ptr %b", "{lens}{first}{second}")
+}
+
+// Functions that LLVM relies on, which usually come from the C library. The program may have its own.
+pub fn helpers(g: generator.Generator) -> str {
+    var ir = ["\nattributes #2 = {{ nounwind \"no-builtins\" }}\nattributes #3 = {{ naked nounwind }}\n"]
+    // Programs with fractions name this.
+    ir.push("\n$_fltused = comdat any\n@_fltused = global i32 1, comdat\n")
+    let copy = "  call void asm sideeffect \"rep movsb\", \"={{di}},={{si}},={{cx}},0,1,2,~{{memory}}\"(ptr %to, ptr %from, i64 %count)\n  ret ptr %to\n"
+    let fixed_copy = copy.replace("call void asm", "%done = call {{ ptr, ptr, i64 }} asm")
+    push(mut ir, g, "ptr", "memcpy", "ptr %to, ptr %from, i64 %count", fixed_copy)
+    let set = "  %byte = trunc i32 %value to i8\n  %done = call {{ ptr, i64 }} asm sideeffect \"rep stosb\", \"={{di}},={{cx}},{{al}},0,1,~{{memory}}\"(i8 %byte, ptr %to, i64 %count)\n  ret ptr %to\n"
+    push(mut ir, g, "ptr", "memset", "ptr %to, i32 %value, i64 %count", set)
+    // Where the target starts inside of the source, the copy goes from the end to the start.
+    let ahead = "  %a = ptrtoint ptr %to to i64\n  %b = ptrtoint ptr %from to i64\n  %ahead = sub i64 %a, %b\n  %apart = icmp uge i64 %ahead, %count\n  br i1 %apart, label %forward, label %large\n"
+    let large = "large:\n  %left = phi i64 [ %count, %start ], [ %rest, %eight ]\n  %has_eight = icmp uge i64 %left, 8\n  br i1 %has_eight, label %eight, label %small\neight:\n  %rest = sub i64 %left, 8\n  %from8 = getelementptr i8, ptr %from, i64 %rest\n  %to8 = getelementptr i8, ptr %to, i64 %rest\n  %word = load i64, ptr %from8, align 1\n  store i64 %word, ptr %to8, align 1\n  br label %large\n"
+    let small = "small:\n  %few = phi i64 [ %left, %large ], [ %fewer, %one ]\n  %none = icmp eq i64 %few, 0\n  br i1 %none, label %end, label %one\none:\n  %fewer = sub i64 %few, 1\n  %from1 = getelementptr i8, ptr %from, i64 %fewer\n  %to1 = getelementptr i8, ptr %to, i64 %fewer\n  %byte = load i8, ptr %from1\n  store i8 %byte, ptr %to1\n  br label %small\nend:\n  ret ptr %to\n"
+    push(mut ir, g, "ptr", "memmove", "ptr %to, ptr %from, i64 %count", "start:\n{ahead}{large}{small}forward:\n{fixed_copy}")
+    let compare = "start:\n  br label %next\nnext:\n  %i = phi i64 [ 0, %start ], [ %more, %same ]\n  %end = icmp eq i64 %i, %count\n  br i1 %end, label %equal, label %look\nequal:\n  ret i32 0\nlook:\n  %a_at = getelementptr i8, ptr %a, i64 %i\n  %b_at = getelementptr i8, ptr %b, i64 %i\n  %x = load i8, ptr %a_at\n  %y = load i8, ptr %b_at\n  %differs = icmp ne i8 %x, %y\n  br i1 %differs, label %found, label %same\nsame:\n  %more = add i64 %i, 1\n  br label %next\nfound:\n  %wide_x = zext i8 %x to i32\n  %wide_y = zext i8 %y to i32\n  %order = sub i32 %wide_x, %wide_y\n  ret i32 %order\n"
+    push(mut ir, g, "i32", "memcmp", "ptr %a, ptr %b, i64 %count", compare)
+    // Functions with more than a page of variables touch every page of the stack in order, because Windows adds them one
+    // by one. The size is in rax, and every register stays as it is.
+    let probe = "push rcx; push rax; cmp rax, 4096; lea rcx, [rsp + 24]; jb 3f; 2: sub rcx, 4096; test [rcx], rcx; sub rax, 4096; cmp rax, 4096; ja 2b; 3: sub rcx, rax; test [rcx], rcx; pop rax; pop rcx; ret"
+    ir.push("\n$__chkstk = comdat any\ndefine void @__chkstk() #3 comdat {{\n  call void asm sideeffect inteldialect \"{probe.replace("; ", "\\0A")}\", \"\"()\n  unreachable\n}}\n")
+    return ir.join("")
+}
+
+// Adds a function, unless the program gives one with this name to C.
+fn push(mut ir: List[str], g: generator.Generator, result: str, name: str, params: str, body: str) {
+    if not g.exports.contains("@{name}") {
+        ir.push("\n${name} = comdat any\ndefine {result} @{name}({params}) #2 comdat {{\n{body}}}\n")
+    }
+}

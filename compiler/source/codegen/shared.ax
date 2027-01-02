@@ -1,0 +1,54 @@
+// The methods of statics. Every step is one that no other thread can divide, and all threads see all of them in the same
+// order.
+
+use check.types
+use codegen.generator
+use codegen.writer
+
+// `held` is the type of the value: `bool` lies in memory as a whole byte.
+pub fn method(mut g: generator.Generator, mut f: writer.Writer, name: str, held: int, values: List[str], place: str) -> str {
+    let at = values[0]
+    let is_bool = held == types.BOOL
+    var word = "i64"
+    var align = 8
+    var given = List[str]()
+    for i in 1..values.len() {
+        given.push(values[i].clone())
+    }
+    if is_bool {
+        word = "i8"
+        align = 1
+        for i in 0..given.len() {
+            given[i] = f.value("zext i1 {given[i]} to i8")
+        }
+    }
+    match name {
+        "get" => return as_held(mut f, is_bool, "load atomic {word}, ptr {at} seq_cst, align {align}")
+        "set" => {
+            f.line("store atomic {word} {given[0]}, ptr {at} seq_cst, align {align}")
+            return "0"
+        }
+        "swap" => return as_held(mut f, is_bool, "atomicrmw xchg ptr {at}, {word} {given[0]} seq_cst")
+        "add" => {
+            let before = f.value("atomicrmw add ptr {at}, i64 {given[0]} seq_cst")
+            g.declare("llvm.sadd.with.overflow.i64", "{{ i64, i1 }}", "i64, i64")
+            let both = f.value("call {{ i64, i1 }} @llvm.sadd.with.overflow.i64(i64 {before}, i64 {given[0]})")
+            let wrong = f.value("extractvalue {{ i64, i1 }} {both}, 1")
+            f.stop_if_at(mut g, wrong, g.message("the sum doesn't fit into an AtomicI64"), place)
+            return f.value("extractvalue {{ i64, i1 }} {both}, 0")
+        }
+        "replace" => {
+            let both = f.value("cmpxchg ptr {at}, i64 {given[0]}, i64 {given[1]} seq_cst seq_cst")
+            return f.value("extractvalue {{ i64, i1 }} {both}, 1")
+        }
+        _ => panic("the compiler doesn't know the method {name} of a static")
+    }
+}
+
+fn as_held(mut f: writer.Writer, is_bool: bool, step: str) -> str {
+    let found = f.value(step)
+    if is_bool {
+        return f.value("trunc i8 {found} to i1")
+    }
+    return found
+}

@@ -1,0 +1,204 @@
+error[static] statics.ax:4:12
+static A = 0
+           ^
+wrong: every thread can change a static, so it has to be an `AtomicBool` or an `AtomicI64`
+fix: replace 4:12 with `AtomicI64(0)`
+
+error[static] statics.ax:5:12-5:15
+static B = true
+           ^^^^
+wrong: every thread can change a static, so it has to be an `AtomicBool` or an `AtomicI64`
+fix: replace 5:12-5:15 with `AtomicBool(true)`
+
+error[static] statics.ax:6:12-6:14
+static C = "x"
+           ^^^
+wrong: every thread can change a static, so it has to be an `AtomicBool` or an `AtomicI64`
+fix: write a value that never changes as `const C = ...`, create others in `main` and pass them on, and share them between threads with `thread.Shared`
+
+error[naming] statics.ax:7:8
+static d = AtomicI64(1)
+       ^
+wrong: a static's name is written in capitals
+fix: replace 7:8 with `D`
+
+error[type-mismatch] statics.ax:8:22-8:24
+static E = AtomicI64(1.5)
+                     ^^^
+wrong: expected an `int`, found a `float`
+fix: replace 8:22-8:24 with `int(1.5)`
+
+error[arguments] statics.ax:9:12-9:23
+static F = AtomicBool()
+           ^^^^^^^^^^^^
+wrong: `AtomicBool` starts with exactly one value
+fix: write `static F = AtomicBool(false)`
+
+error[constant] statics.ax:10:22-10:37
+static G = AtomicI64(counters.count())
+                     ^^^^^^^^^^^^^^^^
+wrong: the first value of a static is a literal, or made of literals and constants
+fix: start with `0`, and call `G.set(...)` in `main`
+
+error[syntax] statics.ax:11:8-11:10
+static mut H = AtomicI64(1)
+       ^^^
+wrong: every static can change, so there is no `mut`
+fix: delete 11:8-11:11
+
+error[static] statics.ax:12:12-12:22
+static I = List[int]()
+           ^^^^^^^^^^^
+wrong: every thread can change a static, so it has to be an `AtomicBool` or an `AtomicI64`
+fix: write a value that never changes as `const I = ...`, create others in `main` and pass them on, and share them between threads with `thread.Shared`
+
+error[duplicate-name] statics.ax:13:8
+static A = AtomicI64(1)
+       ^
+wrong: `A` is already declared at 4:8
+fix: replace 13:8 with `A2`
+
+error[static] statics.ax:16:11-16:20
+    flag: AtomicBool
+          ^^^^^^^^^^
+wrong: an `AtomicBool` is always a static of its own, and no part of something else
+fix: write `static NAME = AtomicBool(false)` outside of functions; what threads share otherwise is a `thread.Shared`
+
+error[duplicate-name] statics.ax:19:8-19:16
+struct AtomicI64 {
+       ^^^^^^^^^
+wrong: `AtomicI64` already has a meaning in every Axiom program
+fix: replace 19:8-19:16 with `AtomicI642`
+
+error[static] statics.ax:22:12-22:20
+fn take(x: AtomicI64) {
+           ^^^^^^^^^
+wrong: an `AtomicI64` is always a static of its own, and no part of something else
+fix: write `static NAME = AtomicI64(0)` outside of functions; what threads share otherwise is a `thread.Shared`
+
+error[static] statics.ax:26:5-26:9
+    A = 4
+    ^^^^^
+wrong: a static is changed only through its methods
+fix: replace 26:5-26:9 with `A.set(4)`
+
+error[static] statics.ax:27:5-27:10
+    A += 4
+    ^^^^^^
+wrong: a static is changed only through its methods
+fix: replace 27:5-27:10 with `A.add(4)`
+
+error[static] statics.ax:28:5-28:10
+    A -= 1
+    ^^^^^^
+wrong: a static is changed only through its methods
+fix: write `A.set(...)`, or `A.add(...)` for a number
+
+error[static] statics.ax:29:5-29:13
+    B = false
+    ^^^^^^^^^
+wrong: a static is changed only through its methods
+fix: replace 29:5-29:13 with `B.set(false)`
+
+error[static] statics.ax:30:13
+    let x = A
+            ^
+wrong: a static is used only through its methods
+fix: insert `.get()` at 30:14
+
+error[static] statics.ax:31:15-31:19
+    let y = A.clone()
+              ^^^^^
+wrong: there is only one of each static, so it can't be copied
+fix: replace 31:15-31:19 with `get`
+
+error[unknown-name] statics.ax:32:7-32:10
+    A.load()
+      ^^^^
+wrong: an `AtomicI64` has no method `load`
+fix: replace 32:7-32:10 with `get`
+
+error[unknown-name] statics.ax:33:7-33:11
+    A.store(1)
+      ^^^^^
+wrong: an `AtomicI64` has no method `store`
+fix: replace 33:7-33:11 with `set`
+
+error[unknown-name] statics.ax:34:7-34:15
+    A.fetch_add(1)
+      ^^^^^^^^^
+wrong: an `AtomicI64` has no method `fetch_add`
+fix: replace 34:7-34:15 with `add`
+
+error[unknown-name] statics.ax:35:7-35:22
+    A.compare_exchange(1, 2)
+      ^^^^^^^^^^^^^^^^
+wrong: an `AtomicI64` has no method `compare_exchange`
+fix: replace 35:7-35:22 with `replace`
+
+error[unknown-name] statics.ax:36:7-36:14
+    A.increase()
+      ^^^^^^^^
+wrong: an `AtomicI64` has no method `increase`
+fix: use one of its methods: get, set, swap, add, replace
+
+error[static] statics.ax:37:5
+    A(3)
+    ^
+wrong: `A` can't be called
+fix: call one of its methods, such as `A.get()`
+
+error[unknown-name] statics.ax:38:7-38:9
+    B.add(3)
+      ^^^
+wrong: an `AtomicBool` has no method `add`
+fix: use one of its methods: get, set, swap
+
+error[type-mismatch] statics.ax:39:11-39:14
+    A.add(true)
+          ^^^^
+wrong: expected an `int`, found a `bool`
+fix: use a value of type `int` here
+
+error[static] statics.ax:40:13
+    print("{A} {A == 1}")
+            ^
+wrong: a static is used only through its methods
+fix: insert `.get()` at 40:14
+
+error[static] statics.ax:40:17
+    print("{A} {A == 1}")
+                ^
+wrong: a static is used only through its methods
+fix: insert `.get()` at 40:18
+
+error[private] statics.ax:41:22-41:27
+    print("{counters.HIDDEN.get()} {counters.MISSING.get()}")
+                     ^^^^^^
+wrong: `HIDDEN` is private to the module `parts.counters`
+fix: write `pub` before its declaration in parts/counters.ax
+
+error[unknown-name] statics.ax:41:46-41:52
+    print("{counters.HIDDEN.get()} {counters.MISSING.get()}")
+                                             ^^^^^^^
+wrong: the module `parts.counters` has no `MISSING`
+fix: use one of its public names: EVENTS, count
+
+error[static] statics.ax:42:5-42:24
+    counters.EVENTS += 1
+    ^^^^^^^^^^^^^^^^^^^^
+wrong: a static is changed only through its methods
+fix: replace 42:5-42:24 with `counters.EVENTS.add(1)`
+
+error[static] statics.ax:43:16-43:25
+    let flag = AtomicBool(false)
+               ^^^^^^^^^^
+wrong: an `AtomicBool` is always a static of its own, and no part of something else
+fix: write `static NAME = AtomicBool(false)` outside of functions; what threads share otherwise is a `thread.Shared`
+
+error[static] statics.ax:44:13-44:27
+    let j = counters.EVENTS
+            ^^^^^^^^^^^^^^^
+wrong: a static is used only through its methods
+fix: insert `.get()` at 44:28
+

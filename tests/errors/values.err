@@ -74,7 +74,7 @@ error[unknown-name] values.ax:34:10-34:13
     text.push("c")
          ^^^^
 wrong: a `str` has no method `push`
-fix: use one of its methods: len, contains, starts_with, ends_with, trim, to_upper, to_lower, replace, repeat, split, lines, chars, bytes, to_c, to_c16, find, parse_int, parse_float
+fix: use one of its methods: len, contains, starts_with, ends_with, trim, to_upper, to_lower, replace, repeat, split, lines, chars, bytes, to_c, to_c16, ptr, find, parse_int, parse_float
 
 error[unknown-name] values.ax:35:10-35:15
     text.append("c")

@@ -3,6 +3,7 @@
 
 use std.http
 use std.http.message
+use std.http.socket
 use std.http.url
 use std.net
 use std.net.system
@@ -129,6 +130,16 @@ fn talk(connection: net.Connection, number: int, shared: thread.Shared[State], a
             ok(incoming) => {
                 note(shared, number, true)
                 let response = answer(incoming.request)
+                match response.talk {
+                    some(talk) => {
+                        // It can take as long as it wants, but doesn't keep the server from stopping.
+                        if note(shared, number, false) {
+                            open_socket(connection, incoming, talk)
+                        }
+                        return
+                    }
+                    none => {}
+                }
                 let crowded = shared.change(fn(mut state: State) -> bool { return state.idle < 0 or state.stopped })
                 let stays = incoming.stays and not crowded
                 match respond(connection, response, stays, incoming.only_head) {
@@ -151,6 +162,33 @@ fn talk(connection: net.Connection, number: int, shared: thread.Shared[State], a
             }
         }
     }
+}
+
+// Turns the connection into a WebSocket, if the request asks for one.
+fn open_socket(connection: net.Connection, incoming: Incoming, talk: fn(http.Socket)) {
+    let request = incoming.request
+    let key = request.header("sec-websocket-key").unwrap_or("")
+    let wishes = request.header("upgrade").unwrap_or("").to_lower() == "websocket" and request.header("connection").unwrap_or("").to_lower().contains("upgrade")
+    if not wishes or key == "" or request.header("sec-websocket-version").unwrap_or("") != "13" or request.method != "GET" or incoming.only_head {
+        let refusal = http.text(426, "Here is only a WebSocket.").with_header("upgrade", "websocket").with_header("sec-websocket-version", "13")
+        match respond(connection, refusal, false, incoming.only_head) {
+            ok(_) => connection.part()
+            err(_) => {}
+        }
+        return
+    }
+    let headers = [
+        message.Header(name: "connection", value: "Upgrade"),
+        message.Header(name: "upgrade", value: "websocket"),
+        message.Header(name: "sec-websocket-accept", value: socket.proof(key)),
+    ]
+    match message.write(connection, "HTTP/1.1 101 Switching Protocols", headers, List[u8]()) {
+        ok(_) => {}
+        err(_) => return
+    }
+    let opened = http.new_socket(connection, false, LARGEST_BODY)
+    talk(opened)
+    opened.close(socket.NORMAL, "")
 }
 
 struct Incoming {
@@ -305,6 +343,7 @@ fn meaning(status: int) -> str {
         409 => "Conflict"
         413 => "Content Too Large"
         422 => "Unprocessable Content"
+        426 => "Upgrade Required"
         429 => "Too Many Requests"
         431 => "Request Header Fields Too Large"
         500 => "Internal Server Error"

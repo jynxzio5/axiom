@@ -1,0 +1,60 @@
+// Sizes, type arguments of calls, and packed structs.
+
+packed struct Words {
+    a: u8
+}
+
+extern packed struct Turned {
+    a: u8
+}
+
+packed enum Kind {
+    A
+}
+
+packed extern struct Head {
+    a: u8
+    size: u32
+}
+
+struct Plain {
+    a: int
+}
+
+extern struct Window {
+}
+
+packed extern struct Wrong {
+    name: str
+}
+
+const SIZE = size_of[Head]()
+const LATE = Head(a: 1, size: 2)
+
+fn nothing[T]() -> int {
+    return 1
+}
+
+fn plain() -> int {
+    return 1
+}
+
+fn two[A, B](a: A) -> Option[B] {
+    return none
+}
+
+fn main() {
+    print("{size_of[Window]()} {size_of()} {size_of[int, int]()} {size_of[Foo]()}")
+    print("{offset_of[Plain](a)} {offset_of[Head](sise)} {offset_of(a)} {offset_of[Head]("a")} {offset_of[int](a)}")
+    nothing()
+    nothing[int, str]()
+    plain[int]()
+    print("{two[int, str](3) == none}")
+    two[int](3)
+    let s = size_of[int]
+    let t = List[int]
+    match 3 {
+        SIZE => print("a size")
+        _ => {}
+    }
+}

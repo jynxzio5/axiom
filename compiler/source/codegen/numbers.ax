@@ -2,6 +2,7 @@
 
 use check.types
 use check.whole
+use codegen.freestanding
 use codegen.generator
 use codegen.helpers
 use codegen.writer
@@ -36,6 +37,9 @@ pub fn intrinsic(mut g: generator.Generator, mut f: writer.Writer, name: str, sc
         _ => scalar.clone()
     }
     let symbol = "llvm.{name}.{suffix}"
+    if freestanding.FROM_C.split(" ").contains(name) {
+        freestanding.check_math(mut g, name)
+    }
     var params = List[str]()
     var list = List[str]()
     for arg in args {
@@ -70,6 +74,9 @@ fn signs(ty: int) -> str {
 pub fn calculate(mut g: generator.Generator, mut f: writer.Writer, op: ast.BinaryOp, ty: int, a: str, b: str, span: source.Span) -> str {
     let scalar = g.scalar(ty)
     if types.is_float(ty) {
+        if op == ast.BinaryOp.Remainder {
+            freestanding.check_math(mut g, "%")
+        }
         let name = match op {
             ast.BinaryOp.Add => "fadd"
             ast.BinaryOp.Subtract => "fsub"

@@ -1,0 +1,6 @@
+pub static EVENTS = AtomicI64(10)
+static HIDDEN = AtomicBool(true)
+
+pub fn count() -> int {
+    return EVENTS.get()
+}

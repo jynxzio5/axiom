@@ -1,0 +1,49 @@
+// Checks `assert`, which ends a test when its condition is false.
+
+use check.checker
+use check.scope
+use diagnostics.source
+use syntax.ast
+
+pub const NAME = "assert"
+
+const EQUAL = "assert_eq assertEqual assertEquals assert_equal assert_equals"
+const DIFFERENT = "assert_ne assertNotEqual assertNotEquals assert_not_equal"
+
+pub fn is_assert(c: checker.Checker, id: int) -> bool {
+    return c.program.functions[id].module == checker.PRELUDE and c.program.functions[id].name == NAME
+}
+
+// Returns whether the call is one that can be checked further.
+pub fn check(mut c: checker.Checker, f: scope.Scope, args: List[ast.Arg], span: source.Span) -> bool {
+    if not f.in_test {
+        let fix = "write `if not (condition) {{ panic(\"what is wrong\") }}`; a function that helps tests returns what it finds, and the test has the `assert`"
+        c.words("test", span, "`assert` stands only in a `test`", fix)
+        return false
+    }
+    if args.len() == 2 {
+        let condition = args[0].value.span
+        let message = args[1].value.span
+        let rest = source.Span(file: message.file, start: condition.end, end: message.end)
+        c.change("arguments", message, "`assert` takes only the condition; it shows both sides of it by itself", rest, "")
+        return false
+    }
+    return true
+}
+
+// The functions that other languages have for this.
+pub fn reports_other_form(mut c: checker.Checker, f: scope.Scope, word: str, args: List[ast.Arg], span: source.Span) -> bool {
+    var sign = "=="
+    if DIFFERENT.split(" ").contains(word) {
+        sign = "!="
+    } else if not EQUAL.split(" ").contains(word) {
+        return false
+    }
+    if not f.in_test or args.len() < 2 {
+        c.words("unknown-name", span, "there is no `{word}` here", "write `assert(found {sign} expected)` in a `test`")
+        return true
+    }
+    let fix = "assert({c.text(args[0].value.span)} {sign} {c.text(args[1].value.span)})"
+    c.change("unknown-name", span, "there is no `{word}`; `assert` takes a comparison and shows both sides", span, fix)
+    return true
+}

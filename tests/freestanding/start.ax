@@ -1,0 +1,25 @@
+// axiom build --freestanding --entry Start start.ax
+// A program that is linked with nothing at all. Its exit code says what went wrong.
+pub extern fn Start() -> i32 {
+    var a = Array[u8, 300]()
+    for i in 0..a.len() {
+        a[i] = u8(i % 200)
+    }
+    let whole = a
+    unsafe a.ptr().copy_to(a.ptr().offset(3), 290)
+    for i in 0..290 {
+        if a[i + 3] != whole[i] {
+            return 1
+        }
+    }
+    a = whole
+    unsafe a.ptr().offset(5).copy_to(a.ptr(), 290)
+    if a[0..290] != whole[5..295] {
+        return 2
+    }
+    let n = a[7]
+    if n == 12 {
+        a[int(n) + 280] = 1
+    }
+    return 3
+}

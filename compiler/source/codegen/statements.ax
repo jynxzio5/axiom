@@ -129,7 +129,9 @@ fn assign(mut g: generator.Generator, mut f: writer.Writer, tree: program.Assign
         some(op) => {
             let change = expressions.read(mut g, mut f, tree.value)
             let place = expressions.address(mut g, mut f, tree.target)
-            let old = f.load(g, ty, place)
+            let before = g.enter(tree.target.span)
+            let old = f.load(mut g, ty, place)
+            g.here = before
             let result = numbers.calculate(mut g, mut f, op, ty, old, change, tree.target.span.to(tree.value.span))
             f.store(mut g, ty, result, place)
             return
@@ -224,7 +226,7 @@ fn item_body(mut g: generator.Generator, mut f: writer.Writer, tree: program.For
 
 fn list_loop(mut g: generator.Generator, mut f: writer.Writer, tree: program.ForList) {
     let list_ty = f.ty(mut g, tree.items.ty)
-    let item = g.types.item(list_ty)
+    let item = g.types.item_in(list_ty)
     if item == types.ANY {
         map_loop(mut g, mut f, tree, list_ty)
         return
@@ -235,8 +237,9 @@ fn list_loop(mut g: generator.Generator, mut f: writer.Writer, tree: program.For
     } else {
         list = expressions.read(mut g, mut f, tree.items)
     }
-    let data = f.load_pointer(list)
-    let len = f.load_i64(list, layout.LEN)
+    let all = expressions.items_of(mut g, mut f, list_ty, list)
+    let data = all.at.clone()
+    let len = all.len.clone()
     let counter = f.stack(8, 8)
     let size = g.size(item)
     f.store_i64("0", counter, 0)
@@ -299,7 +302,9 @@ pub fn bind(mut g: generator.Generator, mut f: writer.Writer, id: int, ty: int, 
         return
     }
     let slot = f.slot(mut g, ty)
-    let value = f.load(g, ty, at)
+    let before = g.enter(f.places[id].span)
+    let value = f.load(mut g, ty, at)
+    g.here = before
     f.store(mut g, ty, value, slot)
     f.places[id].at = slot
     cleanup.own_local(mut g, mut f, id)

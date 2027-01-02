@@ -1,0 +1,90 @@
+error[type-mismatch] tests.ax:6:33
+    let text = fs.read_text("a")?
+                                ^
+wrong: a test can't pass anything up; it fails when it stops
+fix: replace 6:33 with `.expect("it works")`
+
+error[type-mismatch] tests.ax:7:27
+    let first = [1].get(0)?
+                          ^
+wrong: a test can't pass anything up; it fails when it stops
+fix: replace 7:27 with `.expect("it works")`
+
+error[unknown-name] tests.ax:9:5-9:9
+    asert(true)
+    ^^^^^
+wrong: there is no `asert` here
+fix: replace 9:5-9:9 with `assert`
+
+error[arguments] tests.ax:11:5-11:12
+    assert()
+    ^^^^^^^^
+wrong: `assert` takes 1 argument, found 0
+fix: call it as `assert(condition: bool)`
+
+error[arguments] tests.ax:12:24-12:42
+    assert(first == 1, "they are the same")
+                       ^^^^^^^^^^^^^^^^^^^
+wrong: `assert` takes only the condition; it shows both sides of it by itself
+fix: delete 12:22-12:42
+
+error[unknown-name] tests.ax:13:5-13:27
+    assert_eq(first + 1, 2)
+    ^^^^^^^^^^^^^^^^^^^^^^^
+wrong: there is no `assert_eq`; `assert` takes a comparison and shows both sides
+fix: replace 13:5-13:27 with `assert(first + 1 == 2)`
+
+error[unknown-name] tests.ax:14:5-14:24
+    assertNotEqual(1, 2)
+    ^^^^^^^^^^^^^^^^^^^^
+wrong: there is no `assertNotEqual`; `assert` takes a comparison and shows both sides
+fix: replace 14:5-14:24 with `assert(1 != 2)`
+
+error[test] tests.ax:15:17-15:22
+    let check = assert
+                ^^^^^^
+wrong: `assert` can only be called directly
+fix: write `fn(good: bool) { assert(good) }`
+
+error[type-mismatch] tests.ax:17:12-17:29
+    assert(fn() {} == fn() {})
+           ^^^^^^^^^^^^^^^^^^
+wrong: functions have no content that `==` could compare
+fix: compare a name or number that you keep next to the function
+
+error[unknown-name] tests.ax:18:5-18:11
+    missing()
+    ^^^^^^^
+wrong: there is no `missing` here
+fix: declare it first, such as with `let missing = ...`, or correct the name
+
+error[duplicate-name] tests.ax:21:6-21:11
+test "same" {
+     ^^^^^^
+wrong: the test at 5:6 has the same name
+fix: say in the name what is different here
+
+error[type-mismatch] tests.ax:23:16
+        return 1
+               ^
+wrong: a test has no result
+fix: delete 23:15-23:16
+
+error[test] tests.ax:28:5-28:18
+    assert(x == 1)
+    ^^^^^^^^^^^^^^
+wrong: `assert` stands only in a `test`
+fix: write `if not (condition) { panic("what is wrong") }`; a function that helps tests returns what it finds, and the test has the `assert`
+
+error[unknown-name] tests.ax:29:5-29:19
+    assert_eq(x, 1)
+    ^^^^^^^^^^^^^^^
+wrong: there is no `assert_eq` here
+fix: write `assert(found == expected)` in a `test`
+
+error[test] tests.ax:31:9-31:22
+        assert(y == 1)
+        ^^^^^^^^^^^^^^
+wrong: `assert` stands only in a `test`
+fix: write `if not (condition) { panic("what is wrong") }`; a function that helps tests returns what it finds, and the test has the `assert`
+

@@ -1,0 +1,30 @@
+// axiom build --freestanding needs_runtime.ax
+// Everything that needs the runtime, the C library or a library that nobody named.
+use std.time
+use std.fs
+
+extern "c" {
+    fn abs(n: i32) -> i32
+}
+
+fn two[T](a: T) -> List[T] {
+    return [a.clone(), a.clone()]
+}
+
+fn main() {
+    let list = [1, 2]
+    print("x")
+    let text = "a{list.len()}"
+    var seen = Map[int, int]()
+    seen.set(1, 2)
+    let n = time.now()
+    let q = unsafe abs(3)
+    let x = 1.5
+    let y = x.sin() % 2.0
+    let pair = two(4)
+    let f = own fn() -> int { return n }
+    let part = "abc"[0..2]
+    let sq = x.sqrt()
+    let r = fs.read_text("x").expect("no file")
+    let even = "ab".bytes()
+}

@@ -1,0 +1,18 @@
+error[free] free_generic.ax:13:13-13:25
+    return [value.clone(), value.clone()]
+            ^^^^^^^^^^^^^
+wrong: one of the calls of this function makes this a `List[File]`, but a `File` can't be copied, because `free` would run for each copy
+fix: look at the value without a copy, or keep it in a `thread.Shared`
+
+error[free] free_generic.ax:13:28-13:40
+    return [value.clone(), value.clone()]
+                           ^^^^^^^^^^^^^
+wrong: one of the calls of this function makes this a `List[File]`, but a `File` can't be copied, because `free` would run for each copy
+fix: look at the value without a copy, or keep it in a `thread.Shared`
+
+error[free] free_generic.ax:25:13-25:24
+    print("{shared.get().handle}")
+            ^^^^^^^^^^^^
+wrong: `Shared.get` makes copies, but a `File` can't be copied, because `free` would run for each copy
+fix: look at the value without a copy, or keep it in a `thread.Shared`
+

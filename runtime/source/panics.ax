@@ -35,6 +35,20 @@ pub fn message() -> str {
 }
 
 pub fn stop(message: str, place: u64) -> Never {
+    begin()
+    if place == 0 {
+        end("panic: {message}")
+    }
+    end("panic at {raw.fixed(place)}: {message}")
+}
+
+// The same with a text that says everything.
+pub fn stop_with(text: str) -> Never {
+    begin()
+    end(text)
+}
+
+fn begin() {
     var me = local.facts(local.here())
     if me[0].stopping {
         // Something went wrong while this thread was reporting a bug.
@@ -49,10 +63,10 @@ pub fn stop(message: str, place: u64) -> Never {
         }
     }
     program.flush_at_stop()
-    var text = "panic: {message}"
-    if place != 0 {
-        text = "panic at {raw.fixed(place)}: {message}"
-    }
+}
+
+fn end(text: str) -> Never {
+    var all = stopping()
     system.write_error("{text}\n")
     if all[0].tell != 0 {
         all[0].message = raw.row(text).items

@@ -71,7 +71,7 @@ fix: give away a copy there: insert `.clone()` at 3:23
 | **Nothing hidden** | No exceptions and no null: errors and missing values are in the type. A number that doesn't fit stops the program instead of going on with a wrong one. |
 | **Safe memory, no lifetimes** | The compiler checks who owns a value. Borrows are never stored, so there is nothing to annotate, and there is no garbage collector. |
 | **One small file** | `axiom build` writes one `.exe` that needs nothing but Windows. What a program doesn't use isn't in it. |
-| **All in one place** | [User interfaces](library/UI.md), [web servers and requests, JSON](library/NET.md), [threads, files and other programs](library/STD.md) come with the language. C libraries can be [called directly](spec/SPEC.md#calling-c). |
+| **All in one place** | [User interfaces](library/UI.md), [web servers and requests, WebSockets, JSON](library/NET.md), [threads, files and other programs](library/STD.md) come with the language. C libraries can be [called directly](spec/SPEC.md#calling-c). |
 
 ## Apps, drawn on the graphics card
 
@@ -92,14 +92,16 @@ Seven of eleven tasks are faster than the same program in Rust, two take about a
 ## Roadmap
 
 <p align="center">
-  <a href="roadmap/ROADMAP.md"><img src="../assets/readme/roadmap.svg" alt="Done: the alpha, closures and maps, threads, UI library, networking, speed pass, VS Code extension, self-hosting. Next: tests in the language. Planned: checking only what changed, then Linux. Later: Mac. Last: the licence." width="100%"></a>
+  <a href="roadmap/ROADMAP.md"><img src="../assets/readme/roadmap.svg" alt="Done: the alpha, closures and maps, threads, UI library, networking, speed pass, VS Code extension, self-hosting, low-level programming, tests in the language. Next: checking only what changed. Planned: Linux. Later: Mac. Last: the licence." width="100%"></a>
 </p>
 
 [The roadmap](roadmap/ROADMAP.md) has the goal of every step, and what was measured.
 
 ## Start
 
-Needed on Windows x64: Visual Studio's C++ tools with the Windows SDK (for linking), and the official LLVM 23 package. The compiler looks for LLVM in `AXIOM_LLVM`, then in `%LOCALAPPDATA%\Programs\LLVM`, then in `C:\Program Files\LLVM`.
+The quickest way on Windows x64 is the setup, `axiom-setup.exe`: it brings everything along, adds `axiom` to `PATH` and installs the extension for VS Code. It needs neither an administrator nor Visual Studio; only programs with [C code](spec/SPEC.md#calling-c) of their own do.
+
+Without the setup, these are needed: Visual Studio's C++ tools with the Windows SDK (for linking), and the official LLVM 23 package. The compiler looks for LLVM in `AXIOM_LLVM`, then in `%LOCALAPPDATA%\Programs\LLVM`, then in `C:\Program Files\LLVM`.
 
 1. Take the folder `axiom` from the [newest release](https://github.com/jynxzio5/axiom/releases). Its parts belong together, but it can be anywhere.
 2. Add it to `PATH`, to write just `axiom`.
@@ -109,6 +111,10 @@ Needed on Windows x64: Visual Studio's C++ tools with the Windows SDK (for linki
 axiom check main.ax     finds the mistakes, each with its fix; --json for tools
 axiom build main.ax     writes build/main.exe next to the program
 axiom run main.ax a b   builds and runs it with the arguments a and b
+axiom build --output dist/tool.exe main.ax
+                        writes the program to another place
+axiom main.ax a b       the same, shorter
+axiom test main.ax      runs the tests in it and in its modules
 axiom source std.json   shows a module of the standard library
 ```
 
@@ -120,6 +126,7 @@ The compiler builds itself, so a finished one has to be there first, see [Start]
 
 ```text
 axiom run tools/release/release.ax        the new compiler, in tools/release/build/axiom/
+axiom run tools/setup/pack.ax             the setup, in tools/setup/build/axiom-setup.exe; needs Node.js
 axiom run tools/test/test.ax              every test, in about 40 seconds
 axiom run tools/test/test.ax run errors   some tests
 axiom run tools/benchmark/benchmark.ax    compares the speed with Rust, if that is installed

@@ -2,7 +2,7 @@ error[unknown-module] modules.ax:2:1-2:14
 use std.ui.gpu
 ^^^^^^^^^^^^^^
 wrong: the standard library has no module `ui.gpu`
-fix: use one of these: std.env, std.fs, std.io, std.json, std.process, std.thread, std.unicode, std.http, std.net, std.ui
+fix: use one of these: std.bytes, std.env, std.fs, std.io, std.json, std.process, std.random, std.thread, std.time, std.unicode, std.http, std.net, std.ui
 
 error[unknown-module] modules.ax:3:1-3:15
 use std.threads
@@ -14,7 +14,7 @@ error[unknown-module] modules.ax:4:1-4:14
 use std.system
 ^^^^^^^^^^^^^^
 wrong: the standard library has no module `system`
-fix: use one of these: std.env, std.fs, std.io, std.json, std.process, std.thread, std.unicode, std.http, std.net, std.ui
+fix: use one of these: std.bytes, std.env, std.fs, std.io, std.json, std.process, std.random, std.thread, std.time, std.unicode, std.http, std.net, std.ui
 
 error[duplicate-name] modules.ax:8:5-8:10
     thread.sleep(3)

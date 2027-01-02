@@ -8,12 +8,14 @@
 use damage
 use editors
 use fixes
+use freestanding
 use itself
 use messages
 use programs
 use setup
 use std.env
 use std.fs
+use testing
 
 struct Test {
     name: str
@@ -27,7 +29,12 @@ fn tests() -> List[Test] {
         Test(name: "examples", job: programs.examples),
         Test(name: "server", job: programs.server),
         Test(name: "sizes", job: programs.sizes),
+        Test(name: "memory", job: programs.memory),
+        Test(name: "command", job: programs.short_command),
+        Test(name: "output", job: programs.output),
         Test(name: "errors", job: messages.errors),
+        Test(name: "freestanding", job: freestanding.all),
+        Test(name: "testing", job: testing.all),
         Test(name: "documents", job: messages.documents),
         Test(name: "message", job: messages.example_message),
         Test(name: "nesting", job: messages.nesting),

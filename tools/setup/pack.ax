@@ -1,0 +1,159 @@
+// Makes the setup, one file that installs Axiom on a computer without LLVM and without Visual Studio.
+//
+//     axiom tools/setup/pack.ax
+//
+// Needs the finished compiler of `tools/release`, LLVM and Node.js. The result is `tools/setup/build/axiom-setup.exe`:
+// the program `setup.ax`, and packed behind it the compiler, the two files of LLVM it needs, libraries for Windows and the
+// extension for VS Code.
+
+use archive
+use std.env
+use std.fs
+use std.process
+use std.thread
+
+// The libraries for Windows only say which function is in which `.dll`. They are made from the files in Windows itself.
+const LIBRARIES = "advapi32 bcrypt cabinet comctl32 comdlg32 crypt32 d3d11 dbghelp dsound dwmapi dwrite dxgi gdi32 gdiplus imm32 iphlpapi kernel32 mpr msvcrt ncrypt netapi32 ntdll ole32 oleaut32 opengl32 powrprof psapi rpcrt4 secur32 setupapi shell32 shlwapi ucrtbase user32 userenv uxtheme version winhttp wininet winmm wintrust ws2_32 wtsapi32"
+// Libraries whose functions are in a file with another name.
+const WAITING = "LIBRARY api-ms-win-core-synch-l1-2-0.dll\nEXPORTS\nWaitOnAddress\nWakeByAddressAll\nWakeByAddressSingle\nInitOnceExecuteOnce\nSleepConditionVariableSRW\n"
+const STACK = "LIBRARY ntdll.dll\nEXPORTS\n__chkstk\n"
+// What LLVM's code asks for and no `.dll` has. Windows' own functions find out themselves what the processor can do.
+const HELPERS = "int _fltused = 1;\nvoid __isa_available_init(void) {{}}\n"
+
+fn stop(problem: str) -> Never {
+    eprint("error: {problem}")
+    env.exit(1)
+}
+
+fn needed[T](result: Result[T, fs.Error]) -> T {
+    match result {
+        ok(value) => return value.clone()
+        err(error) => stop("{error}")
+    }
+}
+
+fn run(program: str, own args: List[str], folder: str) -> str {
+    match process.command(program, args).with_folder(folder).output() {
+        ok(output) => {
+            if output.code != 0 {
+                stop("{program} ends with {output.code}\n{output.text}{output.errors}")
+            }
+            return output.text.clone()
+        }
+        err(error) => stop("{error}")
+    }
+}
+
+// All files of a folder, with their path in there.
+fn files_in(folder: str, name: str) -> List[archive.File] {
+    var files = List[archive.File]()
+    for entry in needed(fs.list(folder)) {
+        if fs.is_folder("{folder}/{entry}") {
+            for file in files_in("{folder}/{entry}", "{name}{entry}/") {
+                files.push(file.clone())
+            }
+        } else {
+            files.push(archive.File(path: "{name}{entry}", bytes: needed(fs.read_bytes("{folder}/{entry}"))))
+        }
+    }
+    return files
+}
+
+fn packed(files: List[archive.File]) -> archive.Packed {
+    match archive.pack(files) {
+        some(part) => return part
+        none => stop("Windows can't pack the files")
+    }
+}
+
+// A file of LLVM. Packing takes half a minute, so it is only done again for another file.
+fn packed_tool(llvm: str, name: str, work: str) -> archive.Packed {
+    let bytes = needed(fs.read_bytes("{llvm}/bin/{name}"))
+    let kept = "{work}/{name}.{bytes.len()}.packed"
+    let of_it = "{work}/{name}.{bytes.len()}.original"
+    let path = "llvm/bin/{name}"
+    let size = "{path}\n{bytes.len()}\n".len() + bytes.len()
+    if fs.exists(kept) and fs.read_bytes(of_it).unwrap_or(List[u8]()) == bytes {
+        return archive.Packed(bytes: needed(fs.read_bytes(kept)), size: size)
+    }
+    let part = packed([archive.File(path: path, bytes: bytes.clone())])
+    needed(fs.write_bytes(kept, part.bytes))
+    needed(fs.write_bytes(of_it, bytes))
+    return part
+}
+
+fn make_library(llvm: str, work: str, name: str, functions: str) {
+    needed(fs.write_text("{work}/{name}.def", functions))
+    run("{llvm}/bin/llvm-dlltool.exe", ["-m", "i386:x86-64", "-d", "{name}.def", "-l", "windows/{name}.lib"], work)
+}
+
+fn library_of(llvm: str, work: str, name: str) {
+    let system = env.variable("SystemRoot").unwrap_or("C:/Windows")
+    let found = run("{llvm}/bin/llvm-readobj.exe", ["--coff-exports", "{system}/System32/{name}.dll"], work)
+    var functions = "LIBRARY {name}.dll\nEXPORTS\n"
+    for line in found.lines() {
+        let words = line.trim().split(" ")
+        // Names of C++ and those without one can't be used in `extern`.
+        if words.len() == 2 and words[0] == "Name:" and not words[1].contains("?") and not words[1].contains("@") {
+            functions = "{functions}{words[1]}\n"
+        }
+    }
+    make_library(llvm, work, name, functions)
+}
+
+fn main() {
+    let parts = env.program().replace("\\", "/").split("/")
+    let root = parts[0..parts.len() - 4].join("/")
+    let finished = "{root}/tools/release/build/axiom"
+    if not fs.exists("{finished}/axiom.exe") {
+        stop("the compiler isn't built yet; run `axiom tools/release/release.ax` first")
+    }
+    let local = "{env.variable("LOCALAPPDATA").unwrap_or("").replace("\\", "/")}/Programs/LLVM"
+    var versions = fs.list(local).unwrap_or(List[str]())
+    let newest = "{local}/{versions.pop().unwrap_or("")}"
+    let llvm = env.variable("AXIOM_LLVM").unwrap_or(newest).clone()
+    if not fs.exists("{llvm}/bin/LLVM-C.dll") {
+        stop("LLVM is missing; set AXIOM_LLVM to its folder")
+    }
+    let work = "{root}/tools/setup/build/work"
+    needed(fs.create_folder("{work}/windows"))
+
+    print("libraries for Windows")
+    thread.map(LIBRARIES.split(" "), fn(name: str) -> bool {
+        library_of(llvm, work, name)
+        return true
+    })
+    make_library(llvm, work, "synchronization", WAITING)
+    make_library(llvm, work, "axiom_stack", STACK)
+    needed(fs.write_text("{work}/helpers.c", HELPERS))
+    run("{llvm}/bin/clang.exe", ["-c", "-O2", "helpers.c", "-o", "helpers.obj"], work)
+    run("{llvm}/bin/llvm-lib.exe", ["/nologo", "/out:windows/axiom_helpers.lib", "helpers.obj", "windows/axiom_stack.lib"], work)
+    needed(fs.remove("{work}/windows/axiom_stack.lib"))
+
+    print("the extension for VS Code")
+    let vscode = "{root}/editors/vscode"
+    run("node", ["tools/pack.js"], vscode)
+    var extensions = List[str]()
+    for name in needed(fs.list("{vscode}/build")) {
+        if name.ends_with(".vsix") {
+            extensions.push(name.clone())
+        }
+    }
+    let extension = extensions.pop().expect("the extension has been packed")
+
+    print("packing; the first time takes a minute")
+    var files = files_in(finished, "")
+    for file in files_in("{work}/windows", "windows/") {
+        files.push(file.clone())
+    }
+    files.push(archive.File(path: "axiom.vsix", bytes: needed(fs.read_bytes("{vscode}/build/{extension}"))))
+    files.push(archive.File(path: "llvm/LICENSE.TXT", bytes: needed(fs.read_bytes("{llvm}/include/llvm/Support/LICENSE.TXT"))))
+    var all = thread.map(["LLVM-C.dll", "lld-link.exe"], fn(name: str) -> archive.Packed { return packed_tool(llvm, name, work) })
+    all.push(packed(files))
+
+    run("{finished}/axiom.exe", ["build", "tools/setup/setup.ax"], root)
+    let setup = archive.join(needed(fs.read_bytes("{root}/tools/setup/build/setup.exe")), all)
+    let result = "{root}/tools/setup/build/axiom-setup.exe"
+    needed(fs.write_bytes(result, setup))
+    print("{result} is ready: {setup.len() / 1000000} MB, with {extension}")
+}

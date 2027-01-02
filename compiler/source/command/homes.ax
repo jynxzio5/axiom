@@ -1,0 +1,87 @@
+// Finds out what a file is without being told: the main file of a program, or one of its modules.
+
+use command.paths
+use std.fs
+use std.unicode
+use syntax.token
+
+pub struct Home {
+    // The folder in which the paths of modules start.
+    pub root: str
+    // The name with which a program uses this file. Missing when it is the main file, or can't be a module.
+    pub module: Option[str]
+}
+
+pub fn is_program(text: str) -> bool {
+    return text.starts_with("fn main(") or text.contains("\nfn main(")
+}
+
+pub fn find(path: str, text: str) -> Home {
+    let folder = paths.folder_of(path)
+    if is_program(text) {
+        return Home(root: folder, module: none)
+    }
+    // The paths of modules start in the folder of the main file, which is this one or one above it.
+    var used = List[str]()
+    for line in text.lines() {
+        if line.starts_with("use ") and not line.starts_with("use std.") {
+            used.push("{line[4..line.len()].split(" ")[0].replace(".", "/")}.ax")
+        }
+    }
+    var root = folder.clone()
+    for above in paths.upwards(folder) {
+        for module in used {
+            if paths.is_file(paths.join(above, module)) {
+                root = above.clone()
+            }
+        }
+    }
+    let module = paths.without_ending(paths.inside(path, root)).replace("/", ".")
+    for part in module.split(".") {
+        // A file such as `my-first.ax` can't be a module.
+        if not is_name(part) {
+            return Home(root: root, module: none)
+        }
+    }
+    return Home(root: root, module: some(module))
+}
+
+// The home of a file whose tests should run. The main file may lie above the folder in which the command was given.
+pub fn of_tests(path: str, text: str) -> Home {
+    let full = paths.shown(fs.full_path(path))
+    var home = find(full, text)
+    if full.ends_with("/{path}") {
+        // Paths are shown as they were given.
+        let here = full[0..full.len() - path.len()]
+        let root = paths.join(home.root, "")
+        if root == here {
+            home.root = ""
+        } else if root.starts_with(here) {
+            home.root = root[here.len()..root.len() - 1].clone()
+        }
+    }
+    return home
+}
+
+fn is_name(word: str) -> bool {
+    let signs = word.chars()
+    if signs.len() == 0 or token.keyword(word) != none or is_digit(signs[0]) {
+        return false
+    }
+    for sign in signs {
+        if not is_letter(sign) {
+            return false
+        }
+    }
+    return true
+}
+
+fn is_digit(sign: str) -> bool {
+    let code = unicode.codes(sign)[0]
+    return unicode.is_number(code)
+}
+
+pub fn is_letter(sign: str) -> bool {
+    let code = unicode.codes(sign)[0]
+    return sign == "_" or unicode.is_letter(code) or unicode.is_number(code)
+}

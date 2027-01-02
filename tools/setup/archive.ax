@@ -1,0 +1,194 @@
+// Many files as one list of bytes, packed with what Windows brings along (`cabinet.dll`, LZMS).
+//
+// Unpacked, every file is a line with its path, a line with its size, and its bytes. In the setup the packed parts follow
+// the program itself. At the very end are, for each part, its packed and unpacked size, then the number of parts, a number that
+// changes with every damaged byte, and `MARK`.
+
+use std.thread
+use std.unicode
+
+pub struct File {
+    pub path: str
+    pub bytes: List[u8]
+}
+
+pub struct Packed {
+    pub bytes: List[u8]
+    // How many bytes it has unpacked.
+    pub size: int
+}
+
+extern "cabinet" {
+    fn CreateCompressor(way: u32, memory: u64, mut compressor: u64) -> i32
+    fn SetCompressorInformation(compressor: u64, what: u32, mut value: u32, size: u64) -> i32
+    fn Compress(compressor: u64, from: Ptr[u8], size: u64, to: Ptr[u8], room: u64, mut written: u64) -> i32
+    fn CloseCompressor(compressor: u64) -> i32
+    fn CreateDecompressor(way: u32, memory: u64, mut decompressor: u64) -> i32
+    fn Decompress(decompressor: u64, from: Ptr[u8], size: u64, to: Ptr[u8], room: u64, mut written: u64) -> i32
+    fn CloseDecompressor(decompressor: u64) -> i32
+}
+
+const LZMS = 5
+// Larger blocks make the files a quarter smaller.
+const BLOCK_SIZE = 1
+const BLOCK = 67108864
+const MARK = "AXIOM-01"
+// Of a number at the end of the setup.
+const NUMBER = 8
+const LINE_BREAK = 10
+const PRIME = 1000000000039
+
+fn zeros(count: int) -> List[u8] {
+    var bytes = List[u8]()
+    for _ in 0..count {
+        bytes.push(0)
+    }
+    return bytes
+}
+
+fn add(mut all: List[u8], more: List[u8]) {
+    for byte in more {
+        all.push(byte)
+    }
+}
+
+pub fn pack(files: List[File]) -> Option[Packed] {
+    var all = List[u8]()
+    for file in files {
+        add(mut all, "{file.path}\n{file.bytes.len()}\n".bytes())
+        add(mut all, file.bytes)
+    }
+    var compressor = u64(0)
+    if unsafe CreateCompressor(u32(LZMS), 0, mut compressor) == 0 {
+        return none
+    }
+    var block = u32(BLOCK)
+    unsafe SetCompressorInformation(compressor, u32(BLOCK_SIZE), mut block, 4)
+    // What can't be made smaller gets a little larger.
+    let out = zeros(all.len() + 65536)
+    var written = u64(0)
+    let fine = unsafe Compress(compressor, all.ptr(), u64(all.len()), out.ptr(), u64(out.len()), mut written) != 0
+    unsafe CloseCompressor(compressor)
+    if not fine {
+        return none
+    }
+    return some(Packed(bytes: out[0..int(written)].clone(), size: all.len()))
+}
+
+fn unpack(packed: Packed) -> Option[List[File]] {
+    var decompressor = u64(0)
+    if unsafe CreateDecompressor(u32(LZMS), 0, mut decompressor) == 0 {
+        return none
+    }
+    let all = zeros(packed.size)
+    var written = u64(0)
+    let fine = unsafe Decompress(decompressor, packed.bytes.ptr(), u64(packed.bytes.len()), all.ptr(), u64(all.len()), mut written) != 0
+    unsafe CloseDecompressor(decompressor)
+    if not fine or int(written) != all.len() {
+        return none
+    }
+    var files = List[File]()
+    var at = 0
+    while at < all.len() {
+        let path = line(all, at)?
+        at += path.len() + 1
+        let size = line(all, at)?
+        at += size.len() + 1
+        let count = match size.parse_int() {
+            ok(number) => number
+            err(_) => return none
+        }
+        if count < 0 or count > all.len() - at {
+            return none
+        }
+        files.push(File(path: path, bytes: all[at..at + count].clone()))
+        at += count
+    }
+    return some(files)
+}
+
+fn line(bytes: List[u8], start: int) -> Option[str] {
+    var end = start
+    while end < bytes.len() and int(bytes[end]) != LINE_BREAK {
+        end += 1
+    }
+    if end == bytes.len() {
+        return none
+    }
+    return unicode.decode(bytes[start..end])
+}
+
+fn add_number(mut all: List[u8], number: int) {
+    var rest = number
+    for _ in 0..NUMBER {
+        all.push(u8(rest % 256))
+        rest /= 256
+    }
+}
+
+fn number_at(bytes: List[u8], start: int) -> int {
+    var number = 0
+    for i in 0..NUMBER {
+        number = number * 256 + int(bytes[start + NUMBER - 1 - i])
+    }
+    return number
+}
+
+fn check_number(bytes: List[u8]) -> int {
+    var number = 1
+    for byte in bytes {
+        number = (number * 257 + int(byte)) % PRIME
+    }
+    return number
+}
+
+// The program with the parts behind it.
+pub fn join(program: List[u8], parts: List[Packed]) -> List[u8] {
+    var all = program.clone()
+    for part in parts {
+        add(mut all, part.bytes)
+    }
+    for part in parts {
+        add_number(mut all, part.bytes.len())
+        add_number(mut all, part.size)
+    }
+    add_number(mut all, parts.len())
+    add_number(mut all, check_number(all))
+    add(mut all, MARK.bytes())
+    return all
+}
+
+// The files behind a program. `none` if there are none or some are damaged, for example by an interrupted download.
+pub fn files_behind(program: List[u8]) -> Option[List[File]] {
+    let mark = program.len() - MARK.len()
+    if mark < NUMBER or program[mark..program.len()] != MARK.bytes() {
+        return none
+    }
+    let check = mark - NUMBER
+    if check < NUMBER or number_at(program, check) != check_number(program[0..check]) {
+        return none
+    }
+    let count = number_at(program, check - NUMBER)
+    let table = check - NUMBER - count * 2 * NUMBER
+    if count < 0 or count > 100 or table < 0 {
+        return none
+    }
+    var parts = List[Packed]()
+    var end = table
+    for i in 0..count {
+        let entry = table + (count - 1 - i) * 2 * NUMBER
+        let size = number_at(program, entry)
+        if size < 0 or size > end {
+            return none
+        }
+        parts.push(Packed(bytes: program[end - size..end].clone(), size: number_at(program, entry + NUMBER)))
+        end -= size
+    }
+    var files = List[File]()
+    for found in thread.map(parts, fn(part: Packed) -> Option[List[File]] { return unpack(part) }) {
+        for file in found? {
+            files.push(file.clone())
+        }
+    }
+    return some(files)
+}

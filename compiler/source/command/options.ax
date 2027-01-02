@@ -1,0 +1,158 @@
+// Reads what stands behind `axiom check`, `axiom build`, `axiom run` and `axiom test`.
+
+use check.entry
+use std.fs
+
+pub struct Options {
+    // The messages are written as JSON.
+    pub json: bool
+    pub file: str
+    // What the program gets when it is started.
+    pub args: List[str]
+    // Where the finished program is written; empty for the usual place.
+    pub output: str
+    pub freestanding: Option[entry.Freestanding]
+}
+
+const SUBSYSTEMS = "console windows native"
+// These stand in front of a word of their own.
+const WITH_VALUE = "--subsystem --entry --output --libpath --lib"
+const ALONE = "--json --freestanding --driver"
+
+// Returns what is wrong as text.
+pub fn read(command: str, words: List[str]) -> Result[Options, str] {
+    var found = Options(json: false, file: "", args: List[str](), output: "", freestanding: none)
+    var wanted = entry.Freestanding(subsystem: "", entry: "", driver: false, libraries: List[str](), folders: List[str]())
+    var is_freestanding = false
+    // The first option that only such a program has.
+    var special = ""
+    var at = 0
+    while at < words.len() {
+        let word = words[at]
+        at += 1
+        if not word.starts_with("-") {
+            if found.file != "" {
+                return err("write `axiom {command} <file.ax>` with one file")
+            }
+            found.file = word.clone()
+            if command == "run" {
+                // Everything behind the file belongs to the program.
+                found.args = words[at..words.len()].clone()
+                break
+            }
+            continue
+        }
+        if WITH_VALUE.split(" ").contains(word) {
+            if at == words.len() {
+                return err("`{word}` needs a value: {form(word)}")
+            }
+            at += 1
+            if word == "--output" {
+                check_output(words[at - 1])?
+                found.output = words[at - 1].clone()
+                continue
+            }
+            read_value(mut wanted, word, words[at - 1])?
+        } else if word == "--json" {
+            found.json = true
+            continue
+        } else if word == "--freestanding" {
+            is_freestanding = true
+            continue
+        } else if word == "--driver" {
+            wanted.driver = true
+        } else {
+            return err(unknown(word))
+        }
+        if special == "" {
+            special = word.clone()
+        }
+    }
+    if found.file == "" {
+        return err("write `axiom {command} <file.ax>`")
+    }
+    if command == "test" and (special != "" or is_freestanding or found.output != "") {
+        return err("`axiom test` has only the option `--json`: tests always run with Axiom's runtime, and their program is removed afterwards")
+    }
+    if special != "" and not is_freestanding {
+        return err("`{special}` is only for programs without Axiom's runtime: add `--freestanding`")
+    }
+    if wanted.driver and command == "run" {
+        return err("only Windows can start a driver; use `axiom build`")
+    }
+    if is_freestanding {
+        found.freestanding = some(with_defaults(wanted))
+    }
+    return ok(found)
+}
+
+fn read_value(mut wanted: entry.Freestanding, option: str, value: str) -> Result[Unit, str] {
+    match option {
+        "--subsystem" => {
+            if not SUBSYSTEMS.split(" ").contains(value) {
+                return err("there is no subsystem `{value}`: {form(option)}")
+            }
+            wanted.subsystem = value.clone()
+        }
+        "--entry" => wanted.entry = value.clone()
+        "--libpath" => wanted.folders.push(value.clone())
+        _ => wanted.libraries.push(without_lib(value))
+    }
+    return ok()
+}
+
+// A program never takes the place of a folder or of Axiom code.
+fn check_output(path: str) -> Result[Unit, str] {
+    if path == "" or path.ends_with("/") or path.ends_with("\\") or fs.is_folder(path) {
+        return err("`--output {path}` names a folder, and the program needs a name too: {form("--output")}")
+    }
+    if path.to_lower().ends_with(".ax") {
+        return err("`--output {path}` would replace Axiom code: {form("--output")}")
+    }
+    return ok()
+}
+
+fn without_lib(name: str) -> str {
+    if name.to_lower().ends_with(".lib") {
+        return name[0..name.len() - ".lib".len()].clone()
+    }
+    return name.clone()
+}
+
+fn with_defaults(own wanted: entry.Freestanding) -> entry.Freestanding {
+    var all = wanted
+    if all.entry == "" {
+        all.entry = entry.MAIN.clone()
+        if all.driver {
+            all.entry = entry.DRIVER_ENTRY.clone()
+        }
+    }
+    if all.subsystem == "" {
+        all.subsystem = "console"
+        if all.driver {
+            all.subsystem = "native"
+        }
+    }
+    return all
+}
+
+// How an option with a value is written.
+fn form(option: str) -> str {
+    return match option {
+        "--subsystem" => "`--subsystem console`, `--subsystem windows` or `--subsystem native`"
+        "--entry" => "`--entry <function>`, such as `--entry Start`"
+        "--output" => "`--output <file>`, such as `--output build/tool.exe`"
+        "--libpath" => "`--libpath <folder>`, the folder with the `.lib` files"
+        _ => "`--lib <name>`, such as `--lib kernel32`"
+    }
+}
+
+fn unknown(word: str) -> str {
+    for sign in ["=", ":"] {
+        let parts = word.split(sign)
+        if parts.len() > 1 and WITH_VALUE.split(" ").contains(parts[0]) {
+            return "write the value of `{parts[0]}` as a word of its own: {form(parts[0])}"
+        }
+    }
+    return "there is no option `{word}`; these are all: {ALONE} {WITH_VALUE}"
+}

@@ -1,0 +1,174 @@
+// Structs with a `free` of their own: it runs exactly once, where the value ends.
+use std.thread
+
+struct Room {
+    guest: Guest
+    others: List[Guest]
+    number: int
+}
+
+struct Guest {
+    name: str
+
+    fn free(self) {
+        print("  {self.name} leaves")
+    }
+
+    fn hello(self) {
+        print("  {self.name} says hello")
+    }
+}
+
+// Only numbers, and still never copied.
+struct Ticket {
+    number: int
+
+    fn free(self) {
+        print("  ticket {self.number} is torn")
+    }
+}
+
+struct Box[T] {
+    content: T
+    label: int
+
+    fn free(self) {
+        print("  box {self.label} is opened")
+    }
+}
+
+extern struct Handle {
+    number: u64
+
+    fn free(self) {
+        print("  handle {self.number} is closed")
+    }
+}
+
+extern "kernel32" {
+    fn RtlMoveMemory(mut to: Handle, from: Ptr[u64], count: u64)
+}
+
+enum Visit {
+    Nobody
+    One(Guest)
+    Two(Guest, Ticket)
+}
+
+fn guest(name: str) -> Guest {
+    return Guest(name: name.clone())
+}
+
+fn maybe(wanted: bool) -> Option[Ticket] {
+    if wanted {
+        return some(Ticket(number: 7))
+    }
+    return none
+}
+
+fn early(number: int) -> Result[int, str] {
+    let first = guest("first")
+    if number == 1 {
+        return ok(1)
+    }
+    let second = guest("second")
+    let value = failing(number)?
+    first.hello()
+    return ok(value)
+}
+
+fn failing(number: int) -> Result[int, str] {
+    if number == 2 {
+        return err("two")
+    }
+    return ok(number)
+}
+
+fn send_home(own _: Guest) {
+    print("  on the way")
+}
+
+fn oldest(guests: List[Guest]) -> Guest from guests {
+    return guests[0]
+}
+
+fn main() {
+    print("block")
+    if true {
+        let anna = guest("anna")
+        anna.hello()
+    }
+    print("moved")
+    let ben = guest("ben")
+    send_home(ben)
+    print("temporary")
+    guest("cleo").hello()
+    print("replaced")
+    var dora = guest("dora")
+    dora = guest("emil")
+    print("loop")
+    for i in 0..3 {
+        let ticket = Ticket(number: i)
+        if i == 1 {
+            continue
+        }
+        print("  round {i}, {ticket.number}")
+    }
+    print("list")
+    var all = [guest("fay"), guest("gus"), guest("hal")]
+    let removed = all.remove(1)
+    oldest(all).hello()
+    all.pop()
+    print("  removed {removed.name}")
+    all.clear()
+    print("struct")
+    if true {
+        let room = Room(guest: guest("ida"), others: [guest("jon")], number: 1)
+        room.guest.hello()
+    }
+    print("early")
+    for i in 1..4 {
+        match early(i) {
+            ok(value) => print("  ok {value}")
+            err(text) => print("  err {text}")
+        }
+    }
+    print("option")
+    match maybe(true) {
+        some(ticket) => print("  got {ticket.number}")
+        none => print("  nothing")
+    }
+    maybe(false)
+    print("enum")
+    for visit in [Visit.Nobody, Visit.One(guest("kim")), Visit.Two(guest("lea"), Ticket(number: 9))] {
+        match own visit {
+            Visit.One(who) => send_home(who)
+            Visit.Two(who, _) => who.hello()
+            Visit.Nobody => print("  nobody")
+        }
+    }
+    print("generic")
+    if true {
+        let box = Box(content: guest("max"), label: 3)
+        let plain = Box(content: 5, label: 4)
+        print("  {box.label} {plain.content}")
+    }
+    print("c")
+    if true {
+        var handle = Handle(number: 1)
+        unsafe RtlMoveMemory(mut handle, [u64(44)].ptr(), 8)
+    }
+    print("closure")
+    if true {
+        let nora = guest("nora")
+        let greet = own fn() { nora.hello() }
+        greet()
+        greet()
+    }
+    print("shared")
+    let shared = thread.Shared(guest("pia"))
+    let second = shared.clone()
+    second.change(fn(mut who: Guest) { who.name = "quin" })
+    print("  {removed.name == "gus"} {removed == guest("gus")}")
+    print("end")
+}

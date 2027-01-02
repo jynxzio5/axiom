@@ -1,0 +1,82 @@
+// `axiom test`: starts the program with the tests once for each of them, several at the same time, and shows those that
+// failed.
+
+use codegen.tests
+use command.build
+use std.env
+use std.fs
+use std.process
+use std.thread
+
+// In milliseconds. People who work on the compiler can set `AXIOM_TEST_LIMIT`.
+const LIMIT = 60000
+const MOST_TRIES = 100
+// Of more output, only the end is shown.
+const MOST_SHOWN = 4000
+
+// Returns whether all tests have passed.
+pub fn run(built: build.Tests) -> bool {
+    var numbers = List[int]()
+    for i in 0..built.names.len() {
+        numbers.push(i)
+    }
+    let limit = env.variable("AXIOM_TEST_LIMIT").unwrap_or("").parse_int().unwrap_or(LIMIT)
+    let problems = thread.map(numbers, fn(number: int) -> str { return problem_of(built.program, number, limit) })
+    remove(built.program)
+    var failed = 0
+    for i in 0..problems.len() {
+        if problems[i] != "" {
+            failed += 1
+            print("failed: {built.names[i]}\n{problems[i]}\n")
+        }
+    }
+    if failed > 0 {
+        print("{failed} of {problems.len()} tests failed")
+    } else if problems.len() == 1 {
+        print("1 test passed")
+    } else {
+        print("{problems.len()} tests passed")
+    }
+    return failed == 0
+}
+
+// Windows holds the file of a program a little longer than the program runs.
+fn remove(program: str) {
+    for _ in 0..MOST_TRIES {
+        if fs.remove(program) == ok() {
+            return
+        }
+        thread.sleep(10)
+    }
+}
+
+// What went wrong in a test, or an empty text.
+fn problem_of(program: str, number: int, limit: int) -> str {
+    let command = process.command(program, List[str]()).with_variable("AXIOM_TEST", "{number}").with_time_limit(limit)
+    let output = match command.output() {
+        ok(found) => found.clone()
+        err(process.Error.TimedOut(_)) => return "stopped after {(float(limit) / 1000.0).fixed(0)} seconds; it may have a loop without an end"
+        err(error) => return "{error}"
+    }
+    if output.code == tests.PASSED {
+        return ""
+    }
+    var said = "{end_of(output.text)}{output.errors}".trim().clone()
+    if output.errors == "" {
+        said = "{said}\nit ended the program with the exit code {output.code}".trim().clone()
+    }
+    return said
+}
+
+fn end_of(text: str) -> str {
+    if text.len() <= MOST_SHOWN {
+        return text.clone()
+    }
+    let bytes = text.bytes()
+    var start = text.len() - MOST_SHOWN
+    // From the start of a line on.
+    while start < bytes.len() and bytes[start - 1] != 10 {
+        start += 1
+    }
+    return "...\n{text[start..text.len()]}"
+}

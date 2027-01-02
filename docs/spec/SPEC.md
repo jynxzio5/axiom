@@ -7,6 +7,7 @@ A general-purpose language for AI agents to write. The goal is the fewest total 
 | Choice | Why |
 |---|---|
 | Braces for blocks, one statement per line, no semicolons | An edit with wrong indentation can't change what the program does. |
+| A line that starts with `.` goes on with the one above | A long row of calls stays readable, and no statement could start like that. |
 | `let` never changes, `var` can; a name can't be declared again while it is visible | The reader always knows which value a name means. |
 | `return` is always written | A value never leaves a function by accident. |
 | `if`, `while` and `for` are statements; only `match` can produce a value | There is one way to pick a value, and it must cover every case. |
@@ -24,9 +25,12 @@ A general-purpose language for AI agents to write. The goal is the fewest total 
 | Function signatures and fields state their types; `let` and `var` never do | Signatures work as documentation, and nothing is written twice. |
 | An empty list or map names its type: `List[int]()`, `Map[str, int]()` | There are no elements to infer it from, and `[]` alone would be a guess. |
 | Numbers convert only when written: `float(n)`, `u8(n)`; a literal like `0` takes the integer type needed there, otherwise `int` | No silent rounding or cut-off values, and no `u32(0)` clutter. |
+| A result that doesn't fit stops the program. Where a number is meant to wrap around, as in a hash, that is written: `hash.wrapping_mul(31).wrapping_add(7)`, also `.wrapping_sub(n)` | Overflow stays a bug everywhere else, and no second set of types exists just for wrapping. |
 | `struct` for data, `enum` for "one of these", methods inside the type's braces | Everything about a type is in one place. |
 | No null: a value that may be missing is `Option[T]`, either `some(x)` or `none` | The compiler makes you handle the missing case. |
+| `Array[T, n]` holds exactly `n` plain values right where it stands, in a variable or a struct: `Array[u8, 16]()` is 16 zeros, `Array[u8, 3]([1, 2, 3])` names them | No memory is asked for, and C's `T name[n]` has a counterpart. Everything else uses a `List`, which grows. |
 | Generics `List[T]`, limited by interfaces: `fn show_all[T: Show](xs: List[T])` | A wrong type is reported at the call, not deep inside a library. |
+| Type arguments stand after the name of a function only when nothing else says them: `size_of[Header]()` | The usual call stays short, and there is a way to write the rare one. |
 | `interface Show { fn show(self) -> str }` lists methods; a type names what it supports: `struct User: Show { ... }` | A type never fits an interface by coincidence. |
 
 ## Memory
@@ -35,7 +39,7 @@ A general-purpose language for AI agents to write. The goal is the fewest total 
 |---|---|
 | Every value has one owner and is freed when that owner's block ends | No garbage collector, and you can see when memory is freed. |
 | Storing, assigning or returning a value moves it, except a return marked `from`; an extra copy is written `.clone()` | Expensive copies are visible, and using a moved value is a compile error. |
-| Numbers, `bool` and structs made only of them are copied | Moving them would only cause pointless errors. |
+| Numbers, `bool` and structs and arrays made only of them are copied | Moving them would only cause pointless errors. |
 | Parameters are `x: T` (read), `mut x: T` (change in place) or `own x: T` (take over) | The signature says everything a function can do to its input. |
 | Calls repeat it for arguments: `sort(mut xs)`; a `mut self` method needs a `var`: `account.deposit(50)` | You can see which argument changes, and a `let` can never be changed by a method. |
 | `user.name`, `xs[0]` and `xs[1..4]` (items 1, 2, 3) borrow part of a value | Looking at data never copies it, however long the list is. |
@@ -44,6 +48,8 @@ A general-purpose language for AI agents to write. The goal is the fewest total 
 | A `let` can name a borrow; until its last use, the source can't be changed or moved | Borrowed data never changes or disappears while it is in use. |
 | Two fields of a value are independent: while `page.title` is borrowed, `page.lines.push(x)` is fine | The compiler only complains when the same data is really at risk. |
 | Borrows can't be stored in a field, a list or a `var`, and returned ones are read-only | No borrow can outlive the value it came from. |
+| A struct with a method `fn free(self)` runs it by itself when a value ends, then its fields are freed | A file or memory from C is always given back, also after a `?` or an early `return`, and nobody can forget it. |
+| Such a value is never copied, not even if it only consists of numbers: it has no `.clone()`, and nobody calls `free` | `free` runs exactly once. Where several parts of a program need the value, it is in a `thread.Shared`. |
 | Shared or circular data lives in a `Pool[T]`, and links are `Id[T]` numbers | Graphs and trees work without pointers; an outdated `Id` is caught. |
 
 ```axiom
@@ -56,6 +62,22 @@ fn find_user(users: List[User], name: str) -> Option[User] from users {
     return none
 }
 ```
+
+```axiom
+extern "kernel32" {
+    fn CloseHandle(handle: u64) -> i32
+}
+
+struct Handle {
+    number: u64
+
+    fn free(self) {
+        unsafe CloseHandle(self.number)
+    }
+}
+```
+
+`free` doesn't run when a bug or `env.exit` ends the program, because Windows takes back everything then.
 
 ## Closures
 
@@ -187,7 +209,42 @@ fix: replace 4:17-4:21 with `float(count)`
 | One file is one module, named by its path: `net/http.ax` is `net.http` | A name tells you which file to open. |
 | `use net.http`, then `http.get(...)`; no wildcards; `as` only when two names clash | Every outside name shows where it comes from. |
 | Everything is private unless marked `pub` | The public part of a module is always deliberate. |
-| Top level holds only `use`, `const`, `extern`, types and functions; programs start at `fn main()` | Nothing runs on import, so import order never matters. |
+| Top level holds only `use`, `const`, `static`, `extern`, types, functions and tests; programs start at `fn main()` | Nothing runs on import, so import order never matters. |
+
+## Tests
+
+| Choice | Why |
+|---|---|
+| `test "what should be true" { ... }` stands outside of functions, next to the code it tests, and may use everything in its file | Nothing has to be made `pub` for a test, and a change shows both at once. |
+| `assert(found == expected)` ends the test if that isn't so, and shows both values as they are written in Axiom, also lists and structs | One form for every comparison, and no message to write. |
+| `assert` stands only in a `test` | In the program itself, what can fail is a `Result`, and a bug is a `panic`. |
+| A test also fails with every bug that stops a program, such as a bad index or `.expect("...")` on an error | What can't go on needs no `assert`. |
+| `axiom test main.ax` runs all tests of a program, also those in its modules. `axiom test net/parser.ax` runs those of a module and of what it uses, and needs no `main` | One command finds them all; there is no list to keep. |
+| Every test is a process of its own, and several run at the same time. After a minute it is stopped | A test that fails or never ends doesn't hide the others, and none depends on what another one did. |
+| Only tests that failed are shown, with what they printed. The exit code is 0 if all passed, otherwise 1 | There is nothing to read when all is well. |
+| `check`, `build` and `run` find the mistakes in tests too, but leave them out of the program | A test never makes the finished program larger or slower. |
+
+```axiom
+fn with_tax(price: int) -> int {
+    return price + price * 19 / 100
+}
+
+test "a tax of 19 percent" {
+    assert(with_tax(100) == 119)
+    assert(with_tax(0) == 0)
+}
+```
+
+With `18` in the function, `axiom test shop.ax` says:
+
+```text
+failed: a tax of 19 percent
+shop.ax:6:5: assert(with_tax(100) == 119)
+expected: 119
+found: 118
+
+1 of 1 tests failed
+```
 
 ## Calling C
 
@@ -200,9 +257,14 @@ fix: replace 4:17-4:21 with `float(count)`
 | Other pointers are `Ptr[T]`; one that may be null is `Option[Ptr[T]]`, and null is `none` | A missing handle must be dealt with; an undeclared null from C stops the program. |
 | A `Ptr` is not a borrow: it can be stored, but reading or writing through it needs `unsafe` | Handles from C have to live in structs, and the compiler can't track them. |
 | `text.to_c()` and `text.to_c16()` give zero-ended `List[u8]` and `List[u16]` copies, passed with `.ptr()` | The copy is visible, and Windows' UTF-16 text works. |
+| `text.ptr()` is the address of the text itself, without a zero at the end: `"hello\0".ptr()` is a C text without a copy | Functions that take a length, such as `WriteFile`, need no copy. |
 | `extern fn` with a body can be called by C; `extern fn(i32) -> i32` is the type of a C function pointer | Windows, Steam and graphics libraries rely on callbacks and function pointers. |
 | The program's own libraries and their `.dll` files lie in `lib/` next to `main.ax`; `extern "c"` is the C standard library | Every program finds its C code in the same place. |
-| C may call an `extern fn` on any thread | It only gets its parameters, and there are no global variables that two threads could change. |
+| C may call an `extern fn` on any thread | It only gets its parameters, constants and `static` values, which every thread can change safely. |
+| `static STOPPED = AtomicBool(false)` and `static HITS = AtomicI64(0)` are the only values outside of functions that change. They are used only through their methods: `.get()`, `.set(x)`, `.swap(x)`, and for numbers `.add(n)` and `.replace(old, new)` | A callback without a pointer to data of its own, such as a console handler, can tell `main` something, and no other global state can appear. |
+| `packed extern struct` has no gaps between its fields | File formats, network packets and the tables of hardware are read and written as they are. |
+| `Array[T, n]` in an `extern struct` is C's `T name[n]`. A C function that takes an array gets its address: `.ptr()` | C never copies an array into a call, so the signature says what really happens. |
+| `size_of[T]()` is the size of a value in bytes, `offset_of[T](field)` the place of a field in an `extern struct`. Both can stand in a `const` | They are known before the program runs, and a size written by hand is wrong after the next change. |
 
 ```axiom
 extern struct Window {}  // only C knows what is inside
@@ -220,6 +282,127 @@ fn show_message(text: str) -> bool {
 ```
 
 The compiler can't compare a declaration with the C header, so a wrong declaration is a bug it won't report.
+
+```axiom
+static STOPPED = AtomicBool(false)
+
+extern "kernel32" {
+    fn SetConsoleCtrlHandler(handler: extern fn(u32) -> i32, add: i32) -> i32
+}
+
+extern fn on_signal(_: u32) -> i32 {
+    STOPPED.set(true)
+    return 1
+}
+
+fn run_until_stopped() {
+    unsafe SetConsoleCtrlHandler(on_signal, 1)
+    while not STOPPED.get() {
+        print("working")
+    }
+}
+```
+
+## Bytes and addresses
+
+| Choice | Why |
+|---|---|
+| `List[u8].zeroed(n)` is a list of `n` zeros, `List[T].with_capacity(n)` an empty one with room for `n` items | One allocation instead of many, and the size is visible. |
+| `to.copy_from(at, source, start, count)` copies items in one go, and `==` compares two lists of numbers or parts of them in one go: `data[0..2] == [77, 90]` | They are as fast as C's `memcpy` and `memcmp`, and both ranges are checked. |
+| `Array[T, n]` has `a[i]`, `for x in a`, `==`, `.len()`, `.ptr()` and `.copy_from(...)`. Its length is a number or a `const`, and a part `a[x..y]` is a `List[T]` that looks into it | Every function that takes a `List[T]` also takes an array: `sum(a[0..a.len()])`. So there are no functions for just one length. |
+| The items of an array are plain data, without a `str` or `List` in them, and at most 1048576 | An array is copied like a number, and the stack has 8 MB. |
+| `std.bytes` reads and writes numbers in a `List[u8]`, lowest byte first: `bytes.read_u32(data, at)`, `bytes.write_u32(mut data, at, value)` | The order of bytes is the same on every computer, and a place outside of the list is a bug that stops the program. |
+| `ptr.cast[U]()` sees the same address as another type; `Ptr[T].from_address(n)` gives an `Option`, which is `none` for 0 | Nothing is converted, and a null address can't be used by accident. |
+| `ptr.copy_to(to, count)` and `ptr.fill(byte, count)` work on `count` items, and the ranges may overlap | There is one way to copy memory, and it is always right. |
+| `ptr.read_volatile()` and `ptr.write_volatile(x)` always happen, in the order in which they are written | Registers of hardware do something when they are read, so no access may be left out. |
+| A `Ptr` may point anywhere: reading and writing never ask for an address that fits the type | Data from files and the network rarely lies at an even address. |
+| Everything here that the compiler can't check needs `unsafe`: all of `Ptr` except `.offset(n)` and `.address()` | One word finds every place where memory can break. |
+
+```axiom
+use std.bytes
+
+packed extern struct Header {
+    magic: u16
+    size: u32
+}
+
+const HEADER_SIZE = size_of[Header]()
+
+fn header(size: u32) -> List[u8] {
+    var data = List[u8].zeroed(HEADER_SIZE)
+    bytes.write_u16(mut data, 0, 0x4d42)
+    bytes.write_u32(mut data, offset_of[Header](size), size)
+    return data
+}
+
+fn read_header(data: List[u8]) -> Header {
+    return unsafe data[0..HEADER_SIZE].ptr().cast[Header]().read()
+}
+```
+
+```axiom
+const NAME_SIZE = 8
+
+packed extern struct Section {
+    name: Array[u8, NAME_SIZE]
+    size: u32
+}
+
+fn section(name: str, size: u32) -> Section {
+    var made = Section(name: Array[u8, NAME_SIZE](), size: size)
+    made.name.copy_from(0, name.bytes(), 0, name.len().min(NAME_SIZE))
+    return made
+}
+
+fn is_code(section: Section) -> bool {
+    return section.name[0..5] == ".text".bytes()
+}
+```
+
+## Without the runtime
+
+`axiom build --freestanding` builds a program that consists only of its own code: no runtime, no C library, and no library of Windows that it doesn't name. That is what drivers, boot code and the smallest tools need.
+
+| Choice | Why |
+|---|---|
+| It is an option of the command, not a second language: the same file may also be built with the runtime | There is nothing else to learn, and the same checks count. |
+| What needs the runtime is a mistake with its place: lists, maps and texts that are made while the program runs, `print`, threads | Nothing asks for memory in secret. Arrays, structs, enums, `Option`, pointers, closures that aren't `own`, `static` values and C calls all work. |
+| A closure that reads variables lies on the stack there, so it can be passed on and named with `let`. Copying one with `.clone()` stops the program as a bug | The copy would need memory, and only the running program knows whether a function value has variables. |
+| `pub extern fn Name(...)` keeps its name in the program file, and may be written in capitals | The linker and C code find it. C has no modules, so each name is there once. |
+| The program starts at `fn main()`, or at the function named with `--entry Name` | A boot loader or Windows decides how it calls the program. |
+| A bug calls `pub extern fn axiom_trap(message: Ptr[u8], place: Ptr[u8]) -> Never` if the program has it. Both texts end with a zero. Without it the processor stops the program with an invalid instruction | Only the program knows where a message can go. No check is left out. |
+| Only the libraries named in `extern "..."` and with `--lib` are linked. `extern "c"` doesn't exist here | Every dependency stands in the program or in the command. |
+| A driver uses only the processor's registers for whole numbers. `float` and `f32` can stand in its memory, but reading or calculating one is a mistake with its place | The other registers belong to the program that Windows has interrupted. |
+
+| Option | Meaning |
+|---|---|
+| `--entry <function>` | where the program starts; `main`, or `DriverEntry` for a driver |
+| `--subsystem <console, windows or native>` | what Windows prepares for it; `console`, or `native` for a driver |
+| `--driver` | a driver for Windows: `build/<name>.sys`, linked with `/driver /kernel` and a checksum, movable in memory, without settings that only programs have |
+| `--output <file>` | where the finished program is written; missing folders are made. Also there without `--freestanding` |
+| `--libpath <folder>`, `--lib <name>` | another folder with libraries, another library; both can be there several times |
+
+```axiom
+extern "kernel32" {
+    fn GetStdHandle(number: i32) -> u64
+    fn WriteFile(file: u64, bytes: Ptr[u8], count: u32, mut written: u32, overlapped: u64) -> i32
+    fn ExitProcess(code: u32) -> Never
+}
+
+pub extern fn axiom_trap(message: Ptr[u8], place: Ptr[u8]) -> Never {
+    unsafe ExitProcess(101)
+}
+
+pub extern fn Start() -> i32 {
+    let text = "hello\n"
+    let output = unsafe GetStdHandle(-11)
+    var written = u32(0)
+    unsafe WriteFile(output, text.ptr(), u32(text.len()), mut written, 0)
+    return 0
+}
+```
+
+`axiom build --freestanding --entry Start hello.ax` writes a program of 2.5 KB.
 
 **Not in version 1:** macros, operator overloading, and from C: C++ classes, C macros and `printf`-style functions. Each can be added later without breaking existing programs.
 

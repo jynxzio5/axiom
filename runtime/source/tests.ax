@@ -1,0 +1,57 @@
+// What only programs with tests use. `axiom test` starts such a program once for every test.
+
+use panics
+use raw
+use system
+use utf8
+
+// Longer values are shown around the place where they begin to differ.
+const LONGEST = 600
+const BEFORE = 80
+
+// The number of the test to run, or -1.
+pub fn ax_test_number() -> int {
+    return system.test_number()
+}
+
+// `assert` was wrong. `words` stand in front of what was expected, such as `less than `.
+pub fn ax_test_failed(code: Ptr[u8], words: Ptr[u8], found: str, expected: str, place: Ptr[u8]) -> Never {
+    let start = first_difference(raw.row(found), raw.row(expected))
+    let head = "{raw.fixed(place.address())}: {raw.fixed(code.address())}"
+    panics.stop_with("{head}\nexpected: {raw.fixed(words.address())}{part(expected, start)}\nfound: {part(found, start)}")
+}
+
+fn first_difference(a: raw.Row, b: raw.Row) -> int {
+    var at = 0
+    while at < a.len and at < b.len and raw.byte(a.items + u64(at)) == raw.byte(b.items + u64(at)) {
+        at += 1
+    }
+    return at
+}
+
+// The text, or what is interesting in a long one.
+fn part(text: str, difference: int) -> str {
+    if text.len() <= LONGEST {
+        return text.clone()
+    }
+    let row = raw.row(text)
+    let start = character_at(row, (difference - BEFORE).max(0))
+    let end = character_at(row, (start + LONGEST).min(row.len))
+    var shown = raw.text(row.items + u64(start), end - start).clone()
+    if start > 0 {
+        shown = "...{shown}"
+    }
+    if end < row.len {
+        shown = "{shown}..."
+    }
+    return shown
+}
+
+// The start of the character with this byte.
+fn character_at(text: raw.Row, position: int) -> int {
+    var at = position
+    while at > 0 and at < text.len and utf8.is_inside(raw.byte(text.items + u64(at))) {
+        at -= 1
+    }
+    return at
+}

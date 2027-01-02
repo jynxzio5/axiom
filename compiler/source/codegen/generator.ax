@@ -1,10 +1,13 @@
 // Collects everything a program needs, once each: functions with their type arguments, fixed texts, helpers for each
 // type, and declarations of runtime and C functions.
 
+use check.entry
 use check.program
 use check.types
+use codegen.freestanding
 use codegen.layout
 use codegen.units
+use diagnostics.report
 use diagnostics.source
 use syntax.ast
 
@@ -22,6 +25,8 @@ pub enum Helper {
     Show
     // `(hash, value) -> hash`
     Hash
+    // `(text, value)`: adds the value as it is written in Axiom. Only for tests.
+    Tell
 
     pub fn name(self) -> str {
         return match self {
@@ -31,6 +36,7 @@ pub enum Helper {
             Helper.Equal => "equal"
             Helper.Show => "show"
             Helper.Hash => "hash"
+            Helper.Tell => "tell"
         }
     }
 }
@@ -69,6 +75,9 @@ pub enum Work {
 pub struct Todo {
     pub work: Work
     pub symbol: str
+    // What needs it, see `Generator.here`.
+    pub span: source.Span
+    pub by: str
 }
 
 pub struct Param {
@@ -112,6 +121,7 @@ pub struct Generator {
     pub modules: List[program.Module]
     pub functions: List[Signature]
     pub closures: List[Closure]
+    pub statics: List[program.Static]
     pub parts: units.Parts
     // The function that is being written has type arguments, or is a helper for a type.
     pub generic: bool
@@ -119,6 +129,20 @@ pub struct Generator {
     pub runtime: bool
     pub todo: List[Todo]
     pub libraries: List[str]
+    // The place in the program that needs what is written now. In functions of the library, and in what the compiler
+    // writes for a type, it stays where the program uses them.
+    pub here: source.Span
+    pub follows: bool
+    // The function of the library that is written now, such as `Map.keys`; empty in functions of the program.
+    pub by: str
+    // What only turns out now that all types are known.
+    pub messages: List[report.Message]
+    // For a program without the runtime, see `freestanding.ax`.
+    pub freestanding: Option[entry.Freestanding]
+    // What `freestanding.ax` writes itself.
+    pub stubs: List[str]
+    // The symbols that the program gives to C.
+    pub exports: Map[str, bool]
     layouts: Map[int, layout.Layout]
     declared: Map[str, bool]
     fixed_texts: Map[str, str]
@@ -204,7 +228,8 @@ pub struct Generator {
     // ---- what the program consists of
 
     pub fn define(mut self, own symbol: str, own result: str, own params: str, own body: str) {
-        self.parts.functions.push(units.Definition(symbol: symbol, result: result, params: params, body: body, generic: self.generic))
+        let known = symbol == "@main" or self.exports.contains(symbol)
+        self.parts.functions.push(units.Definition(symbol: symbol, result: result, params: params, body: body, generic: self.generic, known: known))
     }
 
     fn global(mut self, symbol: str, value: str) {
@@ -249,6 +274,26 @@ pub struct Generator {
         self.global_once(symbol, "private global [{size} x i8] zeroinitializer, align 16")
     }
 
+    // The symbol of a static. Every unit that uses it has a copy, and the linker keeps one of them.
+    pub fn static_symbol(mut self, index: int) -> str {
+        let declared = self.statics[index].clone()
+        var module = self.modules[declared.module].name.clone()
+        if module == "" {
+            module = "main"
+        }
+        let name = "\"static {module}.{declared.name}\""
+        let symbol = "@{name}"
+        if not self.names.contains(symbol) {
+            var word = "i64"
+            if declared.ty == types.ATOMIC_BOOL {
+                word = "i8"
+            }
+            self.names.set(symbol.clone(), symbol.clone())
+            self.global(symbol, "linkonce_odr hidden global {word} {declared.start}, comdat, align 8\n${name} = comdat any")
+        }
+        return symbol
+    }
+
     // The symbol for something that is written later. `key` is different for everything there is.
     fn symbol(mut self, own key: str, wanted: str, own work: Work) -> str {
         match self.names.get(key) {
@@ -264,8 +309,49 @@ pub struct Generator {
         let symbol = "@\"{name}\""
         self.taken.set(name, true)
         self.names.set(key, symbol.clone())
-        self.todo.push(Todo(work: work, symbol: symbol.clone()))
+        self.need(work, symbol)
         return symbol
+    }
+
+    fn need(mut self, own work: Work, symbol: str) {
+        self.todo.push(Todo(work: work, symbol: symbol.clone(), span: self.here, by: self.by.clone()))
+    }
+
+    // Goes to another place in the program and returns the last one.
+    pub fn enter(mut self, span: source.Span) -> source.Span {
+        let before = self.here
+        if self.follows {
+            self.here = span
+        }
+        return before
+    }
+
+    pub fn problem(mut self, own code: str, own wrong: str, own fix: str) {
+        self.messages.push(report.words(code, self.here, wrong, fix))
+    }
+
+    // Reports a copy of a value that can't be copied. The checker knows this only where no type parameters are involved.
+    pub fn check_copied(mut self, ty: int) {
+        let only_one = self.types.only_one(ty)
+        if only_one < 0 {
+            return
+        }
+        var wrong = self.types.never_copied(only_one)
+        if self.by != "" {
+            wrong = "`{self.by}` makes copies, but {wrong}"
+        } else if self.generic {
+            wrong = "one of the calls of this function makes this a `{self.types.show(ty)}`, but {wrong}"
+        }
+        self.problem("free", wrong, "look at the value without a copy, or keep it in a `thread.Shared`")
+    }
+
+    // The function that C knows under the name that it has in the program.
+    pub fn export(mut self, id: int) {
+        let symbol = "@{self.functions[id].name}"
+        self.exports.set(symbol.clone(), true)
+        self.names.set("callback {id}", symbol.clone())
+        self.here = self.functions[id].span
+        self.need(Work.Callback(id, List[int]()), symbol)
     }
 
     fn instance_name(self, id: int, args: List[int]) -> str {
@@ -294,7 +380,7 @@ pub struct Generator {
         if self.runtime and self.is_exported(id) {
             let symbol = "@{self.functions[id].name}"
             self.names.set(key, symbol.clone())
-            self.todo.push(Todo(work: Work.Instance(id, args.clone()), symbol: symbol.clone()))
+            self.need(Work.Instance(id, args.clone()), symbol)
             return symbol
         }
         return self.symbol(key, self.instance_name(id, args), Work.Instance(id, args.clone()))
@@ -377,6 +463,10 @@ pub struct Generator {
     }
 
     pub fn declare_with(mut self, name: str, result: str, params: str, attributes: str) {
+        // The program may write a C function itself, such as `memcmp`.
+        if self.exports.contains("@{name}") or self.freestanding != none and freestanding.replaces(mut self, name) {
+            return
+        }
         if not self.declared.contains(name) {
             self.declared.set(name.clone(), true)
             self.parts.declarations.push(units.Named(symbol: "@{name}", text: "declare {result} @{name}({params}) {attributes}"))
@@ -385,6 +475,7 @@ pub struct Generator {
 
     // Declares a C function and returns its symbol.
     pub fn c_function(mut self, name: str, library: str, params: List[Param], result: int) -> str {
+        freestanding.check_library(mut self, name, library)
         if not self.libraries.contains(library) {
             self.libraries.push(library.clone())
         }
@@ -443,8 +534,13 @@ pub struct Generator {
             some(name) => return name.clone()
             none => {}
         }
+        var bytes = text.clone()
+        if self.freestanding != none and not text.ends_with("\0") {
+            // Any text may be the message of a bug, which the program gets as C writes them, see `freestanding.write`.
+            bytes = "{text}\0"
+        }
         let name = self.hidden("text.{self.fixed_texts.len()}")
-        self.global(name, "private unnamed_addr constant [{text.len()} x i8] c\"{escaped(text)}\", align 1")
+        self.global(name, "private unnamed_addr constant [{bytes.len()} x i8] c\"{escaped(bytes)}\", align 1")
         self.fixed_texts.set(text.clone(), name.clone())
         return name
     }
@@ -539,11 +635,19 @@ pub fn new_generator(p: program.Program, known: types.Types, files: source.Files
         modules: p.modules.clone(),
         functions: functions,
         closures: closures,
+        statics: p.statics.clone(),
         parts: units.no_parts(),
         generic: false,
         runtime: false,
         todo: List[Todo](),
         libraries: List[str](),
+        here: source.no_span(),
+        follows: false,
+        by: "",
+        messages: List[report.Message](),
+        freestanding: none,
+        stubs: List[str](),
+        exports: Map[str, bool](),
         layouts: Map[int, layout.Layout](),
         declared: Map[str, bool](),
         fixed_texts: Map[str, str](),

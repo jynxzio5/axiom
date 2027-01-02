@@ -75,6 +75,20 @@ pub fn value(mut g: generator.Generator, mut f: writer.Writer, closure: program.
     store(mut f, code, env, out)
 }
 
+// Why a closure that holds values of these types can't be copied; empty if it can.
+fn never_copied(mut g: generator.Generator, captured: List[int]) -> str {
+    if g.freestanding != none {
+        return "this closure can't be copied: that needs memory from the heap, which a freestanding program doesn't have"
+    }
+    for ty in captured {
+        let only_one = g.types.only_one(ty)
+        if only_one >= 0 {
+            return "this closure holds something that can't be copied: {g.types.never_copied(only_one)}"
+        }
+    }
+    return ""
+}
+
 // Writes a part of a closure. `body` belongs to it.
 pub fn write(mut g: generator.Generator, piece: generator.Piece, number: int, args: List[int], body: program.Body, symbol: str) {
     let captured = g.types.fill_all(g.closures[number].types.clone(), args)
@@ -107,13 +121,21 @@ pub fn write(mut g: generator.Generator, piece: generator.Piece, number: int, ar
             f.finish_as(mut g, symbol, "void", "ptr %env")
         }
         generator.Piece.Copy => {
+            let problem = never_copied(mut g, captured)
+            if problem != "" {
+                // Nobody knows before the program runs whether a closure in a variable is copied.
+                f.stop_if_with(mut g, "true", problem, g.closures[number].span)
+                f.end("ret ptr null")
+                f.finish_as(mut g, symbol, "ptr", "ptr %env")
+                return
+            }
             let new = f.allocate(mut g, "{placed.end.size}")
             let table = f.load_pointer("%env")
             f.line("store ptr {table}, ptr {new}")
             for i in 0..captured.len() {
                 let from = f.offset("%env", placed.offsets[i])
                 let to = f.offset(new, placed.offsets[i])
-                let one = f.load(g, captured[i], from)
+                let one = f.load(mut g, captured[i], from)
                 helpers.copy(mut g, mut f, captured[i], one, to)
             }
             f.end("ret ptr {new}")

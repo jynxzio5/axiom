@@ -1,0 +1,18 @@
+error[main] names.ax:11:15-11:24
+pub extern fn axiom_trap(message: Ptr[u8]) {
+              ^^^^^^^^^^
+wrong: `axiom_trap` gets the message about a bug and its place, and doesn't come back
+fix: declare it as `pub extern fn axiom_trap(message: Ptr[u8], place: Ptr[u8]) -> Never`
+
+error[main] names.ax:14:11-14:15
+extern fn Start() -> i32 {
+          ^^^^^
+wrong: the linker can't see `Start`, where the program should start
+fix: write `pub` in front of this `extern fn`
+
+error[naming] names.ax:18:8-18:12
+pub fn Other() {
+       ^^^^^
+wrong: a function's name is written in small letters
+fix: replace 18:8-18:12 with `other`
+

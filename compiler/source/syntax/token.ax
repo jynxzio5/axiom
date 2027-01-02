@@ -47,6 +47,8 @@ pub enum Kind {
     OpenBrace
     CloseBrace
     Comma
+    // Only between `[` and `]`, where other languages write `[u8; 16]`.
+    Semicolon
     Colon
     Dot
     DotDot
@@ -175,6 +177,7 @@ pub fn spelling(kind: Kind) -> str {
         Kind.OpenBrace => "{{"
         Kind.CloseBrace => "}}"
         Kind.Comma => ","
+        Kind.Semicolon => ";"
         Kind.Colon => ":"
         Kind.Dot => "."
         Kind.DotDot => ".."

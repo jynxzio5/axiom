@@ -1,0 +1,144 @@
+error[unsafe] pointers.ax:7:5-7:16
+    p.cast[u8]()
+    ^^^^^^^^^^^^
+wrong: the compiler can't check what a `Ptr` points to, so this call has to be marked
+fix: insert `unsafe ` at 7:5
+
+error[type-mismatch] pointers.ax:8:12-8:19
+    unsafe p.cast().read()
+           ^^^^^^^^
+wrong: nothing here says what the type `U` of `cast` is
+fix: write the types after the name: `cast[int](...)`
+
+error[c-type] pointers.ax:10:12-10:28
+    unsafe q.read_volatile()
+           ^^^^^^^^^^^^^^^^^
+wrong: `read_volatile` copies memory, and a `str` can't be copied like that
+fix: use a pointer to numbers or to an `extern struct`
+
+error[c-type] pointers.ax:11:12-11:26
+    unsafe q.copy_to(q, 1)
+           ^^^^^^^^^^^^^^^
+wrong: `copy_to` copies memory, and a `str` can't be copied like that
+fix: use a pointer to numbers or to an `extern struct`
+
+error[unsafe] pointers.ax:12:5-12:16
+    p.fill(0, 1)
+    ^^^^^^^^^^^^
+wrong: the compiler can't check what a `Ptr` points to, so this call has to be marked
+fix: insert `unsafe ` at 12:5
+
+error[unsafe] pointers.ax:13:5-13:23
+    p.write_volatile(1)
+    ^^^^^^^^^^^^^^^^^^^
+wrong: the compiler can't check what a `Ptr` points to, so this call has to be marked
+fix: insert `unsafe ` at 13:5
+
+error[unsafe] pointers.ax:14:13-14:35
+    let n = Ptr[u8].from_address(3)
+            ^^^^^^^^^^^^^^^^^^^^^^^
+wrong: the compiler can't check what a `Ptr` points to, so this call has to be marked
+fix: insert `unsafe ` at 14:13
+
+error[type-mismatch] pointers.ax:15:20-15:22
+    let m = unsafe Ptr.from_address(3)
+                   ^^^
+wrong: nothing here says what the `Ptr` holds
+fix: replace 15:20-15:22 with `Ptr[u8]`
+
+error[self] pointers.ax:16:22-16:33
+    let o = unsafe p.from_address(3)
+                     ^^^^^^^^^^^^
+wrong: `from_address` belongs to the type and not to a value of it
+fix: write `Ptr[int].from_address(...)`
+
+error[unsafe] pointers.ax:17:15-17:32
+    let far = unsafe p.offset(3)
+              ^^^^^^^^^^^^^^^^^^
+wrong: `unsafe` is only for calls to C and for the memory behind a `Ptr`
+fix: delete 17:15-17:21
+
+error[type-mismatch] pointers.ax:18:13-18:31
+    let k = List[str].zeroed(3)
+            ^^^^^^^^^^^^^^^^^^^
+wrong: bytes that are all 0 are no `str`
+fix: start with `List[str].with_capacity(count)` and add real values with `push`
+
+error[type-mismatch] pointers.ax:19:13-19:16
+    let l = List.zeroed(3)
+            ^^^^
+wrong: nothing here says what the `List` holds
+fix: replace 19:13-19:16 with `List[u8]`
+
+error[self] pointers.ax:20:17-20:22
+    let v = [1].zeroed(3)
+                ^^^^^^
+wrong: `zeroed` belongs to the type and not to a value of it
+fix: write `List[int].zeroed(...)`
+
+error[self] pointers.ax:21:23-21:26
+    let u = List[int].push(3)
+                      ^^^^
+wrong: `push` belongs to a value and not to the type
+fix: create a value first, such as `let x = List[int]()`, and call `x.push(...)`
+
+error[unknown-name] pointers.ax:22:23-22:26
+    let t = List[int].zero(3)
+                      ^^^^
+wrong: `List[int]` has nothing called `zero`
+fix: use one of these: zeroed, with_capacity
+
+error[unknown-name] pointers.ax:23:23-23:28
+    let s = List[int].zeroed
+                      ^^^^^^
+wrong: `zeroed` has to be called
+fix: insert `()` at 23:29
+
+error[unknown-name] pointers.ax:24:27-24:39
+    let r = Map[str, int].with_capacity(3)
+                          ^^^^^^^^^^^^^
+wrong: `Map` is a struct; `with_capacity` can't be taken from the type itself
+fix: create a value with `Map(...)` and use `.with_capacity` on it; functions without `self` stand outside the type
+
+error[not-changeable] pointers.ax:25:5-25:11
+    numbers.copy_from(0, [1], 0, 1)
+    ^^^^^^^
+wrong: `numbers` can't be changed, it is declared with `let`
+fix: replace 5:5-5:7 with `var`
+
+error[c-type] pointers.ax:27:5-27:35
+    names.copy_from(0, ["b"], 0, 1)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: `copy_from` copies memory, and a `str` can't be copied like that
+fix: add the items one by one in a `for` loop, each with `.clone()`
+
+error[not-changeable] pointers.ax:29:25-29:28
+    bytes.write_u32(mut data, 0, 1)
+                        ^^^^
+wrong: `data` can't be changed, it is declared with `let`
+fix: replace 28:5-28:7 with `var`
+
+error[arguments] pointers.ax:30:13-30:32
+    print("{bytes.read_u32(data)} {bytes.read_u8(data, 0)}")
+            ^^^^^^^^^^^^^^^^^^^^
+wrong: `read_u32` takes 2 arguments, found 1
+fix: call it as `read_u32(data: List[u8], at: int)`
+
+error[unknown-name] pointers.ax:30:42-30:48
+    print("{bytes.read_u32(data)} {bytes.read_u8(data, 0)}")
+                                         ^^^^^^^
+wrong: the module `std.bytes` has no `read_u8`
+fix: replace 30:42-30:48 with `read_u16`
+
+error[unknown-name] pointers.ax:31:37-31:48
+    print("{1.wrapping_add(2)} {1.5.wrapping_add(2)} {u8(1).wrapping_add(300)}")
+                                    ^^^^^^^^^^^^
+wrong: a `float` has no method `wrapping_add`
+fix: use one of its methods: sqrt, floor, ceil, round, pow, exp, ln, sin, cos, tan, atan2, is_nan, fixed, abs, min, max
+
+error[number] pointers.ax:31:74-31:76
+    print("{1.wrapping_add(2)} {1.5.wrapping_add(2)} {u8(1).wrapping_add(300)}")
+                                                                         ^^^
+wrong: 300 doesn't fit into `u8`, which goes from 0 to 255
+fix: use a smaller number or a larger type
+

@@ -1,0 +1,17 @@
+// axiom build --freestanding --subsystem windows --entry Start --lib kernel32 trap.ax
+// Without `axiom_trap`, a bug is an invalid instruction.
+struct Counter {
+    count: int
+
+    fn next(mut self) -> int {
+        self.count -= 1
+        return 10 / self.count
+    }
+}
+
+pub extern fn Start() -> i32 {
+    var counter = Counter(count: 4)
+    while true {
+        counter.next()
+    }
+}

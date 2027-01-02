@@ -1,0 +1,107 @@
+// Numbers and texts inside a list of bytes, as files, drivers and the network have them. The lowest byte of a number
+// comes first. A place outside of the list stops the program, like an index.
+
+use std.unicode
+
+pub fn read_u16(data: List[u8], at: int) -> u16 {
+    return unsafe data[at..at + 2].ptr().cast[u16]().read()
+}
+
+pub fn read_u32(data: List[u8], at: int) -> u32 {
+    return unsafe data[at..at + 4].ptr().cast[u32]().read()
+}
+
+pub fn read_u64(data: List[u8], at: int) -> u64 {
+    return unsafe data[at..at + 8].ptr().cast[u64]().read()
+}
+
+pub fn read_i16(data: List[u8], at: int) -> i16 {
+    return unsafe data[at..at + 2].ptr().cast[i16]().read()
+}
+
+pub fn read_i32(data: List[u8], at: int) -> i32 {
+    return unsafe data[at..at + 4].ptr().cast[i32]().read()
+}
+
+pub fn read_int(data: List[u8], at: int) -> int {
+    return unsafe data[at..at + 8].ptr().cast[int]().read()
+}
+
+pub fn read_f32(data: List[u8], at: int) -> f32 {
+    return unsafe data[at..at + 4].ptr().cast[f32]().read()
+}
+
+pub fn read_float(data: List[u8], at: int) -> float {
+    return unsafe data[at..at + 8].ptr().cast[float]().read()
+}
+
+pub fn write_u16(mut data: List[u8], at: int, value: u16) {
+    unsafe data[at..at + 2].ptr().cast[u16]().write(value)
+}
+
+pub fn write_u32(mut data: List[u8], at: int, value: u32) {
+    unsafe data[at..at + 4].ptr().cast[u32]().write(value)
+}
+
+pub fn write_u64(mut data: List[u8], at: int, value: u64) {
+    unsafe data[at..at + 8].ptr().cast[u64]().write(value)
+}
+
+pub fn write_i16(mut data: List[u8], at: int, value: i16) {
+    unsafe data[at..at + 2].ptr().cast[i16]().write(value)
+}
+
+pub fn write_i32(mut data: List[u8], at: int, value: i32) {
+    unsafe data[at..at + 4].ptr().cast[i32]().write(value)
+}
+
+pub fn write_int(mut data: List[u8], at: int, value: int) {
+    unsafe data[at..at + 8].ptr().cast[int]().write(value)
+}
+
+pub fn write_f32(mut data: List[u8], at: int, value: f32) {
+    unsafe data[at..at + 4].ptr().cast[f32]().write(value)
+}
+
+pub fn write_float(mut data: List[u8], at: int, value: float) {
+    unsafe data[at..at + 8].ptr().cast[float]().write(value)
+}
+
+// ---- texts for C, which end with a 0
+
+// The UTF-8 text from `at` up to the next 0, or to the end of the list. What isn't valid becomes the character U+FFFD.
+pub fn read_c(data: List[u8], at: int) -> str {
+    var end = at
+    while end < data.len() and data[end] != 0 {
+        end += 1
+    }
+    return unicode.repair(data[at..end])
+}
+
+// The UTF-16 text from `at` up to the next 0, or to the end of the list. What isn't valid becomes the character U+FFFD.
+pub fn read_c16(data: List[u8], at: int) -> str {
+    var units = List[u16]()
+    var next = at
+    while next + 1 < data.len() {
+        let unit = read_u16(data, next)
+        if unit == 0 {
+            break
+        }
+        units.push(unit)
+        next += 2
+    }
+    return unicode.decode16(units)
+}
+
+// Writes the text in UTF-8 and a 0 after it: `text.len() + 1` bytes.
+pub fn write_c(mut data: List[u8], at: int, text: str) {
+    let all = text.to_c()
+    data.copy_from(at, all, 0, all.len())
+}
+
+// Writes the text in UTF-16 and a 0 after it: `text.to_c16().len() * 2` bytes.
+pub fn write_c16(mut data: List[u8], at: int, text: str) {
+    let units = text.to_c16()
+    let size = units.len() * 2
+    unsafe units.ptr().cast[u8]().copy_to(data[at..at + size].ptr(), size)
+}

@@ -102,6 +102,14 @@ pub builtin fn print(text: str)
 pub builtin fn eprint(text: str)
 // Stops the program as a bug, with this message.
 pub builtin fn panic(message: str) -> Never
+// Ends the test as failed when the condition is false, and shows both sides of a comparison: `assert(found == expected)`.
+// Stands only in a `test`.
+pub builtin fn assert(condition: bool)
+// How many bytes a value of this type takes in memory: `size_of[Header]()`. Known before the program runs.
+pub builtin fn size_of[T]() -> int
+// How many bytes a field of an `extern struct` lies behind its start: `offset_of[Header](size)`. Known before the program
+// runs.
+pub builtin fn offset_of[T](field: int) -> int
 // A colon and the error as text, or nothing when its type has no `show`.
 builtin fn reason[E](error: E) -> str
 
@@ -146,6 +154,8 @@ builtin str: Show, Order {
     pub fn to_c(self) -> List[u8]
     // The text for Windows functions that end in W: UTF-16 with a 0 at the end. Pass it with `.ptr()`.
     pub fn to_c16(self) -> List[u16]
+    // The address of its bytes, without a copy and without a zero at the end. `"hello\0".ptr()` is a text for C.
+    pub fn ptr(self) -> Ptr[u8]
 
     // Where `part` starts for the first time.
     pub fn find(self, part: str) -> Option[int] {
@@ -183,6 +193,13 @@ builtin bool: Show {
 
 // A whole number with 64 bits. A result that doesn't fit stops the program.
 builtin int: Show, Order {
+    // The sum, which goes on at the other end of the numbers when it doesn't fit.
+    pub fn wrapping_add(self, other: int) -> int
+    // The difference, which goes on at the other end of the numbers when it doesn't fit.
+    pub fn wrapping_sub(self, other: int) -> int
+    // The product; what doesn't fit is left out.
+    pub fn wrapping_mul(self, other: int) -> int
+
     // The number without its sign.
     pub fn abs(self) -> int {
         if self < 0 {
@@ -276,31 +293,84 @@ builtin float: Show, Order {
 
 // A whole number from -128 to 127.
 builtin i8: Show, Order {
+    // The sum, which goes on at the other end of the numbers when it doesn't fit.
+    pub fn wrapping_add(self, other: i8) -> i8
+    // The difference, which goes on at the other end of the numbers when it doesn't fit.
+    pub fn wrapping_sub(self, other: i8) -> i8
+    // The product; what doesn't fit is left out.
+    pub fn wrapping_mul(self, other: i8) -> i8
 }
+
 // A whole number from -32768 to 32767.
 builtin i16: Show, Order {
+    // The sum, which goes on at the other end of the numbers when it doesn't fit.
+    pub fn wrapping_add(self, other: i16) -> i16
+    // The difference, which goes on at the other end of the numbers when it doesn't fit.
+    pub fn wrapping_sub(self, other: i16) -> i16
+    // The product; what doesn't fit is left out.
+    pub fn wrapping_mul(self, other: i16) -> i16
 }
+
 // A whole number with 32 bits.
 builtin i32: Show, Order {
+    // The sum, which goes on at the other end of the numbers when it doesn't fit.
+    pub fn wrapping_add(self, other: i32) -> i32
+    // The difference, which goes on at the other end of the numbers when it doesn't fit.
+    pub fn wrapping_sub(self, other: i32) -> i32
+    // The product; what doesn't fit is left out.
+    pub fn wrapping_mul(self, other: i32) -> i32
 }
+
 // A whole number from 0 to 255, such as a byte.
 builtin u8: Show, Order {
+    // The sum, which goes on at the other end of the numbers when it doesn't fit.
+    pub fn wrapping_add(self, other: u8) -> u8
+    // The difference, which goes on at the other end of the numbers when it doesn't fit.
+    pub fn wrapping_sub(self, other: u8) -> u8
+    // The product; what doesn't fit is left out.
+    pub fn wrapping_mul(self, other: u8) -> u8
 }
+
 // A whole number from 0 to 65535.
 builtin u16: Show, Order {
+    // The sum, which goes on at the other end of the numbers when it doesn't fit.
+    pub fn wrapping_add(self, other: u16) -> u16
+    // The difference, which goes on at the other end of the numbers when it doesn't fit.
+    pub fn wrapping_sub(self, other: u16) -> u16
+    // The product; what doesn't fit is left out.
+    pub fn wrapping_mul(self, other: u16) -> u16
 }
+
 // A whole number from 0 up, with 32 bits.
 builtin u32: Show, Order {
+    // The sum, which goes on at the other end of the numbers when it doesn't fit.
+    pub fn wrapping_add(self, other: u32) -> u32
+    // The difference, which goes on at the other end of the numbers when it doesn't fit.
+    pub fn wrapping_sub(self, other: u32) -> u32
+    // The product; what doesn't fit is left out.
+    pub fn wrapping_mul(self, other: u32) -> u32
 }
+
 // A whole number from 0 up, with 64 bits.
 builtin u64: Show, Order {
+    // The sum, which goes on at the other end of the numbers when it doesn't fit.
+    pub fn wrapping_add(self, other: u64) -> u64
+    // The difference, which goes on at the other end of the numbers when it doesn't fit.
+    pub fn wrapping_sub(self, other: u64) -> u64
+    // The product; what doesn't fit is left out.
+    pub fn wrapping_mul(self, other: u64) -> u64
 }
+
 // A number with a point, 32 bits.
 builtin f32: Show, Order {
 }
 
 // Values in a row: `[1, 2, 3]` or `List[int]()`. `xs[0]` is the first one and `xs[0..2]` the first two.
 builtin List[T]: Show {
+    // `count` items at once, each of them 0: `List[u8].zeroed(64)`.
+    pub fn zeroed(count: int) -> List[T]
+    // An empty list with room for `count` items, which then need no memory of their own.
+    pub fn with_capacity(count: int) -> List[T]
     // How many items there are.
     pub fn len(self) -> int
     // Adds an item at the end.
@@ -315,6 +385,8 @@ builtin List[T]: Show {
     pub fn clear(mut self)
     // Exchanges the items at two places.
     pub fn swap(mut self, a: int, b: int)
+    // Replaces `count` items from `at` on with those of `source` from `start` on, all at once. Only plain data.
+    pub fn copy_from(mut self, at: int, source: List[T], start: int, count: int)
     // The address of the first item, for C functions.
     pub fn ptr(self) -> Ptr[T]
     // Smallest first; equal items keep their order. Floats that are no number come last.
@@ -609,4 +681,47 @@ builtin Ptr[T] {
     pub fn offset(self, items: int) -> Ptr[T]
     // The address as a number.
     pub fn address(self) -> u64
+    // The pointer to this address, or `none` for 0. Only with `unsafe`.
+    pub fn from_address(address: u64) -> Option[Ptr[T]]
+    // The same address as a pointer to another type. Only with `unsafe`.
+    pub fn cast[U](self) -> Ptr[U]
+    // Like `read` for memory that isn't just memory, such as a register of hardware: it always happens, and never twice.
+    pub fn read_volatile(self) -> T
+    // Like `write` for memory that isn't just memory: it always happens, and never twice.
+    pub fn write_volatile(self, own value: T)
+    // Copies `count` items from here to `to`; both may overlap. Only plain data, and only with `unsafe`.
+    pub fn copy_to(self, to: Ptr[T], count: int)
+    // Sets every byte of `count` items to `byte`. Only plain data, and only with `unsafe`.
+    pub fn fill(self, byte: u8, count: int)
+}
+
+// A fixed number of values that lie directly in a variable or struct: `Array[u8, 16]()` is 16 zeros. Only plain data.
+builtin Array[T, N]: Show {
+    pub fn len(self) -> int
+    // The address of the first item, for C functions. It is good as long as the variable is there.
+    pub fn ptr(self) -> Ptr[T]
+    // Replaces `count` items from `at` on with those of `source` from `start` on, all at once.
+    pub fn copy_from(mut self, at: int, source: List[T], start: int, count: int)
+}
+
+// A `true` or `false` outside of functions that every thread can change: `static STOPPED = AtomicBool(false)`.
+builtin AtomicBool {
+    // What it is now.
+    pub fn get(self) -> bool
+    pub fn set(self, value: bool)
+    // Sets it and returns what it was.
+    pub fn swap(self, value: bool) -> bool
+}
+
+// A number outside of functions that every thread can change: `static HITS = AtomicI64(0)`.
+builtin AtomicI64 {
+    // What it is now.
+    pub fn get(self) -> int
+    pub fn set(self, value: int)
+    // Sets it and returns what it was.
+    pub fn swap(self, value: int) -> int
+    // Adds to it and returns the new number.
+    pub fn add(self, number: int) -> int
+    // Sets it to `new` if it is `old`, and returns whether it was.
+    pub fn replace(self, old: int, new: int) -> bool
 }

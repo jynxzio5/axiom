@@ -9,6 +9,7 @@ use check.mismatch
 use check.places
 use check.program
 use check.scope
+use check.statics
 use check.types
 use diagnostics.report
 use diagnostics.source
@@ -43,6 +44,7 @@ fn body_of(item: ast.Item, method: int) -> ast.Block from item {
         ast.ItemKind.Builtin(tree) => return body_in(tree.methods[method].function)
         ast.ItemKind.Extern(tree) => return body_in(tree.functions[method].function)
         ast.ItemKind.Interface(tree) => return body_in(tree.methods[method])
+        ast.ItemKind.Test(tree) => return tree.body
         _ => panic("this has no body")
     }
 }
@@ -75,6 +77,7 @@ fn check_body(mut c: checker.Checker, id: int, tree: ast.Block) -> program.Body 
     let errors = c.errors.len()
     var f = scope.new_scope(module, generics, c.program.functions[id].result, c.program.functions[id].span)
     f.source = c.program.functions[id].source
+    f.in_test = c.program.functions[id].is_test()
     for p in c.program.functions[id].params {
         f.scopes[0].push(scope.Visible(name: p.name.clone(), id: f.locals.len()))
         f.locals.push(scope.parameter(p))
@@ -288,6 +291,8 @@ pub fn unused(mut c: checker.Checker, f: scope.Scope, value: program.Value) {
     } else if c.types.is_library(ty, "std.thread", "Thread") {
         let wrong = "nothing keeps this thread, so the program would wait right here until it has ended"
         c.words("unused-value", value.span, wrong, "keep it, such as in `let worker = ...`, or `push` it to a list; the program waits for it where that is freed")
+    } else if not does_something(value) and f.in_test and ty == types.BOOL {
+        c.change("unused-value", value.span, "nothing looks at this value", value.span, "assert({c.text(value.span)})")
     } else if not does_something(value) {
         c.words("unused-value", value.span, "this value is not used", "delete it, or use it, such as in `let x = ...` or `return ...`")
     }
@@ -310,6 +315,10 @@ fn returned(mut c: checker.Checker, mut f: scope.Scope, tree: ast.Expr) -> progr
             let ty = c.written(f.module, value.ty)
             // The same mistake at every `return` is one mistake.
             f.result = types.ERROR
+            if f.in_test and f.closure == none {
+                c.change("type-mismatch", value.span, "a test has no result", source.Span(file: value.span.file, start: value.span.start - 1, end: value.span.end), "")
+                return value
+            }
             match f.closure {
                 some(head) => c.change("type-mismatch", value.span, wrong, head.after(), " -> {ty}")
                 none => c.words("type-mismatch", value.span, wrong, "write `-> {ty}` after the parameters, or return without a value")
@@ -372,6 +381,12 @@ fn assign(mut c: checker.Checker, mut f: scope.Scope, tree: ast.Assign, mut out:
         if c.syntax_errors.len() == 0 {
             c.change("unknown-name", span, wrong, span.before(), "var ")
         }
+        return
+    }
+    let index = statics.named(c, f, tree.target)
+    if index >= 0 {
+        statics.receiver(mut c, f, index, tree.target)
+        statics.assigned(mut c, index, tree)
         return
     }
     let place = expressions.check(mut c, mut f, tree.target, types.ANY)

@@ -1,0 +1,5 @@
+use std.system
+
+pub fn peek(path: str) -> bool {
+    return system.exists(path)
+}

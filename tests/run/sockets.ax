@@ -1,0 +1,255 @@
+use std.http
+use std.json
+use std.net
+use std.thread
+
+fn answer(request: http.Request) -> http.Response {
+    let to = request.query("to").unwrap_or("0").parse_int().unwrap_or(0)
+    return match request.path {
+        "/echo" => http.socket(echo)
+        "/count" => http.socket(own fn(socket: http.Socket) { count(socket, to) })
+        "/leave" => http.socket(fn(socket: http.Socket) { socket.close(4321, "enough: {"é".repeat(100)}") })
+        "/silent" => http.socket(silent)
+        "/upload" => http.text(200, form(request))
+        _ => http.text(404, "nothing")
+    }
+}
+
+// Sends everything back until the other side ends it.
+fn echo(socket: http.Socket) {
+    while true {
+        let result = match socket.receive() {
+            ok(http.Message.Text(text)) => socket.send(text)
+            ok(http.Message.Bytes(bytes)) => socket.send_bytes(bytes)
+            ok(http.Message.End(_, _)) => return
+            err(_) => return
+        }
+        match result {
+            ok(_) => {}
+            err(_) => return
+        }
+    }
+}
+
+fn silent(socket: http.Socket) {
+    match socket.receive() {
+        ok(_) => {}
+        err(_) => {}
+    }
+}
+
+// Four threads send at the same time.
+fn count(socket: http.Socket, to: int) {
+    var senders = List[thread.Thread[Unit]]()
+    for _ in 0..4 {
+        let mine = socket.clone()
+        senders.push(thread.start(own fn() {
+            for n in 1..to + 1 {
+                mine.send("{n}").expect("the client listens")
+            }
+        }))
+    }
+}
+
+// The body of a form, without its random name.
+fn form(request: http.Request) -> str {
+    let kind = request.header("content-type").unwrap_or("")
+    let parts = kind.split("boundary=")
+    if parts.len() != 2 {
+        return "{kind}: {request.body_text()}"
+    }
+    return "{parts[0]}boundary=B\n{request.body_text().replace(parts[1], "B").replace("\r", "")}"
+}
+
+fn show(result: Result[http.Message, net.Error]) {
+    match result {
+        ok(http.Message.Text(text)) => print("text {text}")
+        ok(http.Message.Bytes(bytes)) => print("bytes {bytes}")
+        ok(http.Message.End(code, why)) => print("end {code} [{why}]")
+        err(e) => print("error: {e}")
+    }
+}
+
+fn client(port: int) -> Result[Unit, net.Error] {
+    let base = "ws://localhost:{port}"
+    let socket = http.get("{base}/echo").connect()?
+    socket.send("hällo")?
+    show(socket.receive())
+    socket.send_bytes([0, 255, 7])?
+    show(socket.receive())
+    // Every form in which a length is written.
+    for size in [0, 1, 125, 126, 127, 65535, 65536, 1000000] {
+        let text = "x".repeat(size)
+        socket.send(text)?
+        match socket.receive()? {
+            http.Message.Text(back) => print("{size} {back == text}")
+            _ => print("no text")
+        }
+    }
+    socket.close(1000, "done")
+    show(socket.receive())
+    show(socket.receive())
+    match socket.send("late") {
+        ok(_) => print("sent")
+        err(_) => print("nothing can be sent any more")
+    }
+
+    var sum = 0
+    let counting = http.get("{base}/count").with_query("to", "500").connect()?
+    while true {
+        match counting.receive()? {
+            http.Message.Text(text) => sum += text.parse_int().expect("whole messages")
+            http.Message.Bytes(_) => print("bytes")
+            http.Message.End(code, _) => {
+                print("{sum} {code}")
+                break
+            }
+        }
+    }
+    match http.get("{base}/leave").connect()?.receive()? {
+        http.Message.End(code, why) => print("{code} {why.len()} {why[0..10]}")
+        _ => print("no end")
+    }
+
+    // Another thread ends what this one waits for.
+    let waiting = http.get("{base}/silent").connect()?
+    let other = waiting.clone()
+    let closer = thread.start(own fn() {
+        thread.sleep(50)
+        other.close(4000, "over")
+    })
+    show(waiting.receive())
+    closer.wait()
+    return ok()
+}
+
+fn refusals(port: int) -> Result[Unit, net.Error] {
+    for request in [http.get("ws://localhost:{port}/upload"), http.get("http://localhost:{port}/echo"), http.get("/echo")] {
+        match request.connect() {
+            ok(_) => print("connected")
+            err(e) => print("{e}".replace("{port}", "PORT"))
+        }
+    }
+    match http.get("ws://localhost:{port}/echo").send() {
+        ok(_) => print("sent")
+        err(e) => print("{e}".replace("{port}", "PORT"))
+    }
+    let plain = http.get("http://localhost:{port}/echo").send()?
+    print("{plain.status} {plain.header("upgrade").unwrap_or("-")} {plain.text()}")
+    // A server that only pretends.
+    let listener = net.listen("localhost", 0)?
+    let address = "ws://localhost:{listener.port()}"
+    let liar = thread.start(own fn() -> Result[Unit, net.Error] {
+        let guest = listener.accept()?.expect("a guest")
+        while guest.read_line()?.unwrap_or("") != "" {
+        }
+        return guest.write_text("HTTP/1.1 101 Switching Protocols\r\nsec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n")
+    })
+    match http.get(address).connect() {
+        ok(_) => print("connected")
+        err(e) => print("{e}".replace(address[5..address.len()], "HERE"))
+    }
+    return liar.wait()
+}
+
+// A frame as a client sends it, with a mask that changes nothing.
+fn frame(first: int, content: List[u8]) -> List[u8] {
+    var bytes = [u8(first), u8(128 + content.len()), 0, 0, 0, 0]
+    for byte in content {
+        bytes.push(byte)
+    }
+    return bytes
+}
+
+// What the server answers to exactly these bytes.
+fn raw(port: int, name: str, frames: List[List[u8]]) -> Result[Unit, net.Error] {
+    let connection = net.connect("localhost", port)?
+    connection.set_timeout(20000)
+    // The key and its answer are the example of the standard.
+    connection.write_text("GET /echo HTTP/1.1\r\nHost: a\r\nConnection: keep-alive, Upgrade\r\nUpgrade: WebSocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")?
+    var proof = ""
+    while true {
+        let line = connection.read_line()?.unwrap_or("")
+        if line == "" {
+            break
+        }
+        if line.starts_with("sec-websocket-accept: ") {
+            proof = line
+        }
+    }
+    if name == "proof" {
+        print(proof)
+    }
+    for bytes in frames {
+        connection.write(bytes)?
+    }
+    var all = List[u8]()
+    while true {
+        let more = connection.read()?
+        if more.len() == 0 {
+            break
+        }
+        for byte in more {
+            all.push(byte)
+        }
+    }
+    // The reason of an end is easier to read as text.
+    if all.len() > 4 and all[0] == 136 {
+        print("{name}: end {int(all[2]) * 256 + int(all[3])}, {all.len() - 4} bytes of reason")
+        return ok()
+    }
+    print("{name}: {all}")
+    return ok()
+}
+
+fn rules(port: int) -> Result[Unit, net.Error] {
+    let end = frame(136, [3, 232])
+    raw(port, "proof", [end.clone()])?
+    raw(port, "parts", [frame(1, [72]), frame(137, [1, 2]), frame(0, [105]), frame(138, [9]), frame(128, [33]), end.clone()])?
+    raw(port, "no code", [frame(136, List[u8]())])?
+    raw(port, "half a code", [frame(136, [3])])?
+    raw(port, "wrong code", [frame(136, [3, 237])])?
+    raw(port, "wrong reason", [frame(136, [3, 232, 255])])?
+    raw(port, "no mask", [[129, 1, 72]])?
+    raw(port, "extension", [frame(193, [72])])?
+    raw(port, "unknown kind", [frame(131, [72])])?
+    raw(port, "unknown end", [frame(139, [72])])?
+    raw(port, "long ping", [[137, 254, 0, 126, 0, 0, 0, 0]])?
+    raw(port, "ping in parts", [frame(9, [72])])?
+    raw(port, "part of nothing", [frame(128, [72])])?
+    raw(port, "message in message", [frame(1, [72]), frame(129, [72])])?
+    raw(port, "no text", [frame(129, [255])])?
+    raw(port, "huge", [[130, 255, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0]])?
+    raw(port, "endless", [[130, 255, 128, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0]])?
+    return ok()
+}
+
+fn upload(port: int) -> Result[Unit, net.Error] {
+    let address = "http://localhost:{port}/upload"
+    print(http.post(address).with_field("a", "1 &").with_file("b", "x\"y\r.txt", "text/plain", "hi\r\n".bytes()).with_field("c", "ä").with_file("d", "e", "image/png", List[u8]()).send()?.text())
+    print(http.post(address).with_field("a", "1").with_field("b", "2").send()?.text())
+    match http.post(address).with_file("a", "b", "text/plain\r\nx: y", List[u8]()).send() {
+        ok(_) => print("sent")
+        err(e) => print("{e}")
+    }
+    return ok()
+}
+
+fn main() {
+    let web = http.serve("localhost", 0, answer).expect("a free port")
+    client(web.port()).expect("the client works")
+    refusals(web.port()).expect("answers")
+    rules(web.port()).expect("answers")
+    upload(web.port()).expect("answers")
+    print("{json.object().with("a", json.Value.Int(1)).with("b", json.object()).with("a", json.Value.Null)}")
+    print("{answer(http.get("/echo")).status}")
+    // An open socket doesn't keep the server from stopping.
+    let open = http.get("ws://localhost:{web.port()}/silent").connect().expect("it is running")
+    web.stop()
+    web.wait()
+    match open.receive() {
+        ok(http.Message.End(_, _)) => print("ended")
+        ok(_) => print("a message")
+        err(_) => print("ended")
+    }
+}

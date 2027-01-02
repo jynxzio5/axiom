@@ -57,7 +57,7 @@ const INPUT = i32(-10)
 const OUTPUT = i32(-11)
 const ERRORS = i32(-12)
 const NO_HANDLE = u64(18446744073709551615)
-const FOREVER = u32(4294967295)
+pub const FOREVER = u32(4294967295)
 
 // ---- start and end
 
@@ -108,6 +108,24 @@ pub fn is_checking() -> bool {
     let name = "AXIOM_CHECK_MEMORY".to_c16()
     // The result is the room that the value needs.
     return unsafe GetEnvironmentVariableW(name.ptr(), 0, 0) != 0
+}
+
+// The number in the variable with which `axiom test` says what to run, or -1.
+pub fn test_number() -> int {
+    let name = "AXIOM_TEST".to_c16()
+    var digits = List[u16]()
+    for _ in 0..MOST_DIGITS {
+        digits.push(0)
+    }
+    let count = int(unsafe GetEnvironmentVariableW(name.ptr(), raw.row(digits).items, u32(digits.len())))
+    if count == 0 or count >= digits.len() {
+        return -1
+    }
+    var number = 0
+    for i in 0..count {
+        number = number * 10 + int(digits[i]) - 48
+    }
+    return number
 }
 
 // The function at this address, which fills memory with random bytes.
@@ -241,10 +259,10 @@ pub fn let_others_run() {
     unsafe SwitchToThread()
 }
 
-// Sleeps until the number at this address changes. May also return earlier.
-pub fn wait_while(address: u64, same: u32) {
+// Sleeps until the number at this address changes, or until the time is over. May also return earlier.
+pub fn wait_while(address: u64, same: u32, milliseconds: u32) {
     var number = same
-    unsafe WaitOnAddress(address, mut number, 4, FOREVER)
+    unsafe WaitOnAddress(address, mut number, 4, milliseconds)
 }
 
 // Wakes the thread that sleeps because of this number, which may already be gone.
@@ -279,6 +297,8 @@ fn is_console(handle: u64) -> bool {
 const PIPE = u32(3)
 const NAME = i32(2)
 const NAME_UNITS = 260
+// The room for the number of a test.
+const MOST_DIGITS = 12
 
 // Terminals such as the one of Git are pipes with a name like `\msys-1888ae32e00d56aa-pty0-to-master`.
 fn is_terminal_pipe(handle: u64) -> bool {

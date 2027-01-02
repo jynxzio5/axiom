@@ -1,0 +1,76 @@
+// Lists that are filled all at once, and numbers and texts in bytes.
+use std.bytes
+
+struct Point {
+    x: int
+    on: bool
+}
+
+fn make[T](count: int) -> List[T] {
+    return List[T].with_capacity(count)
+}
+
+fn main() {
+    var data = List[u8].zeroed(12)
+    print("{data.len()} {data}")
+    print("{List[float].zeroed(2)} {List[bool].zeroed(2)} {List[int].zeroed(0)} {List[int].zeroed(0) == List[int]()}")
+    let points = List[Point].zeroed(3)
+    print("{points.len()} {points[2].x} {points[2].on}")
+    let missing = List[Option[Ptr[u8]]].zeroed(2)
+    print("{missing[1] == none}")
+
+    var names = List[str].with_capacity(100)
+    print("{names.len()}")
+    for i in 0..3 {
+        names.push("name {i}")
+    }
+    print("{names}")
+    var more = make[str](0)
+    more.push("one")
+    print("{more}")
+
+    let source = [u8(1), 2, 3, 4, 5, 6]
+    data.copy_from(3, source, 1, 4)
+    print("{data}")
+    data.copy_from(12, source, 6, 0)
+    data.copy_from(0, source[4..6], 0, 2)
+    print("{data}")
+    var large = List[int].zeroed(4)
+    large.copy_from(1, [7, 8, 9], 0, 3)
+    print("{large}")
+
+    print("{data[0..2] == [5, 6]} {data[0..2] == [5, 7]} {data[0..2] == [5]} {data[3..7] == source[1..5]}")
+    print("{[1, 2, 3] == [1, 2, 3]} {[0.0] == [-0.0]} {[true] == [false]} {List[int]() == List[int]()}")
+    let nan = 0.0 / 0.0
+    print("{[nan] == [nan]}")
+
+    var b = List[u8].zeroed(16)
+    bytes.write_u16(mut b, 0, 0x1234)
+    bytes.write_u32(mut b, 3, 0xdeadbeef)
+    bytes.write_i32(mut b, 8, -2)
+    print("{b}")
+    print("{bytes.read_u16(b, 0)} {bytes.read_u32(b, 3)} {bytes.read_i32(b, 8)} {bytes.read_u32(b, 8)} {bytes.read_i16(b, 8)}")
+    bytes.write_u64(mut b, 8, 18446744073709551614)
+    print("{bytes.read_u64(b, 8)} {bytes.read_int(b, 8)}")
+    bytes.write_i16(mut b, 1, -300)
+    bytes.write_int(mut b, 3, -4)
+    print("{bytes.read_i16(b, 1)} {bytes.read_int(b, 3)}")
+    bytes.write_f32(mut b, 1, 1.5)
+    bytes.write_float(mut b, 7, 0.1)
+    print("{bytes.read_f32(b, 1)} {bytes.read_float(b, 7)}")
+
+    var t = List[u8].zeroed(20)
+    bytes.write_c(mut t, 2, "höhe")
+    print("{bytes.read_c(t, 2)} {bytes.read_c(t, 0) == ""} {bytes.read_c(t, 20) == ""}")
+    print("{t[2..9]}")
+    bytes.write_c16(mut t, 5, "a😀")
+    print("{bytes.read_c16(t, 5)} {t[5..13]}")
+    print("{bytes.read_c([65, 66, 255], 0)} {bytes.read_c16([65, 0, 66, 0, 67], 0)}")
+
+    // Sizes that grow after the first room is full.
+    var room = List[int].with_capacity(2)
+    for i in 0..100 {
+        room.push(i)
+    }
+    print("{room.len()} {room[99]}")
+}

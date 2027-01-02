@@ -1,0 +1,8 @@
+1: panic at arrays.ax:14:17: index 4 is outside the list, which has 4 items
+2: panic at arrays.ax:17:9: index -1 is outside the list, which has 4 items
+3: panic at arrays.ax:20:17: the range 3..5 doesn't fit into the list, which has 4 items
+4: panic at arrays.ax:23:17: the range 4..2 doesn't fit into the list, which has 4 items
+5: panic at arrays.ax:26:9: the range 2..5 doesn't fit into the list, which has 4 items
+6: panic at arrays.ax:29:9: the range 1..4 doesn't fit into the list, which has 3 items
+7: panic at arrays.ax:32:9: index 3 is outside the list, which has 3 items
+8: panic at arrays.ax:35:9: the result of `-` doesn't fit into u32

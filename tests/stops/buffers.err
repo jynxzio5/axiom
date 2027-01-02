@@ -1,0 +1,15 @@
+1: panic at buffers.ax:12:9: the range 5..9 doesn't fit into the list, which has 8 items
+2: panic at buffers.ax:15:17: the range -1..7 doesn't fit into the list, which has 8 items
+3: panic at buffers.ax:18:17: the result of `+` doesn't fit into int
+4: panic at buffers.ax:21:15: the range 9..9 doesn't fit into the list, which has 8 items
+5: panic at buffers.ax:24:9: the range 4..9 doesn't fit into the list, which has 8 items
+6: panic at buffers.ax:27:9: the range 1..9 doesn't fit into the list, which has 8 items
+7: panic at buffers.ax:30:9: the range 6..9 doesn't fit into the list, which has 8 items
+8: panic at buffers.ax:33:9: the range 1..4 doesn't fit into the list, which has 3 items
+9: panic at buffers.ax:36:9: the range 0..-1 doesn't fit into the list, which has 8 items
+10: panic at buffers.ax:39:17: the number of items is negative, or larger than any memory
+11: panic at buffers.ax:42:17: the number of items is negative, or larger than any memory
+12: panic at buffers.ax:45:16: the number of items is negative, or larger than any memory
+13: panic at buffers.ax:48:16: the number of items is negative, or larger than any memory
+14: panic at buffers.ax:51:17: the sum doesn't fit into an AtomicI64
+15: panic at buffers.ax:54:17: the range -1..1 doesn't fit into the list, which has 8 items

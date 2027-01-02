@@ -5,6 +5,8 @@
 // - C files in a program's `lib` folder become a library there, built with LLVM's own C compiler.
 // - `tests/stops/*.ax` get the numbers 1, 2, 3 ... as their argument until they end without a bug; every message must be
 //   in the `.err` file.
+// - `tests/memory/*.ax` measure how much memory they have and print what is too much, and at the end "done". They don't check
+//   their memory like the others, because then they wouldn't use it in the same way.
 // - Every folder in `examples/` must build and give the answers listed below.
 
 use setup
@@ -16,7 +18,7 @@ use std.thread
 // The exit code of a program that stopped because of a bug.
 pub const BUG = 101
 
-fn llvm_folder() -> str {
+pub fn llvm_folder() -> str {
     match env.variable("AXIOM_LLVM") {
         some(path) => return path.clone()
         none => {}
@@ -245,6 +247,22 @@ pub fn server(s: setup.Setup) -> List[str] {
     return ["the server answers {text}{answer.errors}"]
 }
 
+pub fn memory(s: setup.Setup) -> List[str] {
+    var problems = List[str]()
+    for path in programs(s, "memory") {
+        match build(s, path, "memory") {
+            err(messages) => problems.push("{path} isn't built\n{messages}")
+            ok(program) => {
+                let output = setup.finished(process.command(program, List[str]()))
+                if setup.same(output.text) != "done\n" or output.code != 0 {
+                    problems.push("{path} ends with {output.code}\n{output.text}{output.errors}")
+                }
+            }
+        }
+    }
+    return problems
+}
+
 // A program only contains what it uses, without the C library.
 pub fn sizes(s: setup.Setup) -> List[str] {
     var problems = List[str]()
@@ -261,6 +279,63 @@ pub fn sizes(s: setup.Setup) -> List[str] {
                     problems.push("{path} has {size} bytes")
                 }
             }
+        }
+    }
+    return problems
+}
+
+// `--output` puts an ordinary program anywhere, and it stays the same program.
+pub fn output(s: setup.Setup) -> List[str] {
+    let folder = s.folder("output")
+    let code = "use std.env\n\nfn main() {{\n    print(\"{{env.args()}}\")\n}}\n\ntest \"one\" {{\n    assert(1 == 1)\n}}\n"
+    setup.write("{folder}/main.ax", code)
+    setup.needed(fs.create_folder("{folder}/lib"))
+    setup.write("{folder}/lib/own.dll", "a library")
+    var problems = List[str]()
+    let built = s.axiom(folder, ["build", "--output", "dist/new/tool.exe", "main.ax"])
+    if built.code != 0 or not fs.exists("{folder}/dist/new/tool.exe") or fs.exists("{folder}/build/main.exe") {
+        return ["--output doesn't write the program to its place\n{built.errors}"]
+    }
+    if not fs.exists("{folder}/dist/new/own.dll") {
+        problems.push("the library of the program isn't next to it")
+    }
+    let usual = s.axiom(folder, ["build", "main.ax"])
+    if usual.code != 0 or fs.read_bytes("{folder}/build/main.exe").ok() != fs.read_bytes("{folder}/dist/new/tool.exe").ok() {
+        problems.push("--output changes the program\n{usual.errors}")
+    }
+    // A name alone is a file in this folder, not a command that Windows looks for.
+    let ran = s.axiom(folder, ["run", "--output", "where.exe", "main.ax", "a", "--output"])
+    if setup.same(ran.text) != "[a, --output]\n" or ran.code != 0 or not fs.exists("{folder}/where.exe") {
+        problems.push("axiom run --output ended with {ran.code}\n{ran.text}{ran.errors}")
+    }
+    for words in ["build --output main.ax main.ax", "build --output dist main.ax", "build --output new/ main.ax", "build main.ax --output", "test --output tool.exe main.ax"] {
+        let refused = s.axiom(folder, words.split(" "))
+        if refused.code != 2 or not refused.errors.contains("--output <file>") {
+            problems.push("axiom {words} ended with {refused.code}\n{refused.errors}")
+        }
+    }
+    if setup.read("{folder}/main.ax") != code or fs.exists("{folder}/new") {
+        problems.push("a wrong --output changes files")
+    }
+    return problems
+}
+
+// `axiom say.ax a b` does the same as `axiom run say.ax a b`, and other words aren't taken for a file.
+pub fn short_command(s: setup.Setup) -> List[str] {
+    let folder = s.folder("short_command")
+    setup.write("{folder}/say.ax", "use std.env\n\nfn main() {{\n    print(\"{{env.args()}}\")\n    env.exit(7)\n}}\n")
+    var problems = List[str]()
+    for words in [["run", "say.ax", "a", "--json"], ["say.ax", "a", "--json"]] {
+        let output = s.axiom(folder, words.clone())
+        if setup.same(output.text) != "[a, --json]\n" or output.code != 7 {
+            problems.push("axiom {words} ends with {output.code}\n{output.text}{output.errors}")
+        }
+    }
+    for word in ["say", "gone.ax"] {
+        let output = s.axiom(folder, [word.clone()])
+        let known = output.errors.contains("there is no command")
+        if output.code == 0 or known != (word == "say") {
+            problems.push("axiom {word} ends with {output.code}\n{output.text}{output.errors}")
         }
     }
     return problems

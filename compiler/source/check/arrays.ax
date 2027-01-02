@@ -1,0 +1,243 @@
+// Checks `Array[T, n]`, whose items lie directly in a variable or struct: its length, what it holds, and how one is made.
+
+use check.calls
+use check.checker
+use check.expressions
+use check.names
+use check.program
+use check.scope
+use check.sizes
+use check.types
+use check.whole
+use check.written
+use diagnostics.source
+use syntax.ast
+
+// More than this, counted in all arrays inside each other, doesn't belong on the stack.
+const MOST = 1048576
+// How deep constants may depend on each other. What goes on is a circle, which the constants report themselves.
+const DEEPEST = 50
+
+// The type behind `Array[u8, 16]`.
+pub fn resolve(mut c: checker.Checker, module: int, generics: List[types.Generic], tree: ast.Type, args: List[ast.Type]) -> int {
+    c.note(source.Span(file: tree.span.file, start: tree.span.start, end: tree.span.start + "Array".len()), names.Meaning.Builtin("Array"))
+    if args.len() != 2 {
+        let wrong = "`Array` takes the type of its items and their number, found {written.counted(args.len(), "type argument")}"
+        c.words("type-mismatch", tree.span, wrong, "write it like `Array[u8, 16]`, or use a `List` when the number can change")
+        return types.ERROR
+    }
+    let item = written.resolve(mut c, module, generics, args[0])
+    let count = length(mut c, module, generics, args[1])
+    if count == 0 or c.types.has_error(item) {
+        return types.ERROR
+    }
+    let ty = c.types.array(item, count)
+    if c.declared {
+        check(mut c, ty, args[0].span)
+    } else {
+        c.arrays.push(checker.WrittenArray(ty: ty, span: args[0].span))
+    }
+    return ty
+}
+
+// Reports arrays of what can't lie in one. The types of all fields have to be known by now.
+pub fn check(mut c: checker.Checker, ty: int, span: source.Span) {
+    let item = c.types.array_item(ty)
+    let shown = c.types.show(item)
+    if not c.types.is_copy(item) {
+        let wrong = "an `Array` holds only plain data: numbers, `bool`, pointers, and structs and enums of them"
+        c.words("type-mismatch", span, wrong, "use a `List[{shown}]` here")
+        return
+    }
+    if all_items(c, ty) > MOST {
+        let wrong = "this array has {all_items(c, ty)} items, which is too much for the stack"
+        c.words("type-mismatch", span, wrong, "use a `List[{shown}]`, and `List[{shown}].zeroed(count)` to create it")
+    }
+}
+
+fn all_items(c: checker.Checker, ty: int) -> int {
+    let item = c.types.array_item(ty)
+    if item == types.ANY {
+        return 1
+    }
+    return c.types.array_count(ty) * all_items(c, item).min(MOST + 1)
+}
+
+// The number of items that is written in a type, or 0 after a mistake.
+fn length(mut c: checker.Checker, module: int, generics: List[types.Generic], tree: ast.Type) -> int {
+    let text = c.text(tree.span).clone()
+    match tree.kind {
+        ast.TypeKind.Count(number) => return good_length(mut c, whole.of(number), tree.span)
+        ast.TypeKind.Named(path, args) => {
+            for generic in generics {
+                if args.len() == 0 and path.len() == 1 and path[0].text == generic.name {
+                    let fix = "write a number or a constant; a function for any length takes a `List[T]`, and is called with `array[0..array.len()]`"
+                    c.words("type-mismatch", tree.span, "the length of an array can't be a type parameter", fix)
+                    return 0
+                }
+            }
+            if args.len() == 0 {
+                let index = constant(mut c, module, path)
+                if index >= 0 {
+                    match number_in(c, c.constants[index].module, c.constants[index].tree, DEEPEST) {
+                        some(number) => return good_length(mut c, number, tree.span)
+                        none => {
+                            let fix = "write the number itself, or use a constant made of whole numbers and operators"
+                            c.words("constant", tree.span, "the value of `{text}` isn't known yet where types are put together", fix)
+                            return 0
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    if c.syntax_errors.len() == 0 {
+        c.words("type-mismatch", tree.span, "`{text}` is no length for an array", "write a number, such as `16`, or the name of a constant")
+    }
+    return 0
+}
+
+fn good_length(mut c: checker.Checker, number: whole.Whole, span: source.Span) -> int {
+    if number.negative or number.size == 0 {
+        c.words("type-mismatch", span, "an array has at least 1 item, not {number}", "write the number of items it should have, or use a `List`")
+        return 0
+    }
+    if number.size > u64(MOST) {
+        let wrong = "an array with {number} items is too much for the stack"
+        c.words("type-mismatch", span, wrong, "use a `List`, and `.zeroed(count)` on its type to create it, such as `List[u8].zeroed({number})`")
+        return 0
+    }
+    return number.to_int()
+}
+
+// The constant behind `NAME` or `module.NAME`, or -1.
+fn constant(mut c: checker.Checker, module: int, path: List[ast.Name]) -> int {
+    var found = Option[checker.Definition].none
+    if path.len() == 1 {
+        found = c.lookup(module, path[0].text)
+    } else if path.len() == 2 {
+        let target = c.module_used(module, path[0].text)
+        if target < 0 {
+            return -1
+        }
+        c.note(path[0].span, names.Meaning.Module(target))
+        found = c.lookup_in(module, target, path[1])
+    }
+    match found {
+        some(checker.Definition.Constant(index)) => {
+            c.note(path[path.len() - 1].span, names.Meaning.Constant(index))
+            return index
+        }
+        _ => return -1
+    }
+}
+
+// The whole number that a constant stands for. Types are put together before values are checked, so this reads the syntax
+// tree. `none` for everything that needs more than numbers, operators and other constants.
+fn number_in(c: checker.Checker, module: int, tree: ast.Expr, deepest: int) -> Option[whole.Whole] {
+    if deepest == 0 {
+        return none
+    }
+    match tree.kind {
+        ast.ExprKind.Int(number) => return some(whole.of(number))
+        ast.ExprKind.Negate(of) => return some(number_in(c, module, of[0], deepest)?.negated())
+        ast.ExprKind.Binary(op, sides) => {
+            let a = number_in(c, module, sides[0], deepest)?
+            let b = number_in(c, module, sides[1], deepest)?
+            return whole.calculate(op, a, b, types.INT)
+        }
+        ast.ExprKind.Name(word) => return number_of(c, c.lookup(module, word)?, deepest)
+        ast.ExprKind.Member(of, name) => {
+            match of[0].kind {
+                ast.ExprKind.Name(word) => {
+                    let target = c.module_used(module, word)
+                    if target < 0 {
+                        return none
+                    }
+                    let found = c.modules[target].names.get(name.text)
+                    match found {
+                        some(entry) => return number_of(c, entry.definition.clone(), deepest)
+                        none => return none
+                    }
+                }
+                _ => return none
+            }
+        }
+        _ => return none
+    }
+}
+
+fn number_of(c: checker.Checker, definition: checker.Definition, deepest: int) -> Option[whole.Whole] {
+    return match definition {
+        checker.Definition.Constant(index) => number_in(c, c.constants[index].module, c.constants[index].tree, deepest - 1)
+        _ => none
+    }
+}
+
+// `Array[u8, 16]()` or `Array[u8, 3]([1, 2, 3])`
+pub fn create(mut c: checker.Checker, mut f: scope.Scope, ty: int, args: List[ast.Arg], span: source.Span) -> program.Value {
+    let shown = c.written(f.module, ty)
+    if args.len() == 0 {
+        if not sizes.may_be_zero(mut c, ty) {
+            let item = c.written(f.module, c.types.array_item(ty))
+            c.words("type-mismatch", span, "bytes that are all 0 are no `{item}`", "write all items: `{shown}([a, b])`")
+        }
+        return program.leaf(program.ValueKind.List, ty, span)
+    }
+    if args.len() == 1 and args[0].name == none {
+        match args[0].value.kind {
+            ast.ExprKind.List(_) => return expressions.expect(mut c, mut f, args[0].value, ty)
+            _ => {}
+        }
+    }
+    let fix = "write all items in brackets, `{shown}([a, b])`, or fill `{shown}()` with `.copy_from(0, list, 0, list.len())`"
+    c.words("arguments", span, "an array is made from its items, or from nothing for zeros", fix)
+    return calls.skip(mut c, mut f, args, span)
+}
+
+// Whether a value is a place inside of a packed struct.
+pub fn is_loose(c: checker.Checker, value: program.Value) -> bool {
+    match value.kind {
+        program.ValueKind.Field(_) => {
+            let id = c.types.def(value.parts[0].ty)
+            return id >= 0 and c.types.defs[id].packed or is_loose(c, value.parts[0])
+        }
+        program.ValueKind.Index => return c.types.array_item(value.parts[0].ty) != types.ANY and is_loose(c, value.parts[0])
+        _ => return false
+    }
+}
+
+// Whether values of a type have to stand at an address that their size divides: all but single bytes.
+pub fn has_address_rules(c: checker.Checker, ty: int) -> bool {
+    if ty == types.BOOL or ty == types.I8 or ty == types.U8 {
+        return false
+    }
+    let item = c.types.array_item(ty)
+    if item != types.ANY {
+        return has_address_rules(c, item)
+    }
+    let id = c.types.def(ty)
+    if id < 0 or c.types.defs[id].is_enum {
+        return true
+    }
+    if c.types.defs[id].packed {
+        return false
+    }
+    for field in c.types.defs[id].fields {
+        if has_address_rules(c, field.ty) {
+            return true
+        }
+    }
+    return false
+}
+
+// Reports `Array()`.
+pub fn needs_arguments(mut c: checker.Checker, f: scope.Scope, span: source.Span, want: int) {
+    let wrong = "nothing here says what the `Array` holds and how much"
+    if c.types.array_item(want) != types.ANY {
+        c.change("type-mismatch", span, wrong, span, c.written(f.module, want))
+        return
+    }
+    c.words("type-mismatch", span, wrong, "write both, such as `Array[u8, 16]()`")
+}

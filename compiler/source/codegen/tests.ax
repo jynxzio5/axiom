@@ -1,0 +1,272 @@
+// What only a program with tests has: the start that runs one of them, `assert`, and values as they are written in Axiom.
+
+use check.program
+use check.types
+use codegen.expressions
+use codegen.generator
+use codegen.helpers
+use codegen.layout
+use codegen.maps
+use codegen.numbers
+use codegen.pools
+use codegen.writer
+use diagnostics.source
+use syntax.ast
+
+// The exit code of a test that came to its end. A test that calls `env.exit(0)` has not.
+pub const PASSED = 77
+
+// The body of the function that Windows starts: runs the test whose number the runtime finds.
+pub fn start(mut g: generator.Generator, tests: List[program.Test]) -> str {
+    g.declare("ax_test_number", "i64", "")
+    var cases = List[str]()
+    var blocks = List[str]()
+    for i in 0..tests.len() {
+        let symbol = g.instance(tests[i].function, List[int]())
+        cases.push("i64 {i}, label %test{i}")
+        blocks.push("test{i}:\n  call void {symbol}()\n  br label %end\n")
+    }
+    let end = "none:\n  ret i32 0\nend:\n  call void @ax_finish()\n  ret i32 {PASSED}\n"
+    return "  %number = call i64 @ax_test_number()\n  switch i64 %number, label %none [ {cases.join(" ")} ]\n{blocks.join("")}{end}"
+}
+
+// ---- `assert`
+
+pub fn check(mut g: generator.Generator, mut f: writer.Writer, value: program.Value) {
+    let condition = value.parts[0]
+    match condition.kind {
+        program.ValueKind.Binary(op) => {
+            if op.is_comparison() {
+                check_sides(mut g, mut f, op, condition, value.span)
+                return
+            }
+        }
+        _ => {}
+    }
+    let good = expressions.read(mut g, mut f, condition)
+    let failed = f.value("xor i1 {good}, true")
+    let after = f.stop_if(failed)
+    let found = f.slot(mut g, types.STR)
+    f.store_text(mut g, "false", found)
+    let expected = f.slot(mut g, types.STR)
+    f.store_text(mut g, "true", expected)
+    fail(mut g, mut f, "", found, expected, value.span)
+    f.go_on(after)
+}
+
+// `assert(found == expected)`
+fn check_sides(mut g: generator.Generator, mut f: writer.Writer, op: ast.BinaryOp, condition: program.Value, span: source.Span) {
+    let ty = f.ty(mut g, condition.parts[0].ty)
+    let a = expressions.read_fixed(mut g, mut f, condition.parts[0])
+    let b = expressions.read(mut g, mut f, condition.parts[1])
+    let good = expressions.compare(mut g, mut f, op, ty, a, b)
+    let failed = f.value("xor i1 {good}, true")
+    let after = f.stop_if(failed)
+    let found = text_of(mut g, mut f, ty, a)
+    let expected = text_of(mut g, mut f, ty, b)
+    let words = match op {
+        ast.BinaryOp.NotEqual => "anything but "
+        ast.BinaryOp.Less => "less than "
+        ast.BinaryOp.LessEqual => "at most "
+        ast.BinaryOp.Greater => "more than "
+        ast.BinaryOp.GreaterEqual => "at least "
+        _ => ""
+    }
+    fail(mut g, mut f, words, found, expected, span)
+    f.go_on(after)
+}
+
+fn text_of(mut g: generator.Generator, mut f: writer.Writer, ty: int, value: str) -> str {
+    let out = f.slot(mut g, types.STR)
+    f.store_empty(mut g, types.STR, out)
+    show(mut g, mut f, out, ty, value)
+    return out
+}
+
+fn fail(mut g: generator.Generator, mut f: writer.Writer, words: str, found: str, expected: str, span: source.Span) {
+    let place = f.place_of(mut g, span)
+    let text = g.files.files[span.file].text[span.start..span.end].lines()
+    var code = text[0].clone()
+    if text.len() > 1 {
+        code = "{code} ..."
+    }
+    let shown = g.message(code)
+    let before = g.message(words)
+    g.declare_with("ax_test_failed", "void", "ptr, ptr, ptr, ptr, ptr", "#1")
+    f.line("call void @ax_test_failed(ptr {shown}, ptr {before}, ptr {found}, ptr {expected}, ptr {place})")
+}
+
+// ---- values as they are written in Axiom
+
+// Adds a value to the text at `out`. Texts get quotes, and everything can be shown.
+pub fn show(mut g: generator.Generator, mut f: writer.Writer, out: str, ty: int, value: str) {
+    if ty == types.STR {
+        g.declare("ax_show_quoted", "void", "ptr, ptr")
+        f.line("call void @ax_show_quoted(ptr {out}, ptr {value})")
+    } else if types.is_number(ty) or ty == types.BOOL {
+        helpers.show(mut g, mut f, out, ty, value)
+    } else if ty == types.UNIT or ty == types.NEVER {
+        helpers.show_bytes(mut g, mut f, out, "Unit")
+    } else {
+        let helper = g.helper(generator.Helper.Tell, ty)
+        f.line("call void {helper}(ptr {out}, {g.handed(ty)} {value})")
+    }
+}
+
+fn show_at(mut g: generator.Generator, mut f: writer.Writer, ty: int, at: str) {
+    let value = f.load(mut g, ty, at)
+    show(mut g, mut f, "%p0", ty, value)
+}
+
+fn add(mut g: generator.Generator, mut f: writer.Writer, text: str) {
+    helpers.show_bytes(mut g, mut f, "%p0", text)
+}
+
+// The function that adds the value `%p1` of a type to the text at `%p0`.
+pub fn write(mut g: generator.Generator, mut f: writer.Writer, ty: int) {
+    let item = g.types.item_in(ty)
+    if item != types.ANY {
+        let all = expressions.items_of(mut g, mut f, ty, "%p1")
+        let size = g.size(item)
+        add(mut g, mut f, "[")
+        let shown = none_shown(mut f)
+        let counting = f.count("0", all.len)
+        separate(mut g, mut f, shown)
+        let at = f.item(all.at, counting.i, size)
+        show_at(mut g, mut f, item, at)
+        f.count_on(counting)
+        add(mut g, mut f, "]")
+        return
+    }
+    match g.types.kinds[ty].clone() {
+        types.Kind.Of(holder, inside) => write_holder(mut g, mut f, holder, inside)
+        types.Kind.Function(_) => add(mut g, mut f, "fn")
+        types.Kind.Named(id, _) => {
+            if g.types.is_map(ty) {
+                write_map(mut g, mut f, ty)
+            } else if g.types.defs[id].is_enum {
+                write_enum(mut g, mut f, ty, id)
+            } else {
+                add(mut g, mut f, "{g.types.defs[id].name}(")
+                let parts = g.parts_of(ty, 0)
+                for i in 0..parts.len() {
+                    var before = "{g.types.defs[id].fields[i].name}: "
+                    if i > 0 {
+                        before = ", {before}"
+                    }
+                    add(mut g, mut f, before)
+                    let at = f.part("%p1", parts[i])
+                    show_at(mut g, mut f, parts[i].ty, at)
+                }
+                add(mut g, mut f, ")")
+            }
+        }
+        _ => {}
+    }
+}
+
+fn write_holder(mut g: generator.Generator, mut f: writer.Writer, holder: types.Holder, item: int) {
+    match holder {
+        types.Holder.Ptr => {
+            add(mut g, mut f, "Ptr(")
+            let address = f.value("ptrtoint ptr %p1 to i64")
+            helpers.show(mut g, mut f, "%p0", types.U64, address)
+            add(mut g, mut f, ")")
+        }
+        types.Holder.Id => {
+            add(mut g, mut f, "Id(")
+            helpers.show(mut g, mut f, "%p0", types.U64, "%p1")
+            add(mut g, mut f, ")")
+        }
+        types.Holder.Pool => {
+            add(mut g, mut f, "Pool(")
+            let shown = none_shown(mut f)
+            let slots = pools.each(mut g, mut f, "%p1", item)
+            separate(mut g, mut f, shown)
+            show_at(mut g, mut f, item, slots.value)
+            pools.each_on(mut f, slots)
+            add(mut g, mut f, ")")
+        }
+        // Another thread may be changing it.
+        _ => add(mut g, mut f, "...")
+    }
+}
+
+fn write_map(mut g: generator.Generator, mut f: writer.Writer, ty: int) {
+    add(mut g, mut f, "Map(")
+    let places = maps.places(mut g, mut f, "%p1", ty)
+    let parts = g.parts_of(places.ty, maps.TAKEN)
+    let size = g.size(places.ty)
+    let items = f.load_pointer(places.at)
+    let len = f.load_i64(places.at, layout.LEN)
+    let shown = none_shown(mut f)
+    let counting = f.count("0", len)
+    let at = f.item(items, counting.i, size)
+    let entry = maps.entry(mut g, mut f, at, places.ty)
+    let after = f.when(entry.taken)
+    separate(mut g, mut f, shown)
+    let key = f.part(at, parts[0])
+    show_at(mut g, mut f, parts[0].ty, key)
+    add(mut g, mut f, ": ")
+    let value = f.part(at, parts[1])
+    show_at(mut g, mut f, parts[1].ty, value)
+    f.start(after)
+    f.count_on(counting)
+    add(mut g, mut f, ")")
+}
+
+fn write_enum(mut g: generator.Generator, mut f: writer.Writer, ty: int, id: int) {
+    if g.is_nullable(ty) {
+        let inside = g.types.inside_option(ty)
+        let there = f.value("icmp ne ptr %p1, null")
+        let after = f.when(there)
+        add(mut g, mut f, "some(")
+        show(mut g, mut f, "%p0", inside, "%p1")
+        add(mut g, mut f, ")")
+        f.end("ret void")
+        f.start(after)
+        add(mut g, mut f, "none")
+        return
+    }
+    let tag = f.value("load i32, ptr %p1")
+    var home = "{g.types.defs[id].name}."
+    if id == g.types.option or id == g.types.outcome {
+        home = ""
+    }
+    for i in 0..g.types.defs[id].variants.len() {
+        let here = f.value("icmp eq i32 {tag}, {i}")
+        let after = f.when(here)
+        add(mut g, mut f, "{home}{g.types.defs[id].variants[i].name}")
+        let parts = g.parts_of(ty, i)
+        for j in 0..parts.len() {
+            var before = "("
+            if j > 0 {
+                before = ", "
+            }
+            add(mut g, mut f, before)
+            let at = f.part("%p1", parts[j])
+            show_at(mut g, mut f, parts[j].ty, at)
+        }
+        if parts.len() > 0 {
+            add(mut g, mut f, ")")
+        }
+        f.start(after)
+    }
+}
+
+// The place where a loop remembers that it has shown something.
+fn none_shown(mut f: writer.Writer) -> str {
+    let shown = f.stack(1, 1)
+    f.line("store i8 0, ptr {shown}")
+    return shown
+}
+
+// Writes a `, ` in front of everything but the first.
+fn separate(mut g: generator.Generator, mut f: writer.Writer, shown: str) {
+    let before = f.value("load i8, ptr {shown}")
+    let later = f.value("icmp ne i8 {before}, 0")
+    let after = f.when(later)
+    add(mut g, mut f, ", ")
+    f.start(after)
+    f.line("store i8 1, ptr {shown}")
+}

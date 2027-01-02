@@ -358,12 +358,6 @@ error[syntax] broken.ax:106:20
 wrong: Axiom has no `a ? b : c`
 fix: use `match a { ... }` with a line for `true => b` and one for `false => c`
 
-error[syntax] broken.ax:108:9
-        .len()
-        ^
-wrong: a line break ends the statement, so a line can't start with `.`
-fix: delete 107:18-108:8
-
 error[syntax] broken.ax:109:17-109:18
     let value = if a { 1 } else { 2 }
                 ^^

@@ -1,0 +1,69 @@
+// Starts threads again and again, and then must not have more memory than after the first ones. What an ended thread leaves
+// has to reach the next one.
+
+use std.thread
+
+extern struct Memory {
+    size: u32
+    faults: u32
+    most: u64
+    now: u64
+    parts: u64
+    more_parts: u64
+    other_parts: u64
+    last_parts: u64
+    private: u64
+    most_private: u64
+}
+
+extern "kernel32" {
+    fn GetCurrentProcess() -> u64
+    fn K32GetProcessMemoryInfo(process: u64, mut memory: Memory, size: u32) -> i32
+}
+
+fn kilobytes() -> int {
+    var memory = Memory(size: 72, faults: 0, most: 0, now: 0, parts: 0, more_parts: 0, other_parts: 0, last_parts: 0, private: 0, most_private: 0)
+    if unsafe K32GetProcessMemoryInfo(unsafe GetCurrentProcess(), mut memory, 72) == 0 {
+        panic("Windows doesn't say how much memory there is")
+    }
+    return int(memory.private / 1024)
+}
+
+// The results are freed by another thread than the one that made them.
+fn texts() {
+    let made = thread.map([1, 2, 3, 4], fn(i: int) -> str { return "a text that needs memory {i}" })
+    if made.len() != 4 {
+        panic("there are {made.len()} texts")
+    }
+}
+
+fn numbers() {
+    thread.map([1, 2, 3, 4], fn(i: int) -> int { return i * i })
+}
+
+fn lists() {
+    let one = thread.start(fn() -> List[str] { return ["one".clone(), "more {1 + 1}"] })
+    one.wait()
+}
+
+fn check(name: str, work: fn()) {
+    for _ in 0..50 {
+        work()
+    }
+    let before = kilobytes()
+    for _ in 0..100 {
+        work()
+    }
+    let more = kilobytes() - before
+    // At most a few regions, if more threads than before ran at the same moment.
+    if more > 4096 {
+        print("{name}: {more} KB more")
+    }
+}
+
+fn main() {
+    check("texts", texts)
+    check("numbers", numbers)
+    check("lists", lists)
+    print("done")
+}

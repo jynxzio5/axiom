@@ -1,0 +1,37 @@
+// axiom build --freestanding --entry Start closure_copy.ax
+// A copy of a closure that reads variables would need memory, so it is a bug.
+extern "kernel32" {
+    fn GetStdHandle(number: i32) -> u64
+    fn WriteFile(file: u64, bytes: Ptr[u8], count: u32, mut written: u32, overlapped: u64) -> i32
+    fn ExitProcess(code: u32) -> Never
+}
+
+fn write(text: Ptr[u8]) {
+    var len = 0
+    while unsafe text.offset(len).read() != 0 {
+        len += 1
+    }
+    var written = u32(0)
+    unsafe WriteFile(unsafe GetStdHandle(-11), text, u32(len), mut written, 0)
+    unsafe WriteFile(unsafe GetStdHandle(-11), "\n".ptr(), 1, mut written, 0)
+}
+
+pub extern fn axiom_trap(message: Ptr[u8], place: Ptr[u8]) -> Never {
+    write(place)
+    write(message)
+    unsafe ExitProcess(101)
+}
+
+fn kept(work: fn(int) -> int) -> int {
+    let other = work.clone()
+    return other(1)
+}
+
+fn double(n: int) -> int {
+    return n * 2
+}
+
+pub extern fn Start() -> i32 {
+    let first = kept(double)
+    return i32(kept(fn(n: int) -> int { return n + first }))
+}

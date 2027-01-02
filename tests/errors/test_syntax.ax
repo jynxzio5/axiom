@@ -1,0 +1,23 @@
+pub test "public" {
+}
+
+test adds {
+    assert 1 + 1 == 2
+}
+
+test "" {
+}
+
+test "value {1}" {
+}
+
+test("call", fn() {
+})
+
+test {
+}
+
+fn main() {
+    test "inside" {
+    }
+}

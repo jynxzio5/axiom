@@ -5,6 +5,7 @@ use check.types
 use codegen.builtins
 use codegen.calls
 use codegen.cleanup
+use codegen.freestanding
 use codegen.generator
 use codegen.statements
 use codegen.writer
@@ -25,7 +26,7 @@ pub fn instance(mut g: generator.Generator, id: int, args: List[int], body: prog
 pub fn prepare(mut g: generator.Generator, mut f: writer.Writer, body: program.Body) {
     for local in body.locals {
         let ty = f.ty(mut g, local.ty)
-        f.places.push(writer.Place(at: "", flag: "", ty: ty, kind: local.kind, moved: local.moved))
+        f.places.push(writer.Place(at: "", flag: "", ty: ty, kind: local.kind, moved: local.moved, span: local.span))
     }
 }
 
@@ -33,6 +34,9 @@ pub fn prepare(mut g: generator.Generator, mut f: writer.Writer, body: program.B
 pub fn whole(mut g: generator.Generator, mut f: writer.Writer, symbol: str, params: List[generator.Param], block: List[program.Statement]) {
     for i in 0..params.len() {
         let value = "%p{i}"
+        let before = g.enter(f.places[i].span)
+        freestanding.refuses(mut g, params[i].ty)
+        g.here = before
         if params[i].mode == ast.Mode.Mut or not g.is_scalar(params[i].ty) {
             f.places[i].at = value
         } else {

@@ -37,7 +37,17 @@ pub fn read(mut p: parser.Parser) -> List[ast.Item] {
 fn read_item(mut p: parser.Parser) -> Result[ast.Item, parser.Failed] {
     let start = p.span()
     let public = p.accept(token.Kind.Pub)
+    let first = p.span()
     let kind = read_kind(mut p)?
+    match kind {
+        ast.ItemKind.Test(_) => {
+            if public {
+                let word = source.Span(file: start.file, start: start.start, end: first.start)
+                p.error(report.change("syntax", start, "nothing can use a test, so it is never `pub`", word, ""))
+            }
+        }
+        _ => {}
+    }
     let span = start.to(p.last_span())
     p.end_of_line("this declaration")?
     return ok(ast.Item(public: public, kind: kind, span: span))
@@ -59,16 +69,9 @@ fn read_kind(mut p: parser.Parser) -> Result[ast.ItemKind, parser.Failed] {
             return ok(ast.ItemKind.Use(ast.Use(path: path, alias: alias, span: start.to(p.last_span()))))
         }
         token.Kind.Const => {
-            p.advance()
-            let name = p.name("the constant")?
-            match written_type(mut p)? {
-                some(ty) => no_type_here(mut p, name, ty.span)
-                none => {}
-            }
-            p.expect(token.Kind.Equal, "before the constant's value")?
-            return ok(ast.ItemKind.Const(ast.Const(name: name, value: expressions.read(mut p)?)))
+            return ok(ast.ItemKind.Const(read_const(mut p, "constant")?))
         }
-        token.Kind.Struct => return read_struct(mut p, false)
+        token.Kind.Struct => return read_struct(mut p, false, false)
         token.Kind.Enum => return read_enum(mut p)
         token.Kind.Interface => {
             p.advance()
@@ -82,18 +85,86 @@ fn read_kind(mut p: parser.Parser) -> Result[ast.ItemKind, parser.Failed] {
         token.Kind.Let => return err(no_variable(mut p))
         token.Kind.Var => return err(no_variable(mut p))
         token.Kind.Name => {
+            // These are only words here, and names everywhere else.
+            if p.is_name("static") {
+                return ok(ast.ItemKind.Static(read_const(mut p, "static")?))
+            }
+            if p.is_name("packed") {
+                return read_packed(mut p)
+            }
+            if p.is_name("test") {
+                return read_test(mut p)
+            }
             if habits.foreign_item(mut p) {
                 return err(parser.Failed.Reported)
             }
         }
         _ => {}
     }
-    let fix = "move it into a function such as `fn main() {{ ... }}`; only `use`, `const`, `extern`, `struct`, `enum`, `interface` and `fn` stand outside"
+    let fix = "move it into a function such as `fn main() {{ ... }}`; only `use`, `const`, `static`, `extern`, `struct`, `enum`, `interface`, `fn` and `test` stand outside"
     return err(p.fail(report.words("syntax", p.span(), "{p.found()} can't stand outside a function", fix)))
 }
 
 fn no_variable(mut p: parser.Parser) -> parser.Failed {
-    return p.fail(report.words("syntax", p.span(), "a variable can't stand outside a function", "make it a `const`, or move it into a function"))
+    let fix = "make it a `const`, or move it into a function; a number or `bool` that every thread may change is `static NAME = AtomicI64(0)` or `AtomicBool(false)`"
+    return p.fail(report.words("syntax", p.span(), "a variable can't stand outside a function", fix))
+}
+
+// `NAME = value` after `const` or `static`, which is `what`.
+fn read_const(mut p: parser.Parser, what: str) -> Result[ast.Const, parser.Failed] {
+    p.advance()
+    if what == "static" and p.peek() == token.Kind.Mut {
+        let word = p.advance()
+        let wrong = "every static can change, so there is no `mut`"
+        p.error(report.change("syntax", word, wrong, source.Span(file: word.file, start: word.start, end: p.span().start), ""))
+    }
+    let name = p.name("the {what}")?
+    match written_type(mut p)? {
+        some(ty) => no_type_here(mut p, name, ty.span)
+        none => {}
+    }
+    p.expect(token.Kind.Equal, "before the {what}'s value")?
+    return ok(ast.Const(name: name, value: expressions.read(mut p)?))
+}
+
+// `test "name" { ... }`
+fn read_test(mut p: parser.Parser) -> Result[ast.ItemKind, parser.Failed] {
+    p.advance()
+    let span = p.span()
+    if p.peek() == token.Kind.Name and p.peek_at(1) == token.Kind.OpenBrace {
+        let name = p.word().clone()
+        p.error(report.change("syntax", span, "the name of a test stands in quotes", span, "\"{name}\""))
+        p.advance()
+        return ok(ast.ItemKind.Test(ast.Test(name: ast.Name(text: name, span: span), body: statements.block(mut p, "to start the test")?)))
+    }
+    let text = match p.content() {
+        token.Content.Text(parts) => plain_text(parts)
+        _ => none
+    }
+    if p.peek() != token.Kind.Text {
+        return err(p.fail(report.words("syntax", span, "a test needs a name in quotes, found {p.found()}", "write `test \"what should be true\" {{ ... }}`")))
+    }
+    p.advance()
+    var name = text.unwrap_or("").trim().clone()
+    if name == "" {
+        p.error(report.words("syntax", span, "the name of a test is a plain text", "write what should be true, such as `test \"an empty list has no largest item\" {{ ... }}`"))
+        name = "?"
+    }
+    return ok(ast.ItemKind.Test(ast.Test(name: ast.Name(text: name, span: span), body: statements.block(mut p, "to start the test")?)))
+}
+
+// `packed extern struct`
+fn read_packed(mut p: parser.Parser) -> Result[ast.ItemKind, parser.Failed] {
+    let word = p.advance()
+    if p.accept(token.Kind.Extern) and p.peek() == token.Kind.Struct {
+        return read_struct(mut p, true, true)
+    }
+    if p.peek() == token.Kind.Struct {
+        let wrong = "only an `extern struct` can be `packed`; Axiom lays out the others itself"
+        p.error(report.change("syntax", word, wrong, p.span().before(), "extern "))
+        return read_struct(mut p, true, true)
+    }
+    return err(p.fail(report.words("syntax", word, "`packed` stands only in front of an `extern struct`", "write `packed extern struct Name {{ ... }}`")))
 }
 
 // Everything after `builtin`. A function without a body is written in the runtime.
@@ -129,7 +200,7 @@ fn read_extern(mut p: parser.Parser, start: source.Span) -> Result[ast.ItemKind,
     match p.peek_at(1) {
         token.Kind.Struct => {
             p.advance()
-            return read_struct(mut p, true)
+            return read_struct(mut p, true, false)
         }
         token.Kind.Fn => {
             p.advance()
@@ -154,6 +225,12 @@ fn read_extern(mut p: parser.Parser, start: source.Span) -> Result[ast.ItemKind,
             }
         }
         _ => {
+            p.advance()
+            if p.is_name("packed") and p.peek_at(1) == token.Kind.Struct {
+                let words = start.to(p.advance())
+                p.error(report.change("syntax", words, "`packed` stands in front of `extern`", words, "packed extern"))
+                return read_struct(mut p, true, true)
+            }
             let wrong = "`extern` must be followed by a C library's name in quotes, `struct` or `fn`"
             return err(p.fail(report.words("syntax", start, wrong, "write `extern \"library\" {{ ... }}`, `extern struct` or `extern fn`")))
         }
@@ -222,12 +299,12 @@ fn read_method(mut p: parser.Parser, public: bool) -> Result[ast.Method, parser.
     return ok(ast.Method(public: public, function: function))
 }
 
-fn read_struct(mut p: parser.Parser, external: bool) -> Result[ast.ItemKind, parser.Failed] {
+fn read_struct(mut p: parser.Parser, external: bool, packed: bool) -> Result[ast.ItemKind, parser.Failed] {
     p.advance()
     let name = p.name("the struct")?
     let generics = functions.generics(mut p)?
     let interfaces = read_interfaces(mut p)?
-    var found = ast.Struct(name: name, external: external, generics: generics, interfaces: interfaces, fields: List[ast.Field](), methods: List[ast.Method]())
+    var found = ast.Struct(name: name, external: external, packed: packed, generics: generics, interfaces: interfaces, fields: List[ast.Field](), methods: List[ast.Method]())
     p.lines("to start the struct", mut found, read_field)?
     return ok(ast.ItemKind.Struct(found))
 }

@@ -3,10 +3,12 @@
 use check.types
 use codegen.calls
 use codegen.closures
+use codegen.expressions
 use codegen.generator
 use codegen.layout
 use codegen.maps
 use codegen.pools
+use codegen.tests
 use codegen.threads
 use codegen.writer
 use syntax.ast
@@ -65,6 +67,7 @@ pub fn copy(mut g: generator.Generator, mut f: writer.Writer, ty: int, value: st
         g.declare("ax_str_clone", "void", "ptr, ptr")
         f.line("call void @ax_str_clone(ptr {out}, ptr {value})")
     } else {
+        g.check_copied(ty)
         let helper = g.helper(generator.Helper.Copy, ty)
         f.line("call void {helper}(ptr {out}, ptr {value})")
     }
@@ -145,6 +148,7 @@ pub fn write(mut g: generator.Generator, helper: generator.Helper, ty: int, symb
         generator.Helper.Copy => [pointer, pointer]
         generator.Helper.Equal => [pointer, pointer]
         generator.Helper.Show => [pointer, generator.Param(mode: ast.Mode.Read, ty: ty)]
+        generator.Helper.Tell => [pointer, generator.Param(mode: ast.Mode.Read, ty: ty)]
         generator.Helper.Hash => [number, pointer]
     }
     match helper {
@@ -159,6 +163,7 @@ pub fn write(mut g: generator.Generator, helper: generator.Helper, ty: int, symb
         generator.Helper.Copy => write_copy(mut g, mut f, ty)
         generator.Helper.Equal => write_equal(mut g, mut f, ty)
         generator.Helper.Show => write_show(mut g, mut f, ty)
+        generator.Helper.Tell => tests.write(mut g, mut f, ty)
         generator.Helper.Hash => maps.write_hash(mut g, mut f, ty)
     }
     if helper == generator.Helper.Equal {
@@ -180,19 +185,19 @@ pub fn for_parts(mut g: generator.Generator, mut f: writer.Writer, helper: gener
                 }
             }
             generator.Helper.Copy => {
-                let from = f.offset("%p1", part.offset)
-                let to = f.offset("%p0", part.offset)
-                let value = f.load(g, part.ty, from)
+                let from = f.part("%p1", part)
+                let to = f.part("%p0", part)
+                let value = f.load(mut g, part.ty, from)
                 copy(mut g, mut f, part.ty, value, to)
             }
             generator.Helper.Equal => {
-                let a = f.offset("%p0", part.offset)
-                let b = f.offset("%p1", part.offset)
+                let a = f.part("%p0", part)
+                let b = f.part("%p1", part)
                 equal_at(mut g, mut f, part.ty, a, b)
             }
             generator.Helper.Hash => {
-                let at = f.offset("%p1", part.offset)
-                let value = f.load(g, part.ty, at)
+                let at = f.part("%p1", part)
+                let value = f.load(mut g, part.ty, at)
                 maps.hash_into(mut g, mut f, hash, part.ty, value)
             }
             _ => {}
@@ -238,12 +243,16 @@ fn write_free(mut g: generator.Generator, mut f: writer.Writer, ty: int) {
                 for_variants(mut g, mut f, generator.Helper.Free, ty, "%p0", "")
                 return
             }
-            // The method `free` of a type in the standard library runs before its fields are freed.
+            // The method `free` of a struct runs before its fields are freed.
             if g.types.has_free(id) {
                 match g.method(ty, "free") {
                     some(method) => {
-                        let place = g.message("the end of a value")
-                        f.line("call void {method.symbol}(ptr %p0, ptr {place})")
+                        if method.library {
+                            let place = g.message("the end of a value")
+                            f.line("call void {method.symbol}(ptr %p0, ptr {place})")
+                        } else {
+                            f.line("call void {method.symbol}(ptr %p0)")
+                        }
                     }
                     none => {}
                 }
@@ -339,8 +348,8 @@ pub fn differ_if(mut f: writer.Writer, condition: str) {
 }
 
 pub fn equal_at(mut g: generator.Generator, mut f: writer.Writer, ty: int, a: str, b: str) {
-    let x = f.load(g, ty, a)
-    let y = f.load(g, ty, b)
+    let x = f.load(mut g, ty, a)
+    let y = f.load(mut g, ty, b)
     let same = equal(mut g, mut f, ty, x, y)
     let different = f.value("xor i1 {same}, true")
     differ_if(mut f, different)
@@ -370,6 +379,7 @@ fn write_equal(mut g: generator.Generator, mut f: writer.Writer, ty: int) {
                 _ => equal_lists(mut g, mut f, item)
             }
         }
+        types.Kind.Array(item, _) => equal_items(mut g, mut f, item, "%p0", "%p1", "{g.types.array_count(ty)}")
         _ => {
             // The order in which keys were added doesn't matter, so the map compares itself.
             if g.types.is_map(ty) {
@@ -399,8 +409,21 @@ fn equal_lists(mut g: generator.Generator, mut f: writer.Writer, item: int) {
     differ_if(mut f, different)
     let x = f.load_pointer("%p0")
     let y = f.load_pointer("%p1")
+    equal_items(mut g, mut f, item, x, y, a)
+}
+
+fn equal_items(mut g: generator.Generator, mut f: writer.Writer, item: int, x: str, y: str, count: str) {
     let size = g.size(item)
-    let counting = f.count("0", a)
+    // Numbers that are equal have the same bytes. That isn't so for floats: 0.0 equals -0.0.
+    if g.is_scalar(item) and not types.is_float(item) {
+        let bytes = f.value("mul i64 {count}, {size}")
+        g.declare("memcmp", "i32", "ptr, ptr, i64")
+        let order = f.value("call i32 @memcmp(ptr {x}, ptr {y}, i64 {bytes})")
+        let other = f.value("icmp ne i32 {order}, 0")
+        differ_if(mut f, other)
+        return
+    }
+    let counting = f.count("0", count)
     let p = f.item(x, counting.i, size)
     let q = f.item(y, counting.i, size)
     equal_at(mut g, mut f, item, p, q)
@@ -408,19 +431,18 @@ fn equal_lists(mut g: generator.Generator, mut f: writer.Writer, item: int) {
 }
 
 fn write_show(mut g: generator.Generator, mut f: writer.Writer, ty: int) {
-    let item = g.types.item(ty)
+    let item = g.types.item_in(ty)
     if item != types.ANY {
         show_bytes(mut g, mut f, "%p0", "[")
-        let items = f.load_pointer("%p1")
-        let len = f.load_i64("%p1", layout.LEN)
+        let all = expressions.items_of(mut g, mut f, ty, "%p1")
         let size = g.size(item)
-        let counting = f.count("0", len)
+        let counting = f.count("0", all.len)
         let later = f.value("icmp ne i64 {counting.i}, 0")
         let after = f.when(later)
         show_bytes(mut g, mut f, "%p0", ", ")
         f.start(after)
-        let at = f.item(items, counting.i, size)
-        let value = f.load(g, item, at)
+        let at = f.item(all.at, counting.i, size)
+        let value = f.load(mut g, item, at)
         show(mut g, mut f, "%p0", item, value)
         f.count_on(counting)
         show_bytes(mut g, mut f, "%p0", "]")

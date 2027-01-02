@@ -1,5 +1,6 @@
 // What the checker knows about the whole program.
 
+use check.entry
 use check.hints
 use check.library
 use check.names
@@ -19,6 +20,7 @@ pub enum Definition {
     Interface(int)
     Function(int)
     Constant(int)
+    Static(int)
 }
 
 pub struct Declared {
@@ -57,6 +59,18 @@ pub struct Constant {
     pub running: bool
 }
 
+// An array type that is written at `span`.
+pub struct WrittenArray {
+    pub ty: int
+    pub span: source.Span
+}
+
+pub struct Static {
+    pub name: ast.Name
+    pub module: int
+    pub tree: ast.Expr
+}
+
 // A function body that still has to be checked, by its place in the syntax tree.
 pub struct Body {
     pub function: int
@@ -86,14 +100,21 @@ pub struct Checker {
     pub modules: List[Module]
     pub builtins: Map[str, Builtin]
     pub constants: List[Constant]
+    pub statics: List[Static]
     pub bodies: List[Body]
     // Whether the contents of all types are known.
     pub declared: bool
     pub keys: List[Key]
+    // The same for what arrays hold.
+    pub arrays: List[WrittenArray]
     // What every name stands for, when an editor asks for it.
     pub names: names.Names
     // This is the runtime and not a program: it starts nowhere, and may declare `builtin` functions.
     pub runtime: bool
+    // The program is built without the runtime.
+    pub freestanding: Option[entry.Freestanding]
+    // Only its tests run, so it needs no `main`.
+    pub testing: bool
 
     pub fn error(mut self, own message: report.Message) {
         self.errors.push(message)
@@ -298,9 +319,10 @@ pub struct Checker {
                 public.push(entry.key.clone())
             }
         }
-        var found = suggestions.closest(name.text, public)
+        // A variant with exactly this name is meant more likely than something that is only similar.
+        var found = self.owner_of_variant(target, name.text)
         if found == "" {
-            found = self.owner_of_variant(target, name.text)
+            found = suggestions.closest(name.text, public)
         }
         public.sort()
         self.unknown(name.span, wrong, found, "use one of its public names: {public.join(", ")}")
@@ -324,7 +346,7 @@ pub struct Checker {
 }
 
 pub fn new_checker(own files: source.Files, own texts: library.Library) -> Checker {
-    let empty = program.Program(modules: List[program.Module](), interfaces: List[program.Interface](), functions: List[program.Function](), closures: List[program.Closure](), main: -1)
+    let empty = program.Program(modules: List[program.Module](), interfaces: List[program.Interface](), functions: List[program.Function](), closures: List[program.Closure](), statics: List[program.Static](), tests: List[program.Test](), main: -1)
     return Checker(
         files: files,
         library: texts,
@@ -336,10 +358,14 @@ pub fn new_checker(own files: source.Files, own texts: library.Library) -> Check
         modules: List[Module](),
         builtins: Map[str, Builtin](),
         constants: List[Constant](),
+        statics: List[Static](),
         bodies: List[Body](),
         declared: false,
         keys: List[Key](),
+        arrays: List[WrittenArray](),
         names: names.no_names(),
         runtime: false,
+        freestanding: none,
+        testing: false,
     )
 }

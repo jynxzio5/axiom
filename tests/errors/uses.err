@@ -20,13 +20,13 @@ error[unknown-module] uses.ax:7:1-7:11
 use std.zzz
 ^^^^^^^^^^^
 wrong: the standard library has no module `zzz`
-fix: use one of these: std.env, std.fs, std.io, std.json, std.process, std.thread, std.unicode, std.http, std.net, std.ui
+fix: use one of these: std.bytes, std.env, std.fs, std.io, std.json, std.process, std.random, std.thread, std.time, std.unicode, std.http, std.net, std.ui
 
 error[unknown-module] uses.ax:8:1-8:15
 use std.net.tls
 ^^^^^^^^^^^^^^^
 wrong: the standard library has no module `net.tls`
-fix: use one of these: std.env, std.fs, std.io, std.json, std.process, std.thread, std.unicode, std.http, std.net, std.ui
+fix: use one of these: std.bytes, std.env, std.fs, std.io, std.json, std.process, std.random, std.thread, std.time, std.unicode, std.http, std.net, std.ui
 
 error[unknown-module] uses.ax:9:1-9:8
 use json

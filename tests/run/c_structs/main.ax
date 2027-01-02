@@ -24,7 +24,24 @@ extern struct Table {
     count: i32
 }
 
+packed extern struct Tight {
+    a: u8
+    b: u32
+    c: u16
+    d: u8
+}
+packed extern struct Long {
+    a: u8
+    b: float
+    c: Mixed
+}
+
 extern "native" {
+    fn tight(v: Tight) -> Tight
+    fn longer(v: Long) -> Long
+    fn change(mut v: Long)
+    fn sizes(which: i32) -> i32
+    fn place() -> u64
     fn one(v: One) -> One
     fn four(v: Four) -> Four
     fn eight(v: Eight, by: f32) -> Eight
@@ -75,4 +92,14 @@ fn main() {
     print(show(unsafe call(add, mut calls)))
     var table = Table(change: add, count: 3)
     print("{unsafe call_table(mut table, mut calls)} {calls}")
+    let small_one = unsafe tight(Tight(a: 1, b: 2, c: 3, d: 4))
+    print("{small_one.a} {small_one.b} {small_one.c} {small_one.d}")
+    var large_one = unsafe longer(Long(a: 1, b: 2.5, c: Mixed(a: 3, b: 4, c: 5.0)))
+    print("{large_one.a} {large_one.b} {show(large_one.c)}")
+    unsafe change(mut large_one)
+    print("{large_one.a} {large_one.b} {show(large_one.c)}")
+    unsafe fill(mut large_one.c, 4)
+    print("{large_one.a} {show(large_one.c)}")
+    print("{unsafe sizes(0)} {unsafe sizes(1)} {unsafe sizes(2)} {unsafe place()}")
+    print("{size_of[Tight]()} {size_of[Long]()} {size_of[Mixed]()} {offset_of[Long](c) + offset_of[Mixed](c)}")
 }

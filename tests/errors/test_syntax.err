@@ -1,0 +1,48 @@
+error[syntax] test_syntax.ax:1:1-1:3
+pub test "public" {
+^^^
+wrong: nothing can use a test, so it is never `pub`
+fix: delete 1:1-1:4
+
+error[syntax] test_syntax.ax:4:6-4:9
+test adds {
+     ^^^^
+wrong: the name of a test stands in quotes
+fix: replace 4:6-4:9 with `"adds"`
+
+error[syntax] test_syntax.ax:5:5-5:21
+    assert 1 + 1 == 2
+    ^^^^^^^^^^^^^^^^^
+wrong: the condition of `assert` stands in parentheses
+fix: replace 5:5-5:21 with `assert(1 + 1 == 2)`
+
+error[syntax] test_syntax.ax:8:6-8:7
+test "" {
+     ^^
+wrong: the name of a test is a plain text
+fix: write what should be true, such as `test "an empty list has no largest item" { ... }`
+
+error[syntax] test_syntax.ax:11:6-11:16
+test "value {1}" {
+     ^^^^^^^^^^^
+wrong: the name of a test is a plain text
+fix: write what should be true, such as `test "an empty list has no largest item" { ... }`
+
+error[syntax] test_syntax.ax:14:5
+test("call", fn() {
+    ^
+wrong: a test needs a name in quotes, found `(`
+fix: write `test "what should be true" { ... }`
+
+error[syntax] test_syntax.ax:17:6
+test {
+     ^
+wrong: a test needs a name in quotes, found `{`
+fix: write `test "what should be true" { ... }`
+
+error[syntax] test_syntax.ax:21:5-21:8
+    test "inside" {
+    ^^^^
+wrong: a test stands outside of functions
+fix: move it behind the `}` of this function
+

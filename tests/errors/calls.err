@@ -32,7 +32,7 @@ error[type-mismatch] calls.ax:70:5-70:13
     nothing()
     ^^^^^^^^^
 wrong: nothing here says what the type `T` of `nothing` is
-fix: give it an argument or a place that has a known type
+fix: write the types after the name: `nothing[int](...)`
 
 error[mut] calls.ax:71:12
     two(1, 2)
@@ -172,11 +172,11 @@ error[unknown-name] calls.ax:89:5-89:10
 wrong: there is no `thread` here
 fix: insert the line `use std.thread` at 1:1
 
-error[unknown-name] calls.ax:90:5-90:10
+error[test] calls.ax:90:5-90:16
     assert(true)
-    ^^^^^^
-wrong: there is no `assert` here
-fix: write `if not (condition) { panic("what is wrong") }`
+    ^^^^^^^^^^^^
+wrong: `assert` stands only in a `test`
+fix: write `if not (condition) { panic("what is wrong") }`; a function that helps tests returns what it finds, and the test has the `assert`
 
 error[unknown-name] calls.ax:91:5-91:9
     range(5)
@@ -236,13 +236,13 @@ error[unknown-name] calls.ax:101:10-101:13
     text.iter()
          ^^^^
 wrong: a `str` has no method `iter`
-fix: use one of its methods: len, contains, starts_with, ends_with, trim, to_upper, to_lower, replace, repeat, split, lines, chars, bytes, to_c, to_c16, find, parse_int, parse_float
+fix: use one of its methods: len, contains, starts_with, ends_with, trim, to_upper, to_lower, replace, repeat, split, lines, chars, bytes, to_c, to_c16, ptr, find, parse_int, parse_float
 
 error[unknown-name] calls.ax:102:10-102:15
     text.unwrap()
          ^^^^^^
 wrong: a `str` has no method `unwrap`
-fix: use one of its methods: len, contains, starts_with, ends_with, trim, to_upper, to_lower, replace, repeat, split, lines, chars, bytes, to_c, to_c16, find, parse_int, parse_float
+fix: use one of its methods: len, contains, starts_with, ends_with, trim, to_upper, to_lower, replace, repeat, split, lines, chars, bytes, to_c, to_c16, ptr, find, parse_int, parse_float
 
 error[unknown-name] calls.ax:103:10-103:15
     text.length()
@@ -254,7 +254,7 @@ error[unknown-name] calls.ax:104:7-104:10
     5.iter()
       ^^^^
 wrong: an `int` has no method `iter`
-fix: use one of its methods: abs, min, max, pow
+fix: use one of its methods: wrapping_add, wrapping_sub, wrapping_mul, abs, min, max, pow
 
 error[unknown-name] calls.ax:106:10-106:13
     list.iter()
@@ -499,6 +499,6 @@ fix: let it take over what it uses: insert `own ` at 159:18
 error[unsafe] calls.ax:160:5-160:23
     unsafe print("{1}")
     ^^^^^^^^^^^^^^^^^^^
-wrong: `unsafe` is only for calls to C and for reading or writing through a `Ptr`
+wrong: `unsafe` is only for calls to C and for the memory behind a `Ptr`
 fix: delete 160:5-160:11
 

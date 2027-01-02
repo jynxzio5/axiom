@@ -1,8 +1,10 @@
 // The `axiom` command.
 
-use codegen.emit
+use check.entry
 use command.build
 use command.inspect
+use command.options
+use command.testing
 use diagnostics.render
 use std.env
 use std.io
@@ -10,7 +12,7 @@ use std.process
 
 const VERSION = "0.1.0-alpha"
 
-const HELP = "The Axiom compiler (alpha)\n\n  axiom check <file.ax>             find mistakes\n  axiom build <file.ax>             write build/<file>.exe next to the program\n  axiom run <file.ax> [arguments]   build the program and start it\n\n  axiom source <std.module>         show a module of the standard library\n  axiom inspect <file.ax> [line:column]\n                                    for editors: messages, names and outline as JSON, or what\n                                    fits at the place. Files that are open in the editor come\n                                    through the standard input: for each one a line with the\n                                    path, a line with the number of bytes, and the text\n\n  --json                            write the messages as JSON, before the file name\n  --version                         show the version\n"
+const HELP = "The Axiom compiler (alpha)\n\n  axiom check <file.ax>             find mistakes\n  axiom build <file.ax>             write build/<file>.exe next to the program\n  axiom run <file.ax> [arguments]   build the program and start it\n  axiom <file.ax> [arguments]       the same, shorter\n  axiom test <file.ax>              run the tests in a program or module and in what it uses\n\n  axiom source <std.module>         show a module of the standard library\n  axiom inspect <file.ax> [line:column]\n                                    for editors: messages, names and outline as JSON, or what\n                                    fits at the place. Files that are open in the editor come\n                                    through the standard input: for each one a line with the\n                                    path, a line with the number of bytes, and the text\n\n  --json                            write the messages as JSON, before the file name\n  --output <file>                   for build and run: where the finished program is written\n  --freestanding                    for check, build and run: without Axiom's runtime, and only with\n                                    the libraries that the program names. Then there are also\n    --entry <function>              where the program starts, such as a `pub extern fn Start()`\n    --subsystem <console, windows or native>\n    --driver                        a driver for Windows, build/<file>.sys\n    --libpath <folder>              another folder with libraries\n    --lib <name>                    another library\n  --version                         show the version\n"
 
 const MISTAKE = 1
 const WRONG_USE = 2
@@ -30,6 +32,7 @@ fn main() {
         "check" => compile(args[0], rest)
         "build" => compile(args[0], rest)
         "run" => compile(args[0], rest)
+        "test" => run_tests(rest)
         "source" => show_source(rest)
         "runtime" => build_runtime(rest)
         "inspect" => answer_editor(rest)
@@ -37,7 +40,13 @@ fn main() {
         "--version" => print("axiom {VERSION}")
         "help" => io.write(HELP)
         "--help" => io.write(HELP)
-        _ => wrong_use("there is no command `{args[0]}`")
+        _ => {
+            // `axiom main.ax` is short for `axiom run main.ax`.
+            if not args[0].ends_with(".ax") {
+                wrong_use("there is no command `{args[0]}`")
+            }
+            compile("run", args)
+        }
     }
 }
 
@@ -52,23 +61,20 @@ fn stop(problem: str) -> Never {
 }
 
 fn compile(command: str, given: List[str]) {
-    var args = given.clone()
-    let json = args.len() > 0 and args[0] == "--json"
-    if json {
-        args.remove(0)
+    let read = match options.read(command, given) {
+        ok(found) => found.clone()
+        err(problem) => wrong_use(problem)
     }
-    if args.len() == 0 or command != "run" and args.len() > 1 {
-        wrong_use("write `axiom {command} <file.ax>`")
-    }
-    let file = args.remove(0)
+    let json = read.json
+    let file = read.file.clone()
     var program = ""
     if command == "check" {
-        match build.check(file) {
+        match build.check(file, read.freestanding) {
             ok(_) => {}
             err(problem) => tell(problem, json)
         }
     } else {
-        match build.build(file) {
+        match build.build(file, read.freestanding, read.output) {
             ok(path) => program = path.clone()
             err(problem) => tell(problem, json)
         }
@@ -77,10 +83,28 @@ fn compile(command: str, given: List[str]) {
         print("[]")
     }
     if command == "run" {
-        match process.command(program, args).run() {
+        match process.command(program, read.args.clone()).run() {
             ok(code) => env.exit(code)
             err(error) => stop("{error}")
         }
+    }
+}
+
+fn run_tests(given: List[str]) {
+    let read = match options.read("test", given) {
+        ok(found) => found.clone()
+        err(problem) => wrong_use(problem)
+    }
+    match build.build_tests(read.file) {
+        ok(built) => {
+            if read.json {
+                print("[]")
+            }
+            if not testing.run(built) {
+                env.exit(MISTAKE)
+            }
+        }
+        err(problem) => tell(problem, read.json)
     }
 }
 

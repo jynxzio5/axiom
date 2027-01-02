@@ -144,7 +144,7 @@ pub fn method(mut g: generator.Generator, mut f: writer.Writer, name: str, item_
 
 // Hands a value in memory to the caller: in a register, or copied to `out`.
 pub fn hand_over(mut g: generator.Generator, mut f: writer.Writer, ty: int, at: str, out: str) -> str {
-    let value = f.load(g, ty, at)
+    let value = f.load(mut g, ty, at)
     if out != "" and not g.is_scalar(ty) {
         f.store(mut g, ty, value, out)
     }

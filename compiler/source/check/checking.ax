@@ -9,6 +9,7 @@ use check.modules
 use check.ownership
 use check.program
 use check.statements
+use check.statics
 use diagnostics.report
 use diagnostics.source
 use syntax.ast
@@ -38,6 +39,7 @@ fn everything(mut c: checker.Checker, main: int, load: fn(str) -> Option[library
     }
     declarations.declare(mut c, trees)
     constants.check(mut c)
+    statics.check(mut c)
     statements.check_functions(mut c, trees)
     return trees
 }
@@ -54,10 +56,16 @@ fn finish(mut c: checker.Checker) {
     for message in ownership.check(mut c) {
         c.errors.push(message.clone())
     }
-    c.errors.sort_by(fn(message: report.Message) -> int { return message.span.end })
-    c.errors.sort_by(fn(message: report.Message) -> int { return message.span.start })
-    c.errors.sort_by(fn(message: report.Message) -> int { return message.span.file })
-    c.errors = without_repeats(c.errors)
+    c.errors = in_order(c.errors)
+}
+
+// The messages in the order of their places, each one once.
+pub fn in_order(messages: List[report.Message]) -> List[report.Message] {
+    var sorted = messages.clone()
+    sorted.sort_by(fn(message: report.Message) -> int { return message.span.end })
+    sorted.sort_by(fn(message: report.Message) -> int { return message.span.start })
+    sorted.sort_by(fn(message: report.Message) -> int { return message.span.file })
+    return without_repeats(sorted)
 }
 
 // Every mistake once. One change that solves several mistakes is reported once, at the first of them.

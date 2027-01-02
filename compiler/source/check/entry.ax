@@ -1,0 +1,204 @@
+// Finds where a program starts: at `fn main()`, or without the runtime at any function that C could call, too.
+
+use check.checker
+use check.program
+use check.suggestions
+use check.types
+use diagnostics.source
+use syntax.ast
+
+// How a program without the runtime is built, see `axiom build --freestanding`.
+pub struct Freestanding {
+    // `console`, `windows` or `native`.
+    pub subsystem: str
+    // The function it starts with, as the linker knows it.
+    pub entry: str
+    // It is part of Windows itself, such as the code for a device.
+    pub driver: bool
+    // What is linked besides the libraries that the program names, and where libraries are searched.
+    pub libraries: List[str]
+    pub folders: List[str]
+}
+
+pub const MAIN = "main"
+pub const DRIVER_ENTRY = "DriverEntry"
+// The function of a program without the runtime that gets the message about a bug.
+pub const TRAP = "axiom_trap"
+
+const TRAP_FORM = "pub extern fn axiom_trap(message: Ptr[u8], place: Ptr[u8]) -> Never"
+
+pub fn find(mut c: checker.Checker) {
+    if c.runtime {
+        return
+    }
+    match c.freestanding.clone() {
+        some(wanted) => {
+            check_exports(mut c)
+            check_trap(mut c)
+            find_entry(mut c, wanted)
+        }
+        none => {
+            if not find_main(mut c) and not c.testing {
+                no_main(mut c)
+            }
+        }
+    }
+}
+
+// Whether a program without the runtime is meant to start at this function.
+pub fn is_start(c: checker.Checker, name: str) -> bool {
+    return match c.freestanding {
+        some(wanted) => wanted.entry == name
+        none => false
+    }
+}
+
+// The functions that C knows by their names.
+pub fn is_export(p: program.Program, id: int) -> bool {
+    let f = p.functions[id]
+    return f.public and f.kind == program.FunctionKind.Callback and not p.modules[f.module].library
+}
+
+fn export_named(c: checker.Checker, name: str) -> int {
+    for id in 0..c.program.functions.len() {
+        if c.program.functions[id].name == name and is_export(c.program, id) {
+            return id
+        }
+    }
+    return -1
+}
+
+// Returns whether there is a `main`, which may have been reported.
+fn find_main(mut c: checker.Checker) -> bool {
+    match c.modules[checker.MAIN].names.get(MAIN) {
+        some(found) => {
+            match found.definition {
+                checker.Definition.Function(id) => {
+                    let span = found.span
+                    let f = c.program.functions[id]
+                    if f.params.len() > 0 or f.result != types.UNIT or f.generics.len() > 0 {
+                        let fix = "write it as `fn main()`; `env.args()` gives the command line, and `env.exit(code)` ends with an exit code"
+                        c.words("main", span, "`main` has no parameters and no result", fix)
+                    }
+                    c.program.main = id
+                    return true
+                }
+                _ => return false
+            }
+        }
+        none => return false
+    }
+}
+
+fn no_main(mut c: checker.Checker) {
+    if c.syntax_errors.len() > 0 {
+        return
+    }
+    let end = end_of_program(c)
+    let wrong = "the program has no `main` function to start with"
+    let exports = exports_of_main(c)
+    if exports.len() > 0 {
+        let name = exports[0]
+        c.words("main", end, wrong, "add `fn main() {{ }}`, or build a program without Axiom's runtime that starts at `{name}`: `axiom build --freestanding --entry {name} <file.ax>`")
+        return
+    }
+    c.change("main", end, wrong, end, "fn main() {{\n}}\n")
+}
+
+// The functions of the program's own file that C knows, apart from the one for bugs.
+fn exports_of_main(c: checker.Checker) -> List[str] {
+    var found = List[str]()
+    for id in 0..c.program.functions.len() {
+        let f = c.program.functions[id]
+        if f.module == checker.MAIN and f.name != TRAP and is_export(c.program, id) {
+            found.push(f.name.clone())
+        }
+    }
+    return found
+}
+
+fn end_of_program(c: checker.Checker) -> source.Span {
+    let size = c.files.files[0].text.len()
+    return source.Span(file: 0, start: size, end: size)
+}
+
+fn find_entry(mut c: checker.Checker, wanted: Freestanding) {
+    if export_named(c, wanted.entry) >= 0 or wanted.entry == MAIN and find_main(mut c) {
+        return
+    }
+    // It may come from a library that was named only for the linker.
+    if c.syntax_errors.len() > 0 or wanted.libraries.len() > 0 {
+        return
+    }
+    for id in 0..c.program.functions.len() {
+        let f = c.program.functions[id]
+        if f.name == wanted.entry and f.kind == program.FunctionKind.Callback {
+            c.words("main", f.span, "the linker can't see `{wanted.entry}`, where the program should start", "write `pub` in front of this `extern fn`")
+            return
+        }
+        if f.name == wanted.entry and not c.modules[f.module].library {
+            c.words("main", f.span, "the program can't start at `{wanted.entry}`, which has Axiom's calling rules", "declare it as `pub extern fn {wanted.entry}(...)`")
+            return
+        }
+    }
+    let end = end_of_program(c)
+    let wrong = "the program has no `{wanted.entry}` to start with"
+    let exports = exports_of_main(c)
+    if exports.len() > 0 {
+        var name = suggestions.closest(wanted.entry, exports)
+        if name == "" {
+            name = exports[0].clone()
+        }
+        c.words("main", end, wrong, "name the function where it starts: `--entry {name}`")
+        return
+    }
+    var text = "pub extern fn {wanted.entry}() -> i32 {{\n    return 0\n}}\n"
+    if wanted.driver {
+        text = "pub extern fn {wanted.entry}(driver: Ptr[u8], registry_path: Ptr[u8]) -> i32 {{\n    return 0\n}}\n"
+    } else if wanted.entry == MAIN {
+        text = "fn main() {{\n}}\n"
+    }
+    c.change("main", end, wrong, end, text)
+}
+
+// C has no modules, so a name can only be there once.
+fn check_exports(mut c: checker.Checker) {
+    var known = Map[str, int]()
+    for id in 0..c.program.functions.len() {
+        let f = c.program.functions[id]
+        if c.program.modules[f.module].library {
+            continue
+        }
+        let exported = is_export(c.program, id)
+        if not exported and not f.is_external() {
+            continue
+        }
+        match known.get(f.name) {
+            some(first) => {
+                // A C function may be declared in several modules.
+                if exported or is_export(c.program, first) {
+                    let span = c.program.functions[first].span
+                    let wrong = "C already knows a function `{f.name}`, the one at {c.files.files[span.file].path}:{c.files.start_of(span)}"
+                    c.words("duplicate-name", f.span, wrong, "give one of them another name, or remove its `pub`")
+                }
+            }
+            none => known.set(f.name.clone(), id)
+        }
+    }
+}
+
+fn check_trap(mut c: checker.Checker) {
+    let id = export_named(c, TRAP)
+    if id < 0 {
+        return
+    }
+    let f = c.program.functions[id]
+    var fits = f.params.len() == 2 and f.result == types.NEVER
+    for param in f.params {
+        fits = fits and param.mode == ast.Mode.Read and c.types.show(param.ty) == "Ptr[u8]"
+    }
+    if not fits {
+        let wrong = "`{TRAP}` gets the message about a bug and its place, and doesn't come back"
+        c.words("main", f.span, wrong, "declare it as `{TRAP_FORM}`")
+    }
+}

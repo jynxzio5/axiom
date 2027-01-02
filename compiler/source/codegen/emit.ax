@@ -1,14 +1,18 @@
 // Writes a whole program as LLVM IR, LLVM's own input language.
 
+use check.entry
 use check.program
 use check.types
 use codegen.c_calls
 use codegen.closures
+use codegen.freestanding
 use codegen.functions
 use codegen.generator
 use codegen.helpers
+use codegen.tests
 use codegen.units
 use codegen.without_c
+use diagnostics.report
 use diagnostics.source
 use std.fs
 
@@ -27,6 +31,8 @@ pub struct Written {
     pub libraries: List[str]
     // It has C code and therefore starts the C library.
     pub starts_c: bool
+    // Mistakes that only show once all types are known. Then the program isn't complete.
+    pub messages: List[report.Message]
 }
 
 // Only programs with C code start the C library. Code in the program's own `lib` folder may rely on it, too.
@@ -39,15 +45,21 @@ fn starts_c(libraries: List[str], own_libraries: str) -> bool {
     return false
 }
 
-// Writes a program without mistakes. `own_libraries` is the program's own `lib` folder.
-pub fn program_text(p: program.Program, known: types.Types, files: source.Files, own_libraries: str) -> Result[Written, str] {
+// Writes a program without mistakes. `own_libraries` is the program's own `lib` folder. With `testing` it starts one of
+// its tests instead of `main`.
+pub fn program_text(p: program.Program, known: types.Types, files: source.Files, own_libraries: str, testing: bool) -> Result[Written, str] {
     var g = generator.new_generator(p, known, files)
-    let main = g.instance(p.main, List[int]())
+    var body = ""
+    if testing {
+        body = tests.start(mut g, p.tests)
+    } else {
+        body = "  call void {g.instance(p.main, List[int]())}()\n  call void @ax_finish()\n  ret i32 0\n"
+    }
     g.declare("ax_start", "void", "")
     g.declare("ax_finish", "void", "")
     write_all(mut g, p)?
     var start = ""
-    if p.is_windowed() {
+    if p.is_windowed() and not testing {
         g.declare("ax_start_windowed", "void", "")
         start = "  call void @ax_start_windowed()\n"
     }
@@ -55,14 +67,38 @@ pub fn program_text(p: program.Program, known: types.Types, files: source.Files,
         g.declare("ax_choose_seed", "void", "")
         start = "{start}  call void @ax_choose_seed()\n"
     }
-    g.define("@main", "i32", "", "  call void @ax_start()\n{start}  call void {main}()\n  call void @ax_finish()\n  ret i32 0\n")
+    g.define("@main", "i32", "", "  call void @ax_start()\n{start}{body}")
     g.libraries.sort()
     let with_c = starts_c(g.libraries, own_libraries)
     var texts = units.split(g.parts, END)
     if not with_c {
         texts[0] = "{texts[0]}{without_c.text()}"
     }
-    return ok(Written(units: texts, libraries: g.libraries.clone(), starts_c: with_c))
+    return ok(Written(units: texts, libraries: g.libraries.clone(), starts_c: with_c, messages: g.messages.clone()))
+}
+
+// Writes a program that is built without the runtime.
+pub fn freestanding_text(p: program.Program, known: types.Types, files: source.Files, wanted: entry.Freestanding) -> Result[Written, str] {
+    var g = generator.new_generator(p, known, files)
+    g.freestanding = some(wanted.clone())
+    for id in 0..p.functions.len() {
+        if entry.is_export(p, id) {
+            g.export(id)
+        }
+    }
+    var main = ""
+    if p.main >= 0 {
+        main = g.instance(p.main, List[int]())
+    }
+    write_all(mut g, p)?
+    freestanding.write(mut g)
+    if p.main >= 0 {
+        g.define("@main", "i32", "", "  call void {main}()\n  ret i32 0\n")
+    }
+    g.libraries.sort()
+    var texts = units.split(g.parts, END)
+    texts.push("{units.SYSTEM}{freestanding.helpers(g)}")
+    return ok(Written(units: texts, libraries: g.libraries.clone(), starts_c: false, messages: g.messages.clone()))
 }
 
 // Writes the runtime, which belongs to every program.
@@ -92,10 +128,32 @@ fn write_all(mut g: generator.Generator, p: program.Program) -> Result[Unit, str
     return ok()
 }
 
+// A function of the library as a program writes it: `time.now` or `Map.set`.
+fn written_name(p: program.Program, id: int) -> str {
+    let name = p.functions[id].name
+    let module = p.modules[p.functions[id].module].name.split(".")
+    if name.contains(".") or module.len() < 2 {
+        return name.clone()
+    }
+    return "{module[module.len() - 1]}.{name}"
+}
+
 fn write(mut g: generator.Generator, p: program.Program, todo: generator.Todo) {
+    g.here = todo.span
+    g.by = todo.by.clone()
+    g.follows = false
     match todo.work {
         generator.Work.Instance(id, args) => {
             g.generic = args.len() > 0
+            if g.in_library(id) {
+                // The first function of the library is the one that the program names.
+                if g.by == "" {
+                    g.by = written_name(p, id)
+                }
+            } else {
+                g.by = ""
+                g.follows = true
+            }
             functions.instance(mut g, id, args, p.functions[id].body[0], todo.symbol)
         }
         generator.Work.Helper(helper, ty) => {
@@ -112,6 +170,8 @@ fn write(mut g: generator.Generator, p: program.Program, todo: generator.Todo) {
         }
         generator.Work.Closure(piece, number, args) => {
             g.generic = args.len() > 0
+            // A closure belongs to the function around it.
+            g.follows = piece == generator.Piece.Code and g.by == ""
             closures.write(mut g, piece, number, args, p.closures[number].body, todo.symbol)
         }
         generator.Work.Callback(id, args) => {

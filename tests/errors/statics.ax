@@ -1,0 +1,45 @@
+// Statics that are declared or used like variables.
+use parts.counters
+
+static A = 0
+static B = true
+static C = "x"
+static d = AtomicI64(1)
+static E = AtomicI64(1.5)
+static F = AtomicBool()
+static G = AtomicI64(counters.count())
+static mut H = AtomicI64(1)
+static I = List[int]()
+static A = AtomicI64(1)
+
+struct Holder {
+    flag: AtomicBool
+}
+
+struct AtomicI64 {
+}
+
+fn take(x: AtomicI64) {
+}
+
+fn main() {
+    A = 4
+    A += 4
+    A -= 1
+    B = false
+    let x = A
+    let y = A.clone()
+    A.load()
+    A.store(1)
+    A.fetch_add(1)
+    A.compare_exchange(1, 2)
+    A.increase()
+    A(3)
+    B.add(3)
+    A.add(true)
+    print("{A} {A == 1}")
+    print("{counters.HIDDEN.get()} {counters.MISSING.get()}")
+    counters.EVENTS += 1
+    let flag = AtomicBool(false)
+    let j = counters.EVENTS
+}

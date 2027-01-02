@@ -1,0 +1,15 @@
+pub fn of(text: str) -> List[str] {
+    return hidden(text)
+}
+
+fn hidden(text: str) -> List[str] {
+    var all = List[str]()
+    for word in text.split(" ") {
+        all.push(word.clone())
+    }
+    return all
+}
+
+test "a private function" {
+    assert(hidden("a b").len() == 2)
+}

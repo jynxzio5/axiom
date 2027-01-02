@@ -1,0 +1,26 @@
+// Copies of values with a `free` that only show when the types are filled in.
+use std.thread
+
+struct File {
+    handle: u64
+
+    fn free(self) {
+        print("closed")
+    }
+}
+
+fn twice[T](value: T) -> List[T] {
+    return [value.clone(), value.clone()]
+}
+
+fn around[T](value: T) -> int {
+    return twice(value).len()
+}
+
+fn main() {
+    let numbers = twice(1)
+    let file = File(handle: 1)
+    print("{twice([file]).len()} {numbers.len()} {around("a")}")
+    let shared = thread.Shared(File(handle: 2))
+    print("{shared.get().handle}")
+}

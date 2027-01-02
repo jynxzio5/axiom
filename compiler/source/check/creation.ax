@@ -1,9 +1,11 @@
 // Checks how values are created: structs, variants, lists and maps, and numbers from other numbers.
 
+use check.arrays
 use check.calls
 use check.checker
 use check.declarations
 use check.expressions
+use check.interfaces
 use check.lookup
 use check.mismatch
 use check.names
@@ -31,6 +33,10 @@ pub fn check(mut c: checker.Checker, mut f: scope.Scope, callee: ast.Expr, args:
     }
     match callee.kind {
         ast.ExprKind.Name(name) => {
+            if name == "Array" {
+                arrays.needs_arguments(mut c, f, callee.span, want)
+                return calls.skip(mut c, mut f, args, span)
+            }
             if types.holder(name) != none {
                 var text = "{name}[int]"
                 match c.types.kinds[want] {
@@ -45,6 +51,11 @@ pub fn check(mut c: checker.Checker, mut f: scope.Scope, callee: ast.Expr, args:
         _ => {}
     }
     let ty = lookup.written_type(mut c, f, callee)
+    if ty == types.ANY and c.text(callee.span).starts_with("Array[") {
+        let fix = "write `Array[u8, 16]()` with a number or the name of a constant; where only the program knows the number, use `List[u8].zeroed(count)`"
+        c.words("type-mismatch", callee.span, "the length of an array has to be known before the program runs", fix)
+        return calls.skip(mut c, mut f, args, span)
+    }
     if ty == types.ANY {
         let fix = "write a type with names and brackets, such as `List[List[int]]()`"
         c.words("type-mismatch", callee.span, "`{c.text(callee.span)}` is not a type", fix)
@@ -64,6 +75,9 @@ pub fn check(mut c: checker.Checker, mut f: scope.Scope, callee: ast.Expr, args:
     }
     if ty == types.ERROR {
         return calls.skip(mut c, mut f, args, span)
+    }
+    if c.types.array_item(ty) != types.ANY {
+        return arrays.create(mut c, mut f, ty, args, span)
     }
     let is_list = match c.types.kinds[ty] {
         types.Kind.Of(types.Holder.List, _) => true
@@ -352,6 +366,9 @@ fn check_missing(mut c: checker.Checker, f: scope.Scope, name: str, fields: List
 
 // `Enum.Variant`, with the arguments of a call when it is one.
 pub fn variant_of(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, name: ast.Name, args: List[ast.Arg], called: bool, want: int, span: source.Span) -> program.Value {
+    if is_builtin_type(c, f, of) {
+        return of_builtin(mut c, mut f, of, name, args, called, want, span)
+    }
     let found = lookup.type_name(mut c, f, of)
     let id = found.id
     if id < 0 {
@@ -385,6 +402,79 @@ pub fn variant_of(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, name
         return variant(mut c, mut f, found, i, args, want, span)
     }
     return variant_name(mut c, mut f, found, i, want, span)
+}
+
+// Whether an expression names a type like `List[u8]` or `Ptr`, whose functions the prelude declares.
+fn is_builtin_type(c: checker.Checker, f: scope.Scope, of: ast.Expr) -> bool {
+    return match of.kind {
+        ast.ExprKind.Index(inner, _) => is_builtin_type(c, f, inner[0])
+        ast.ExprKind.Name(word) => types.holder(word) != none and c.type_named(f.module, word) < 0
+        _ => false
+    }
+}
+
+// `List[u8].zeroed(4)` or `Ptr[u8].from_address(address)`.
+fn of_builtin(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, name: ast.Name, args: List[ast.Arg], called: bool, want: int, span: source.Span) -> program.Value {
+    let text = c.text(of.span).clone()
+    match of.kind {
+        ast.ExprKind.Name(word) => {
+            var example = "{word}[u8]"
+            let wanted = c.types.inside_option(want)
+            if c.types.item(want) != types.ANY {
+                example = c.written(f.module, want)
+            } else if wanted != types.ANY {
+                example = c.written(f.module, wanted)
+            }
+            if not example.starts_with("{word}[") {
+                example = "{word}[u8]"
+            }
+            c.change("type-mismatch", of.span, "nothing here says what the `{word}` holds", of.span, example)
+            return calls.skip(mut c, mut f, args, span)
+        }
+        _ => {}
+    }
+    let ty = lookup.written_type(mut c, f, of)
+    if ty == types.ANY or c.types.has_error(ty) {
+        if ty == types.ANY {
+            c.words("type-mismatch", of.span, "`{text}` is not a type", "write a type with names and brackets, such as `List[int]`")
+        }
+        return calls.skip(mut c, mut f, args, span)
+    }
+    var known = List[str]()
+    var id = -1
+    for method in interfaces.methods_of(c, ty, f.generics) {
+        if interfaces.is_of_type(c, method.function) {
+            if method.name == name.text {
+                id = method.function
+            }
+            known.push(method.name.clone())
+        } else if method.name == name.text {
+            let fix = "create a value first, such as `let x = {text}()`, and call `x.{name.text}(...)`"
+            c.words("self", name.span, "`{name.text}` belongs to a value and not to the type", fix)
+            return calls.skip(mut c, mut f, args, span)
+        }
+    }
+    if c.at_cursor(name.text) {
+        names.fit_of_type(mut c, ty)
+        return calls.skip(mut c, mut f, args, span)
+    }
+    if id < 0 {
+        let wrong = "`{text}` has nothing called `{name.text}`"
+        var fix = "call methods on a value of the type, not on the type itself"
+        if known.len() > 0 {
+            fix = "use one of these: {known.join(", ")}"
+        }
+        c.unknown(name.span, wrong, suggestions.closest(name.text, known), fix)
+        return calls.skip(mut c, mut f, args, span)
+    }
+    c.note(name.span, names.Meaning.Function(id))
+    if not called {
+        c.change("unknown-name", name.span, "`{name.text}` has to be called", name.span.after(), "()")
+        return c.failed(span)
+    }
+    let slots = interfaces.method_arguments(c, ty)
+    let target = calls.Target(function: id, slots: slots, receiver: List[program.Value](), span: span, name_span: name.span)
+    return calls.function(mut c, mut f, target, args, want)
 }
 
 // Whether the variants of an enum may carry a borrow out of a function with `from`: `some(x)`, `ok(x)` and `err(x)`.

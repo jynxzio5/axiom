@@ -26,18 +26,23 @@ pub fn load(mut c: checker.Checker, main: int, load_file: fn(str) -> Option[libr
                 words.push(part.text.clone())
             }
             let name = words.join(".")
-            if not known.contains(name) {
-                let is_library = c.modules[next].library
+            let is_library = c.modules[next].library
+            var key = name.clone()
+            // For a program the private modules of the library don't exist, also when the library itself has loaded them.
+            if not is_library and name.starts_with("std.") and not library.is_public(name[4..name.len()]) {
+                key = "{name} of a program"
+            }
+            if not known.contains(key) {
                 match load_module(mut c, name, used.span, is_library, load_file) {
                     some(text) => {
-                        known.set(name.clone(), trees.len())
+                        known.set(key.clone(), trees.len())
                         let file = c.files.add(text.path, text.text.clone())
                         trees.push(add_module(mut c, name, file, name.starts_with("std.")))
                     }
-                    none => known.set(name.clone(), -1)
+                    none => known.set(key.clone(), -1)
                 }
             }
-            let target = known[name]
+            let target = known[key]
             if target >= 0 {
                 add_use(mut c, next, used, name, target, same_ending(trees[next], used))
             }

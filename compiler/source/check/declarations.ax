@@ -1,6 +1,8 @@
 // Collects everything that stands outside functions.
 
+use check.arrays
 use check.checker
+use check.entry
 use check.interfaces
 use check.names
 use check.program
@@ -34,7 +36,10 @@ pub fn declare(mut c: checker.Checker, trees: List[List[ast.Item]]) {
     }
     check_interfaces(mut c)
     check_sizes(mut c)
-    find_main(mut c)
+    for array in c.arrays.clone() {
+        arrays.check(mut c, array.ty, array.span)
+    }
+    entry.find(mut c)
 }
 
 fn declare_name(mut c: checker.Checker, module: int, item: ast.Item) {
@@ -42,6 +47,7 @@ fn declare_name(mut c: checker.Checker, module: int, item: ast.Item) {
     match item.kind {
         ast.ItemKind.Struct(tree) => {
             let id = add_type(mut c, module, public, tree.name, tree.external, false)
+            c.types.defs[id].packed = tree.packed
             add_checked_name(mut c, module, tree.name, checker.Definition.Type(id), public)
         }
         ast.ItemKind.Enum(tree) => {
@@ -55,11 +61,20 @@ fn declare_name(mut c: checker.Checker, module: int, item: ast.Item) {
         }
         ast.ItemKind.Function(tree) => {
             let id = signatures.add_function(mut c, module, public, tree.name.text, tree.name.span)
-            add_checked_name(mut c, module, tree.name, checker.Definition.Function(id), public)
+            if tree.external and (public or entry.is_start(c, tree.name.text)) {
+                // C decides on this name.
+                add_name(mut c, module, tree.name, checker.Definition.Function(id), public)
+            } else {
+                add_checked_name(mut c, module, tree.name, checker.Definition.Function(id), public)
+            }
         }
         ast.ItemKind.Const(tree) => {
             c.constants.push(checker.Constant(module: module, name: tree.name.text.clone(), tree: tree.value.clone(), value: List[program.Value](), running: false))
             add_checked_name(mut c, module, tree.name, checker.Definition.Constant(c.constants.len() - 1), public)
+        }
+        ast.ItemKind.Static(tree) => {
+            c.statics.push(checker.Static(name: tree.name.clone(), module: module, tree: tree.value.clone()))
+            add_checked_name(mut c, module, tree.name, checker.Definition.Static(c.statics.len() - 1), public)
         }
         ast.ItemKind.Extern(block) => {
             for f in block.functions {
@@ -68,7 +83,33 @@ fn declare_name(mut c: checker.Checker, module: int, item: ast.Item) {
             }
         }
         ast.ItemKind.Use(_) => {}
+        ast.ItemKind.Test(_) => {}
         ast.ItemKind.Builtin(_) => {}
+    }
+}
+
+// The function of a test with this name, or -1.
+fn test_named(c: checker.Checker, module: int, name: str) -> int {
+    for test in c.program.tests {
+        // The parser gives `?` to tests whose name it has reported.
+        if test.name == name and name != "?" and c.program.functions[test.function].module == module {
+            return test.function
+        }
+    }
+    return -1
+}
+
+// A test is a function that nothing can call.
+fn declare_test(mut c: checker.Checker, module: int, at: int, tree: ast.Test) {
+    let same = test_named(c, module, tree.name.text)
+    if same >= 0 {
+        let wrong = "the test at {c.files.start_of(c.program.functions[same].span)} has the same name"
+        c.words("duplicate-name", tree.name.span, wrong, "say in the name what is different here")
+    }
+    let id = signatures.add_function(mut c, module, false, "test {c.program.functions.len()}", tree.name.span)
+    c.bodies.push(checker.Body(function: id, module: module, item: at, method: 0))
+    if not c.modules[module].library {
+        c.program.tests.push(program.Test(name: tree.name.text.clone(), function: id))
     }
 }
 
@@ -84,6 +125,11 @@ fn add_checked_name(mut c: checker.Checker, module: int, name: ast.Name, definit
             checker.Definition.Constant(_) => {
                 if small {
                     c.change("naming", name.span, "a constant's name is written in capitals", name.span, name.text.to_upper())
+                }
+            }
+            checker.Definition.Static(_) => {
+                if small {
+                    c.change("naming", name.span, "a static's name is written in capitals", name.span, name.text.to_upper())
                 }
             }
             checker.Definition.Function(_) => {
@@ -107,7 +153,7 @@ pub fn is_small(name: str) -> bool {
 }
 
 fn add_name(mut c: checker.Checker, module: int, name: ast.Name, definition: checker.Definition, public: bool) {
-    var taken = types.is_builtin(name.text)
+    var taken = types.is_builtin(name.text) or types.is_atomic(types.basic(name.text))
     if module != checker.PRELUDE {
         match c.modules[checker.PRELUDE].names.get(name.text) {
             some(found) => taken = taken or found.public
@@ -139,6 +185,7 @@ fn add_type(mut c: checker.Checker, module: int, public: bool, name: ast.Name, e
         public: public,
         span: name.span,
         external: external,
+        packed: false,
         generics: List[types.Generic](),
         interfaces: List[types.Supported](),
         is_enum: is_enum,
@@ -256,8 +303,10 @@ fn declare_contents(mut c: checker.Checker, module: int, at: int, item: ast.Item
             }
         }
         ast.ItemKind.Builtin(tree) => declare_builtin(mut c, module, at, tree)
+        ast.ItemKind.Test(tree) => declare_test(mut c, module, at, tree)
         ast.ItemKind.Use(_) => {}
         ast.ItemKind.Const(_) => {}
+        ast.ItemKind.Static(_) => {}
     }
 }
 
@@ -335,6 +384,11 @@ fn declare_builtin(mut c: checker.Checker, module: int, at: int, tree: ast.Built
             ty = c.types.of(holder, item)
         }
         none => {}
+    }
+    if name == "Array" {
+        let item = c.types.add(types.Kind.Param(0, "T"))
+        let count = c.types.add(types.Kind.Param(1, "N"))
+        ty = c.types.add(types.Kind.Array(item, count))
     }
     var found = List[int]()
     for bound in tree.interfaces {
@@ -443,6 +497,10 @@ fn endless_part(c: checker.Checker, id: int) -> Option[source.Span] {
 }
 
 fn contains(c: checker.Checker, ty: int, target: int, mut seen: List[int]) -> bool {
+    let item = c.types.array_item(ty)
+    if item != types.ANY {
+        return contains(c, item, target, mut seen)
+    }
     let id = c.types.def(ty)
     if id < 0 {
         return false
@@ -476,32 +534,6 @@ fn contains(c: checker.Checker, ty: int, target: int, mut seen: List[int]) -> bo
         }
     }
     return false
-}
-
-fn find_main(mut c: checker.Checker) {
-    match c.modules[checker.MAIN].names.get("main") {
-        some(found) => {
-            match found.definition {
-                checker.Definition.Function(id) => {
-                    let span = found.span
-                    let f = c.program.functions[id]
-                    if f.params.len() > 0 or f.result != types.UNIT or f.generics.len() > 0 {
-                        let fix = "write it as `fn main()`; `env.args()` gives the command line, and `env.exit(code)` ends with an exit code"
-                        c.words("main", span, "`main` has no parameters and no result", fix)
-                    }
-                    c.program.main = id
-                    return
-                }
-                _ => {}
-            }
-        }
-        none => {}
-    }
-    if c.syntax_errors.len() == 0 and not c.runtime {
-        let size = c.files.files[0].text.len()
-        let end = source.Span(file: 0, start: size, end: size)
-        c.change("main", end, "the program has no `main` function to start with", end, "fn main() {{\n}}\n")
-    }
 }
 
 // `my_type` as `MyType`

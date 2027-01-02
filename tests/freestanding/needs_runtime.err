@@ -1,0 +1,84 @@
+error[freestanding] needs_runtime.ax:11:12-11:33
+    return [a.clone(), a.clone()]
+           ^^^^^^^^^^^^^^^^^^^^^^
+wrong: this needs memory from the heap, which a freestanding program doesn't have
+fix: use an `Array[T, n]`, or memory from a function of the system in a struct with `fn free(self)`
+
+error[freestanding] needs_runtime.ax:15:16-15:21
+    let list = [1, 2]
+               ^^^^^^
+wrong: this needs memory from the heap, which a freestanding program doesn't have
+fix: use an `Array[T, n]`, or memory from a function of the system in a struct with `fn free(self)`
+
+error[freestanding] needs_runtime.ax:16:5-16:14
+    print("x")
+    ^^^^^^^^^^
+wrong: this needs Axiom's runtime, which a freestanding program doesn't have
+fix: call a function of the system that writes the text, and give it `text.ptr()` and `text.len()`
+
+error[freestanding] needs_runtime.ax:17:16-17:30
+    let text = "a{list.len()}"
+               ^^^^^^^^^^^^^^^
+wrong: this needs memory from the heap, which a freestanding program doesn't have
+fix: use an `Array[T, n]`, or memory from a function of the system in a struct with `fn free(self)`
+
+error[freestanding] needs_runtime.ax:19:5-19:18
+    seen.set(1, 2)
+    ^^^^^^^^^^^^^^
+wrong: `Map.set` needs memory from the heap, which a freestanding program doesn't have
+fix: use an `Array[T, n]`, or memory from a function of the system in a struct with `fn free(self)`
+
+error[freestanding] needs_runtime.ax:20:13-20:22
+    let n = time.now()
+            ^^^^^^^^^^
+wrong: `time.now` needs the library `kernel32`, which a freestanding program only has when it asks for it
+fix: call the functions of the system directly, or build with `--lib kernel32`
+
+error[freestanding] needs_runtime.ax:21:20-21:25
+    let q = unsafe abs(3)
+                   ^^^^^^
+wrong: a freestanding program has no C library, where `abs` would come from
+fix: name the library that has it, such as `extern "ucrt"`, or write the function in Axiom
+
+error[freestanding] needs_runtime.ax:23:13-23:19
+    let y = x.sin() % 2.0
+            ^^^^^^^
+wrong: `sin` for numbers with a fraction comes from the C library, which a freestanding program doesn't have
+fix: use whole numbers, or build with `--lib` and a library that has it, such as `ucrt`
+
+error[freestanding] needs_runtime.ax:23:13-23:25
+    let y = x.sin() % 2.0
+            ^^^^^^^^^^^^^
+wrong: `%` for numbers with a fraction comes from the C library, which a freestanding program doesn't have
+fix: use whole numbers, or build with `--lib` and a library that has it, such as `ucrt`
+
+error[freestanding] needs_runtime.ax:25:13-25:40
+    let f = own fn() -> int { return n }
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: this needs memory from the heap, which a freestanding program doesn't have
+fix: use an `Array[T, n]`, or memory from a function of the system in a struct with `fn free(self)`
+
+error[freestanding] needs_runtime.ax:26:16-26:26
+    let part = "abc"[0..2]
+               ^^^^^^^^^^^
+wrong: this needs memory for a text, which a freestanding program doesn't have
+fix: only look at texts: `==`, `text.len()` and `text.ptr()` need no memory
+
+error[freestanding] needs_runtime.ax:28:13-28:29
+    let r = fs.read_text("x").expect("no file")
+            ^^^^^^^^^^^^^^^^^
+wrong: `fs.read_text` needs memory for a text, which a freestanding program doesn't have
+fix: only look at texts: `==`, `text.len()` and `text.ptr()` need no memory
+
+error[freestanding] needs_runtime.ax:28:13-28:47
+    let r = fs.read_text("x").expect("no file")
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: `Result.expect` needs memory from the heap, which a freestanding program doesn't have
+fix: use an `Array[T, n]`, or memory from a function of the system in a struct with `fn free(self)`
+
+error[freestanding] needs_runtime.ax:29:16-29:27
+    let even = "ab".bytes()
+               ^^^^^^^^^^^^
+wrong: this needs memory for a text, which a freestanding program doesn't have
+fix: only look at texts: `==`, `text.len()` and `text.ptr()` need no memory
+

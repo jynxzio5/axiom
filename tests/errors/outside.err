@@ -2,25 +2,25 @@ error[syntax] outside.ax:2:1-2:3
 let count = 5
 ^^^
 wrong: a variable can't stand outside a function
-fix: make it a `const`, or move it into a function
+fix: make it a `const`, or move it into a function; a number or `bool` that every thread may change is `static NAME = AtomicI64(0)` or `AtomicBool(false)`
 
 error[syntax] outside.ax:3:1-3:3
 var other = 6
 ^^^
 wrong: a variable can't stand outside a function
-fix: make it a `const`, or move it into a function
+fix: make it a `const`, or move it into a function; a number or `bool` that every thread may change is `static NAME = AtomicI64(0)` or `AtomicBool(false)`
 
 error[syntax] outside.ax:5:1-5:5
 print("hello")
 ^^^^^
 wrong: `print` can't stand outside a function
-fix: move it into a function such as `fn main() { ... }`; only `use`, `const`, `extern`, `struct`, `enum`, `interface` and `fn` stand outside
+fix: move it into a function such as `fn main() { ... }`; only `use`, `const`, `static`, `extern`, `struct`, `enum`, `interface`, `fn` and `test` stand outside
 
 error[syntax] outside.ax:7:1-7:7
 builtin Thing {
 ^^^^^^^
 wrong: `builtin` can't stand outside a function
-fix: move it into a function such as `fn main() { ... }`; only `use`, `const`, `extern`, `struct`, `enum`, `interface` and `fn` stand outside
+fix: move it into a function such as `fn main() { ... }`; only `use`, `const`, `static`, `extern`, `struct`, `enum`, `interface`, `fn` and `test` stand outside
 
 error[syntax] outside.ax:20:4
 fn [](a: int) {
@@ -50,5 +50,5 @@ error[syntax] outside.ax:31:4
 pub
    ^
 wrong: the end of the line can't stand outside a function
-fix: move it into a function such as `fn main() { ... }`; only `use`, `const`, `extern`, `struct`, `enum`, `interface` and `fn` stand outside
+fix: move it into a function such as `fn main() { ... }`; only `use`, `const`, `static`, `extern`, `struct`, `enum`, `interface`, `fn` and `test` stand outside
 

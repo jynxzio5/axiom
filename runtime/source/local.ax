@@ -9,6 +9,8 @@ pub struct Local {
     // Memory that was never used, and how much of it is left.
     pub fresh: u64
     pub left: u64
+    // How much Windows gave this thread the last time.
+    pub region: u64
     // 1 for the thread in which `main` runs.
     pub number: u32
     // Started by the program. Threads that C started aren't counted among the running ones.
@@ -17,6 +19,8 @@ pub struct Local {
     pub spreading: bool
     // Reporting a bug.
     pub stopping: bool
+    // Waits only for a certain time, so it goes on even if nobody wakes it.
+    pub timed: bool
     // 0 while the thread sleeps. The others say what it waits for, and which thread started to wait next; see `threads.ax`.
     pub woken: u32
     pub address: u64

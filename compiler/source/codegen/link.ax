@@ -1,5 +1,6 @@
 // Joins the object files with the runtime and the C libraries into an `.exe`, with LLVM's linker.
 
+use check.entry
 use codegen.emit
 use codegen.llvm
 use std.process
@@ -13,10 +14,14 @@ pub struct Input {
     pub libraries: List[str]
     // The program's own `lib` folder, searched before the system's.
     pub own_libraries: str
+    // The libraries for Windows that came with the compiler; empty if Microsoft's are used.
+    pub windows: str
     // See `emit.Written`.
     pub starts_c: bool
     // Without a console.
     pub windowed: bool
+    // Without the runtime.
+    pub freestanding: Option[entry.Freestanding]
 }
 
 // What the runtime needs from Windows.
@@ -24,10 +29,60 @@ const SYSTEM = "kernel32.lib user32.lib synchronization.lib"
 // Small helpers from Microsoft's compiler: copying memory, `sin`, and making room on the stack. They work without the C
 // library being started, see `without_c.ax`.
 const HELPERS = "/defaultlib:libcmt /defaultlib:libvcruntime /defaultlib:libucrt"
-// The last one is the stack for a program's calls: 8 MB.
-const OPTIONS = "/nologo /opt:ref /opt:icf /incremental:no /brepro /errorlimit:20 /stack:8388608"
+// The same from Windows itself, for computers without Visual Studio, see `tools/setup/`.
+const HELPERS_OF_WINDOWS = "/defaultlib:axiom_helpers /defaultlib:ucrtbase"
+const OPTIONS = "/nologo /opt:ref /opt:icf /incremental:no /brepro /errorlimit:20"
+
+// For a program's calls: 8 MB.
+const STACK = "/stack:8388608"
+
+// A driver is loaded by Windows itself, which only takes one with a checksum, puts it anywhere in memory, and gives it a
+// stack. Only programs can know about terminal servers.
+const DRIVER_OPTIONS = "/driver /kernel /release /tsaware:no /fixed:no"
 
 pub fn link(input: Input) -> Result[Unit, str] {
+    match input.freestanding {
+        some(wanted) => return run(freestanding(input, wanted), input)
+        none => return run(with_runtime(input), input)
+    }
+}
+
+// Only what the program names itself.
+fn freestanding(input: Input, wanted: entry.Freestanding) -> List[str] {
+    var args = ["/nodefaultlib", "/subsystem:{wanted.subsystem}", "/entry:{wanted.entry}"]
+    for arg in OPTIONS.split(" ") {
+        args.push(arg.clone())
+    }
+    if wanted.driver {
+        for arg in DRIVER_OPTIONS.split(" ") {
+            args.push(arg.clone())
+        }
+    } else {
+        args.push(STACK.clone())
+    }
+    args.push("/out:{input.output}")
+    for folder in wanted.folders {
+        args.push("/libpath:{folder}")
+    }
+    args.push("/libpath:{input.own_libraries}")
+    if input.windows != "" {
+        args.push("/libpath:{input.windows}")
+    }
+    for object in input.objects {
+        args.push(object.clone())
+    }
+    for name in input.libraries {
+        args.push("{name}.lib")
+    }
+    for name in wanted.libraries {
+        if not input.libraries.contains(name) {
+            args.push("{name}.lib")
+        }
+    }
+    return args
+}
+
+fn with_runtime(input: Input) -> List[str] {
     var args = List[str]()
     if input.windowed {
         args.push("/subsystem:windows")
@@ -39,11 +94,20 @@ pub fn link(input: Input) -> Result[Unit, str] {
     } else {
         args.push("/entry:ax_begin")
     }
-    for arg in "{HELPERS} {OPTIONS}".split(" ") {
+    // C code needs the start of Microsoft's C library.
+    let with_windows = input.windows != "" and not input.starts_c
+    var helpers = HELPERS
+    if with_windows {
+        helpers = HELPERS_OF_WINDOWS
+    }
+    for arg in "{helpers} {OPTIONS} {STACK}".split(" ") {
         args.push(arg.clone())
     }
     args.push("/out:{input.output}")
     args.push("/libpath:{input.own_libraries}")
+    if with_windows {
+        args.push("/libpath:{input.windows}")
+    }
     for object in input.objects {
         args.push(object.clone())
     }
@@ -56,6 +120,10 @@ pub fn link(input: Input) -> Result[Unit, str] {
             args.push("{name}.lib")
         }
     }
+    return args
+}
+
+fn run(own args: List[str], input: Input) -> Result[Unit, str] {
     match process.command("{llvm.folder()?}/bin/lld-link.exe", args).output() {
         ok(result) => {
             if result.code == 0 {
@@ -80,6 +148,13 @@ fn explain(text: str, input: Input) -> str {
         match behind(line, "could not open ") {
             some(rest) => {
                 let name = rest.split(":")[0].clone()
+                if input.freestanding != none {
+                    messages.push("there is no library {name}; correct its name, or name its folder with `--libpath <folder>`")
+                    continue
+                }
+                if name == "libcmt.lib" or name == "kernel32.lib" {
+                    return "a program with C code needs Visual Studio's C++ tools with the Windows SDK; install them"
+                }
                 messages.push("there is no library {name}; put it into {input.own_libraries}, or correct the name in `extern`")
                 continue
             }
@@ -87,6 +162,10 @@ fn explain(text: str, input: Input) -> str {
         }
         match behind(line, "undefined symbol: ") {
             some(name) => {
+                if input.freestanding != none {
+                    messages.push("no library has a function `{name}`; correct its name, or name the library that has it with `--lib <name>`")
+                    continue
+                }
                 messages.push("no library has a C function `{name}`; correct its name, or the library's name in `extern`")
                 continue
             }

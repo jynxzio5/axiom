@@ -9,6 +9,7 @@ use check.mismatch
 use check.names
 use check.program
 use check.scope
+use check.statics
 use check.suggestions
 use check.types
 use diagnostics.source
@@ -34,6 +35,11 @@ pub fn member(mut c: checker.Checker, mut f: scope.Scope, of: ast.Expr, name: as
     }
     if reports_hidden_module(mut c, f, of, name) {
         return c.failed(span)
+    }
+    let index = statics.named(c, f, of)
+    if index >= 0 {
+        let receiver = statics.receiver(mut c, f, index, of)
+        return field(mut c, f, receiver, name, span)
     }
     let value = expressions.check(mut c, mut f, of, types.ANY)
     return field(mut c, f, value, name, span)

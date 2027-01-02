@@ -95,7 +95,7 @@ fn questions() -> List[Question] {
     for question in  [
         others(in_main("    if user.name.repeat(2).|", "to_upper")),
         others(in_main("    if \"a b\".split(\" \")[0].|", "to_upper")),
-        in_main("    json.|", "Error Value parse"),
+        in_main("    json.|", "Error Value object parse"),
         in_main("    let x = Shape.|", "Circle Nothing"),
         in_main("    let other = User(|)", "age:  name: "),
         in_main("    let other = User(name: \"x\", |)", "age: "),
@@ -104,8 +104,14 @@ fn questions() -> List[Question] {
         others(in_main("    |", "user maybe json User print main some while int")),
         others(outside("fn f[T](x: |) {{\n}}\n", "T int List Map")),
         outside("fn f[T: |](x: T) {{\n}}\n", "Hash Order Show"),
-        outside("use std.|\n", "env fs http io json net process thread ui unicode"),
-        others(outside("|\n", "struct")),
+        outside("use std.|\n", "bytes env fs http io json net process random thread time ui unicode"),
+        others(outside("|\n", "struct test")),
+        others(outside("test \"one\" {{\n    |\n}}\n", "assert print")),
+        outside("static STOPPED = |\n", "AtomicBool AtomicI64"),
+        outside("static STOPPED = AtomicBool(false)\n\nfn main() {{\n    STOPPED.|\n}}\n", "get set swap"),
+        outside("extern struct Pair {{\n    a: u8\n    b: u8\n}}\n\nfn main() {{\n    print(\"{{offset_of[Pair](|)}}\")\n}}\n", "a b"),
+        outside("fn main() {{\n    let x = List[u8].|\n}}\n", "with_capacity zeroed"),
+        outside("fn main() {{\n    let x = unsafe Ptr[u8].|\n}}\n", "from_address"),
     ] {
         all.push(question)
     }
@@ -125,6 +131,9 @@ pub fn fitting_names(s: setup.Setup) -> List[str] {
             if not found.contains(name) {
                 return ["{name} is missing in {found} for\n{question.text}"]
             }
+        }
+        if found.contains("assert") and not question.text.contains("test \"") {
+            return ["`assert` fits outside of a test in\n{question.text}"]
         }
         // An interface is no value, and a function no type.
         if found.contains("user") and found.contains("Show") or found.contains("Map") and found.contains("T") and found.contains("print") {
@@ -160,6 +169,11 @@ pub fn modules(s: setup.Setup) -> List[str] {
     let new_answer = inspect(s, [module, changed], "")
     if setup.list_of(new_answer, "problems").len() == 0 or not has_declaration(new_answer, "fn one() -> str") {
         problems.push("the text in the editor doesn't count: {new_answer}")
+    }
+    let tested = File(path: "{folder}/tested.ax", text: "// What it is for.\ntest \"a \\\"name\\\"\" {{\n    assert(1 == 1)\n}}\n")
+    let outline = setup.list_of(inspect(s, [tested.clone()], ""), "outline")
+    if outline.len() != 1 or not has_declaration(inspect(s, [tested], ""), "test \"a \\\"name\\\"\"") {
+        problems.push("a test isn't in the outline: {outline.len()}")
     }
     return problems
 }

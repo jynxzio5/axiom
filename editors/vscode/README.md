@@ -6,7 +6,7 @@ For the [Axiom language](https://github.com/jynxzio5/axiom), in VS Code and edit
 - Mistakes while you type, each with its exact fix. `Ctrl+.` applies it. Everything comes from the real compiler, so the editor never says something else than `axiom check`.
 - Explanations when the mouse rests on a name, also for the standard library.
 - `F12` goes to a declaration, also into the standard library. `Shift+F12` finds all uses, `F2` renames.
-- Suggestions while you type, the outline of a file, and the types of variables behind their names (`axiom.typeHints` turns them off).
+- Suggestions while you type, the outline of a file with its tests, and the types of variables behind their names (`axiom.typeHints` turns them off).
 - The play button at the top right builds the program and starts it in the terminal. The arrow next to it has "with Arguments" and "Build".
 
 ## Installing

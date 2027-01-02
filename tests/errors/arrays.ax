@@ -1,0 +1,80 @@
+// Arrays that are declared, made or used wrong.
+
+const SIZE = 4
+const NONE = SIZE - 4
+const FACT = 1.5
+const CIRCLE = CIRCLE
+const FROM_TYPE = size_of[int]()
+
+struct Holder {
+    b: Array[u8]
+    c: Array[u8, 0]
+    d: Array[u8, NONE]
+    e: Array[u8, FACT]
+    f: Array[str, 4]
+    g: Array[u8, 2000000]
+    h: Array[Array[int, 2000], 2000]
+    i: Array[int, MISSING]
+    j: Array[u8, FROM_TYPE]
+    k: Array[Holder, 2]
+    l: List[4]
+    m: Array[u8, str]
+}
+
+extern struct Guid {
+    data: Array[u8, 4]
+    names: Array[Plain, 2]
+}
+
+packed extern struct Packed {
+    kind: u8
+    sizes: Array[u32, 4]
+}
+
+struct Plain {
+    a: int
+}
+
+extern "kernel32" {
+    fn take(data: Array[u8, 4])
+}
+
+fn any[N](a: Array[int, N]) {
+}
+
+fn many[T](a: Array[T, 4]) {
+}
+
+fn four(a: Array[int, 4]) -> int {
+    return a[0]
+}
+
+fn all(list: List[int]) {
+}
+
+fn packed() {
+    let p = Packed(kind: 1, sizes: [1, 2, 3, 4])
+    print("{p.sizes[0..2]}")
+}
+
+fn main() {
+    let a = Array[int, 4]()
+    a[0] = 1
+    a.push(3)
+    let b = Array[int, 4](1, 2, 3, 4)
+    let c = Array[int, 4]([1, 2, 3])
+    let d = Array()
+    let f = [1, 2, 3, 4]
+    four(f)
+    four([1, 2])
+    four([])
+    four([1, 2, 3, "x"])
+    all(a)
+    print("{a == f} {a["x"]} {a.length} {a.size()}")
+    for x in own a {
+    }
+    let g = Array[Ptr[u8], 2]()
+    let h = Guid(data: Array[u8, 5](), names: f)
+    let i = Array[int, a.len()]()
+    let j = Array[int, -1]()
+}

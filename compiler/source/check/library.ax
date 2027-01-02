@@ -5,7 +5,7 @@ use std.fs
 pub const PRELUDE_PATH = "std/prelude.ax"
 
 // The modules programs may use: single files in `std/`, and packages with a folder of their own in `packages/`.
-const SINGLE = "env fs io json process thread unicode"
+const SINGLE = "bytes env fs io json process random thread time unicode"
 const PACKAGES = "http net ui"
 // Only for other files of the library, like the parts of a package.
 const PRIVATE = "system"

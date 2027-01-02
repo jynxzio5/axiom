@@ -1,5 +1,6 @@
 // Finds out what names stand for inside functions.
 
+use check.asserts
 use check.checker
 use check.closures
 use check.constants
@@ -9,6 +10,7 @@ use check.matches
 use check.names
 use check.program
 use check.scope
+use check.statics
 use check.suggestions
 use check.types
 use check.written
@@ -71,6 +73,10 @@ pub fn definition(mut c: checker.Checker, f: scope.Scope, found: checker.Definit
     match found {
         checker.Definition.Constant(index) => return constants.value(mut c, index, span)
         checker.Definition.Function(id) => return function(mut c, id, want, span)
+        checker.Definition.Static(_) => {
+            statics.not_a_value(mut c, span)
+            return c.failed(span)
+        }
         _ => {
             c.words("type-mismatch", span, "`{word}` is a type, not a value", "create a value of it, such as `{word}(...)`")
             return c.failed(span)
@@ -80,6 +86,10 @@ pub fn definition(mut c: checker.Checker, f: scope.Scope, found: checker.Definit
 
 // A function used as a value.
 fn function(mut c: checker.Checker, id: int, want: int, span: source.Span) -> program.Value {
+    if asserts.is_assert(c, id) {
+        c.words("test", span, "`assert` can only be called directly", "write `fn(good: bool) {{ assert(good) }}`")
+        return c.failed(span)
+    }
     if c.program.functions[id].source >= 0 {
         let wrong = "`{c.program.functions[id].name}` returns a borrow, so it can only be called directly"
         c.words("borrow", span, wrong, "write a small function that returns a `.clone()` and pass that one")
@@ -137,14 +147,13 @@ pub fn unknown(mut c: checker.Checker, f: scope.Scope, word: str, span: source.S
     if c.syntax_errors.len() > 0 {
         return
     }
-    if f.closure != none and f.declaring == word and not ["assert", "len", "HashSet", "Set", "set", "range", "input", "readline"].contains(word) {
+    if f.closure != none and f.declaring == word and not ["len", "HashSet", "Set", "set", "range", "input", "readline"].contains(word) {
         let fix = "declare `fn {word}(...)` outside of this function, with what it needs as parameters"
         c.words("unknown-name", span, "a closure can't use itself, it is only finished after its `}}`", fix)
         return
     }
     let wrong = "there is no `{word}` here"
     let fix = match word {
-        "assert" => "write `if not (condition) {{ panic(\"what is wrong\") }}`"
         "len" => "the length is a method: write `xs.len()`"
         "HashSet" => "use a `Map[T, bool]` and ask it with `contains(key)`"
         "Set" => "use a `Map[T, bool]` and ask it with `contains(key)`"
@@ -238,6 +247,39 @@ pub fn all_types(c: checker.Checker, f: scope.Scope, trees: List[ast.Expr]) -> b
     return true
 }
 
+// Whether these are meant as type arguments, even if one of them is a type that doesn't exist.
+pub fn look_like_types(c: checker.Checker, f: scope.Scope, trees: List[ast.Expr]) -> bool {
+    for tree in trees {
+        if not names_type(c, f, tree) and not is_unknown_type(c, f, tree) {
+            return false
+        }
+    }
+    return trees.len() > 0
+}
+
+fn is_unknown_type(c: checker.Checker, f: scope.Scope, tree: ast.Expr) -> bool {
+    return match tree.kind {
+        ast.ExprKind.Name(word) => ast.starts_large(word) and f.find(word) < 0 and c.lookup(f.module, word) == none
+        ast.ExprKind.Index(of, _) => is_unknown_type(c, f, of[0])
+        _ => false
+    }
+}
+
+// The types that stand in brackets. What can't be read as a type is reported.
+pub fn written_types(mut c: checker.Checker, f: scope.Scope, trees: List[ast.Expr]) -> List[int] {
+    var found = List[int]()
+    for tree in trees {
+        let ty = written_type(mut c, f, tree)
+        if ty == types.ANY {
+            c.words("type-mismatch", tree.span, "`{c.text(tree.span)}` is not a type", "write a type with names and brackets, such as `List[int]`")
+            found.push(types.ERROR)
+        } else {
+            found.push(ty)
+        }
+    }
+    return found
+}
+
 // The module with this name here, or -1. A variable hides a module.
 pub fn module_named(c: checker.Checker, f: scope.Scope, word: str) -> int {
     if f.find(word) >= 0 {
@@ -267,6 +309,7 @@ fn as_type(tree: ast.Expr) -> Option[ast.Type] {
             return some(ast.Type(kind: ast.TypeKind.Named(path, args), span: tree.span))
         }
         ast.ExprKind.Type(ty) => return some(ty.clone())
+        ast.ExprKind.Int(count) => return some(ast.Type(kind: ast.TypeKind.Count(count), span: tree.span))
         _ => return none
     }
 }

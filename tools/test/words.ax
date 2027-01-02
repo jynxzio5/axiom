@@ -8,7 +8,7 @@ pub struct Name {
 
 const KEYWORDS = "and as break const continue else enum extern false fn for if in interface let match mut not or own pub return struct true unsafe use var while"
 // Words with a meaning only in some places.
-const MARKS = "from builtin _"
+const MARKS = "from builtin packed static test _"
 
 pub fn is_letter(c: str) -> bool {
     return c.len() > 1 or c >= "a" and c <= "z" or c >= "A" and c <= "Z" or c == "_"

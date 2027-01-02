@@ -1,0 +1,37 @@
+// Arithmetic that goes on at the other end instead of stopping.
+
+fn fnv(data: List[u8]) -> u32 {
+    var hash = u32(2166136261)
+    for byte in data {
+        hash = (hash ^ u32(byte)).wrapping_mul(16777619)
+    }
+    return hash
+}
+
+fn checksum(data: List[u8]) -> u8 {
+    var sum = u8(0)
+    for byte in data {
+        sum = sum.wrapping_add(byte)
+    }
+    return u8(0).wrapping_sub(sum)
+}
+
+fn mix(seed: u64) -> u64 {
+    let state = seed.wrapping_add(0x9e3779b97f4a7c15)
+    let z = (state ^ (state >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+    let y = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb)
+    return y ^ (y >> 31)
+}
+
+fn main() {
+    print("{fnv("hello".bytes())} {checksum([200, 100, 1])} {mix(0)}")
+    let top = 9223372036854775807
+    print("{top.wrapping_add(1)} {(-top).wrapping_sub(3)} {top.wrapping_mul(2)} {3.wrapping_mul(4)}")
+    print("{u8(255).wrapping_add(2)} {u8(1).wrapping_sub(2)} {u8(16).wrapping_mul(17)}")
+    print("{u16(65535).wrapping_add(1)} {u16(0).wrapping_sub(1)} {u16(300).wrapping_mul(300)}")
+    print("{u32(4294967295).wrapping_add(5)} {u32(3).wrapping_sub(4)} {u32(65536).wrapping_mul(65537)}")
+    print("{u64(18446744073709551615).wrapping_add(1)} {u64(0).wrapping_sub(1)} {u64(18446744073709551615).wrapping_mul(3)}")
+    print("{i8(127).wrapping_add(1)} {i8(-128).wrapping_sub(1)} {i8(100).wrapping_mul(3)}")
+    print("{i16(32767).wrapping_add(1)} {i16(-32768).wrapping_sub(1)} {i16(300).wrapping_mul(300)}")
+    print("{i32(2147483647).wrapping_add(1)} {i32(-2147483648).wrapping_sub(1)} {i32(65536).wrapping_mul(65536)}")
+}

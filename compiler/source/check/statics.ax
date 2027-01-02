@@ -1,0 +1,224 @@
+// Checks `static STOPPED = AtomicBool(false)`: the only values outside of functions that can change. They are used
+// through their methods only, so every step is one that no other thread can divide.
+
+use check.checker
+use check.constants
+use check.expressions
+use check.lookup
+use check.mismatch
+use check.names
+use check.program
+use check.scope
+use check.types
+use check.whole
+use diagnostics.source
+use syntax.ast
+
+pub fn check(mut c: checker.Checker) {
+    for i in 0..c.statics.len() {
+        let declared = c.statics[i].clone()
+        let found = value(mut c, declared)
+        c.program.statics.push(found)
+    }
+}
+
+// What a static holds when the program starts. After a mistake, it holds 0.
+fn value(mut c: checker.Checker, declared: checker.Static) -> program.Static {
+    let name = declared.name.text.clone()
+    let tree = declared.tree
+    var ty = types.ATOMIC_I64
+    var start = whole.of(0)
+    match atomic_call(tree) {
+        some(given) => {
+            ty = types.basic(c.text(given.name))
+            c.note(given.name, names.Meaning.Builtin(c.text(given.name).clone()))
+            start = first_value(mut c, declared.module, name, ty, given.args, tree.span)
+        }
+        none => ty = not_atomic(mut c, declared.module, name, tree)
+    }
+    return program.Static(name: name, module: declared.module, ty: ty, start: start)
+}
+
+struct Given {
+    name: source.Span
+    args: List[ast.Arg]
+}
+
+// The arguments of `AtomicBool(...)` or `AtomicI64(...)`.
+fn atomic_call(tree: ast.Expr) -> Option[Given] {
+    match tree.kind {
+        ast.ExprKind.Call(callee, args) => {
+            match callee[0].kind {
+                ast.ExprKind.Name(word) => {
+                    if types.is_atomic(types.basic(word)) {
+                        return some(Given(name: callee[0].span, args: args.clone()))
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    return none
+}
+
+fn first_value(mut c: checker.Checker, module: int, name: str, ty: int, args: List[ast.Arg], span: source.Span) -> whole.Whole {
+    let held = held_type(ty)
+    var example = "0"
+    if held == types.BOOL {
+        example = "false"
+    }
+    if args.len() != 1 or args[0].name != none {
+        let fix = "write `static {name} = {c.types.show(ty)}({example})`"
+        c.words("arguments", span, "`{c.types.show(ty)}` starts with exactly one value", fix)
+        return whole.of(0)
+    }
+    var f = scope.new_scope(module, List[types.Generic](), types.UNIT, span)
+    let given = expressions.check(mut c, mut f, args[0].value, held)
+    if not c.types.fits(held, given.ty) {
+        mismatch.report_it(mut c, f, given, held)
+        return whole.of(0)
+    }
+    match constants.known(given) {
+        some(program.Pattern.Int(number)) => return number
+        some(program.Pattern.Bool(true)) => return whole.of(1)
+        some(program.Pattern.Bool(false)) => return whole.of(0)
+        _ => {}
+    }
+    if not c.types.has_error(given.ty) {
+        let fix = "start with `{example}`, and call `{name}.set(...)` in `main`"
+        c.words("constant", given.span, "the first value of a static is a literal, or made of literals and constants", fix)
+    }
+    return whole.of(0)
+}
+
+// Reports a static that isn't one of the two types. Returns the one that fits best.
+fn not_atomic(mut c: checker.Checker, module: int, name: str, tree: ast.Expr) -> int {
+    match tree.kind {
+        ast.ExprKind.Name(word) => {
+            if c.at_cursor(word) {
+                names.fit_statics(mut c)
+                return types.ATOMIC_I64
+            }
+        }
+        _ => {}
+    }
+    let wrong = "every thread can change a static, so it has to be an `AtomicBool` or an `AtomicI64`"
+    var f = scope.new_scope(module, List[types.Generic](), types.UNIT, tree.span)
+    let errors = c.errors.len()
+    let found = expressions.check(mut c, mut f, tree, types.ANY)
+    while c.errors.len() > errors {
+        c.errors.pop()
+    }
+    let written = c.text(tree.span).clone()
+    if found.ty == types.BOOL {
+        c.change("static", tree.span, wrong, tree.span, "AtomicBool({written})")
+        return types.ATOMIC_BOOL
+    }
+    if types.is_int(found.ty) {
+        c.change("static", tree.span, wrong, tree.span, "AtomicI64({written})")
+        return types.ATOMIC_I64
+    }
+    let fix = "write a value that never changes as `const {name} = ...`, create others in `main` and pass them on, and share them between threads with `thread.Shared`"
+    c.words("static", tree.span, wrong, fix)
+    return types.ATOMIC_I64
+}
+
+// The type of the value inside an atomic one.
+pub fn held_type(ty: int) -> int {
+    if ty == types.ATOMIC_BOOL {
+        return types.BOOL
+    }
+    return types.INT
+}
+
+// The static that an expression names and that may be used here, or -1.
+pub fn named(c: checker.Checker, f: scope.Scope, tree: ast.Expr) -> int {
+    match tree.kind {
+        ast.ExprKind.Name(word) => {
+            if f.find(word) < 0 {
+                return static_of(c.lookup(f.module, word))
+            }
+        }
+        ast.ExprKind.Member(of, name) => {
+            match of[0].kind {
+                ast.ExprKind.Name(word) => {
+                    let target = lookup.module_named(c, f, word)
+                    if target < 0 {
+                        return -1
+                    }
+                    match c.modules[target].names.get(name.text) {
+                        some(found) => {
+                            if found.public {
+                                return static_of(some(found.definition))
+                            }
+                        }
+                        none => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    return -1
+}
+
+fn static_of(found: Option[checker.Definition]) -> int {
+    return match found {
+        some(checker.Definition.Static(index)) => index
+        _ => -1
+    }
+}
+
+// The static itself, for a call of one of its methods.
+pub fn receiver(mut c: checker.Checker, f: scope.Scope, index: int, tree: ast.Expr) -> program.Value {
+    match tree.kind {
+        ast.ExprKind.Member(_, name) => {
+            c.note(name.span, names.Meaning.Static(index))
+            names.note_module_of(mut c, f.module, path_of(tree))
+        }
+        _ => c.note(tree.span, names.Meaning.Static(index))
+    }
+    return program.borrowed(program.ValueKind.Static(index), List[program.Value](), c.program.statics[index].ty, tree.span)
+}
+
+// `module.NAME` as its two names.
+fn path_of(tree: ast.Expr) -> List[ast.Name] {
+    match tree.kind {
+        ast.ExprKind.Member(of, name) => return [ast.Name(text: word_of(of[0]), span: of[0].span), name.clone()]
+        _ => return List[ast.Name]()
+    }
+}
+
+fn word_of(tree: ast.Expr) -> str {
+    return match tree.kind {
+        ast.ExprKind.Name(word) => word.clone()
+        _ => ""
+    }
+}
+
+// Reports a static that is used like a variable.
+pub fn not_a_value(mut c: checker.Checker, span: source.Span) {
+    c.change("static", span, "a static is used only through its methods", span.after(), ".get()")
+}
+
+// Reports `NAME = value` and `NAME += value`.
+pub fn assigned(mut c: checker.Checker, index: int, tree: ast.Assign) {
+    let name = c.text(tree.target.span).clone()
+    let value = c.text(tree.value.span).clone()
+    let all = tree.target.span.to(tree.value.span)
+    let wrong = "a static is changed only through its methods"
+    let is_number = c.program.statics[index].ty == types.ATOMIC_I64
+    match tree.op {
+        none => c.change("static", all, wrong, all, "{name}.set({value})")
+        some(ast.BinaryOp.Add) => {
+            if is_number {
+                c.change("static", all, wrong, all, "{name}.add({value})")
+            } else {
+                c.words("static", all, wrong, "write `{name}.set(...)`")
+            }
+        }
+        _ => c.words("static", all, wrong, "write `{name}.set(...)`, or `{name}.add(...)` for a number")
+    }
+}

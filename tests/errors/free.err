@@ -1,0 +1,102 @@
+error[free] free.ax:16:14-16:17
+        self.free()
+             ^^^^
+wrong: `free` runs by itself when the value ends, so here it would run twice
+fix: delete this call; to end the value before its block does, give it to a function with an `own` parameter, such as `fn close(own _: File) { }`
+
+error[free] free.ax:20:21-20:25
+        return self.clone()
+                    ^^^^^
+wrong: a `File` can't be copied, because `free` would run for each copy
+fix: give the value itself away, look at it without a copy, or let several parts of the program use it through a `thread.Shared`
+
+error[free] free.ax:27:8-27:11
+    fn free(mut self) {
+       ^^^^
+wrong: `free` is what runs by itself when a value ends, so nobody can give it anything or use its result
+fix: write it as `fn free(self)`, or give this method another name
+
+error[free] free.ax:34:8-34:11
+    fn free(self) -> bool {
+       ^^^^
+wrong: `free` is what runs by itself when a value ends, so nobody can give it anything or use its result
+fix: write it as `fn free(self)`, or give this method another name
+
+error[free] free.ax:42:8-42:11
+    fn free(self, now: bool) {
+       ^^^^
+wrong: `free` is what runs by itself when a value ends, so nobody can give it anything or use its result
+fix: write it as `fn free(self)`, or give this method another name
+
+error[free] free.ax:49:8-49:11
+    fn free(self) {
+       ^^^^
+wrong: `free` is what runs by itself when a value ends, and only a struct can have it
+fix: give this method another name, or put the value into a struct that has the `free`
+
+error[borrow] free.ax:57:10-57:13
+    take(file)
+         ^^^^
+wrong: `file` is only borrowed here and can't be given away
+fix: a `File` can't be copied, because `free` would run for each copy: take it over with an `own` parameter, or share it in a `thread.Shared`
+
+error[borrow] free.ax:61:12-61:19
+    return files[0]
+           ^^^^^^^^
+wrong: `files[0]` is only borrowed here and can't be given away
+fix: a `File` can't be copied, because `free` would run for each copy: take it over with an `own` parameter, or share it in a `thread.Shared`
+
+error[borrow] free.ax:65:12-65:42
+    return fn() { print("{file.handle}") }
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wrong: this closure only looks at `file`, so it can't be kept
+fix: a `File` can't be copied, because `free` would run for each copy: take `file` over with `own file: ...` in the function around the closure, and start the closure with `own fn`
+
+error[free] free.ax:70:7-70:10
+    a.free()
+      ^^^^
+wrong: `free` runs by itself when the value ends, so here it would run twice
+fix: delete this call; to end the value before its block does, give it to a function with an `own` parameter, such as `fn close(own _: File) { }`
+
+error[free] free.ax:71:15-71:19
+    let b = a.clone()
+              ^^^^^
+wrong: a `File` can't be copied, because `free` would run for each copy
+fix: give the value itself away, look at it without a copy, or let several parts of the program use it through a `thread.Shared`
+
+error[free] free.ax:73:19-73:23
+    let c = early.clone()
+                  ^^^^^
+wrong: a `File` can't be copied, because `free` would run for each copy
+fix: give the value itself away, look at it without a copy, or let several parts of the program use it through a `thread.Shared`
+
+error[free] free.ax:76:15-76:19
+    let e = d.clone()
+              ^^^^^
+wrong: a `File` can't be copied, because `free` would run for each copy
+fix: give the value itself away, look at it without a copy, or let several parts of the program use it through a `thread.Shared`
+
+error[free] free.ax:78:15-78:19
+    let g = f.clone()
+              ^^^^^
+wrong: a `File` can't be copied, because `free` would run for each copy
+fix: give the value itself away, look at it without a copy, or let several parts of the program use it through a `thread.Shared`
+
+error[borrow] free.ax:84:37-84:40
+    let inside = own fn() { print("{late.handle}") }
+                                    ^^^^
+wrong: `late` is only borrowed here, so the closure can't take it over
+fix: a `File` can't be copied, because `free` would run for each copy: make `late` a variable or an `own` parameter of the function around the closure
+
+error[borrow] free.ax:86:14-86:17
+        take(file)
+             ^^^^
+wrong: `file` is only borrowed here and can't be given away
+fix: a `File` can't be copied, because `free` would run for each copy: take it over with an `own` parameter, or share it in a `thread.Shared`
+
+error[borrow] free.ax:90:15-90:21
+    list.push(list[0])
+              ^^^^^^^
+wrong: `list[0]` is only borrowed here and can't be given away
+fix: a `File` can't be copied, because `free` would run for each copy: take it over with an `own` parameter, or share it in a `thread.Shared`
+

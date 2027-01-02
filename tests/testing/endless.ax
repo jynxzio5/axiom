@@ -1,0 +1,14 @@
+// A module without `main`, and tests that don't come to an end by themselves.
+
+pub fn deep(x: int) -> int {
+    return deep(x + 1) + 1
+}
+
+test "a loop" {
+    while true {
+    }
+}
+
+test "a function that calls itself" {
+    assert(deep(1) == 1)
+}

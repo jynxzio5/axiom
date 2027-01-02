@@ -1,0 +1,281 @@
+// Installs Axiom for the user who starts it: the compiler, `axiom` in every terminal, and the extension for VS Code.
+// `pack.ax` puts the files behind this program. Nothing needs an administrator, and nothing is downloaded.
+//
+//     axiom-setup.exe                     installs, and waits for Enter at the end
+//     axiom-setup.exe --quiet             doesn't wait
+//     axiom-setup.exe --key <Software\x>  for tests: changes `Path` there, and not the user's own one
+
+use archive
+use std.env
+use std.fs
+use std.io
+use std.process
+use std.unicode
+
+extern "advapi32" {
+    fn RegCreateKeyExW(root: int, name: Ptr[u16], reserved: u32, class: u64, options: u32, rights: u32, security: u64, mut key: u64, was_there: u64) -> i32
+    fn RegQueryValueExW(key: u64, name: Ptr[u16], reserved: u64, mut kind: u32, out: Option[Ptr[u16]], mut size: u32) -> i32
+    fn RegSetValueExW(key: u64, name: Ptr[u16], reserved: u32, kind: u32, value: Ptr[u16], size: u32) -> i32
+    fn RegCloseKey(key: u64) -> i32
+}
+
+extern "user32" {
+    fn SendMessageTimeoutW(window: u64, kind: u32, w: u64, text: Ptr[u16], how: u32, milliseconds: u32, mut result: u64) -> int
+}
+
+const USER = -2147483647
+const READ_AND_WRITE = 0x2001F
+const MISSING = 2
+const TEXT = 1
+const TEXT_WITH_VARIABLES = 2
+const EVERY_WINDOW = 0xFFFF
+const SETTING_CHANGED = 0x1A
+const NOT_IF_IT_HANGS = 2
+
+// How long an editor may take to install the extension, in milliseconds.
+const LONGEST = 180000
+
+struct Editor {
+    name: str
+    command: str
+}
+
+fn finish(quiet: bool, code: int) -> Never {
+    if not quiet {
+        print("\nPress Enter to close this window.")
+        io.read_line()
+    }
+    env.exit(code)
+}
+
+fn folder_of(name: str) -> str {
+    return env.variable(name).unwrap_or("").replace("\\", "/").clone()
+}
+
+fn clear(path: str) -> Result[Unit, fs.Error] {
+    if fs.is_folder(path) {
+        for name in fs.list(path)? {
+            clear("{path}/{name}")?
+        }
+    }
+    if fs.exists(path) {
+        fs.remove(path)?
+    }
+    return ok()
+}
+
+// Writes all files. An older Axiom in this folder is replaced.
+fn write_files(folder: str, files: List[archive.File]) -> Result[Unit, fs.Error] {
+    for part in ["std", "packages", "windows", "llvm"] {
+        clear("{folder}/{part}")?
+    }
+    for file in files {
+        let path = "{folder}/{file.path}"
+        let parts = path.split("/")
+        fs.create_folder(parts[0..parts.len() - 1].join("/"))?
+        fs.write_bytes(path, file.bytes)?
+    }
+    return ok()
+}
+
+// Puts the folder at the end of the user's `Path`, which stays as it is otherwise. Returns what was done.
+fn add_to_path(key_name: str, folder: str) -> Result[str, str] {
+    let key_text = key_name.to_c16()
+    let name = "Path".to_c16()
+    var key = u64(0)
+    if unsafe RegCreateKeyExW(USER, key_text.ptr(), 0, 0, 0, u32(READ_AND_WRITE), 0, mut key, 0) != 0 {
+        return err("Windows doesn't allow changing PATH")
+    }
+    var kind = u32(TEXT_WITH_VARIABLES)
+    var size = u32(0)
+    let found = unsafe RegQueryValueExW(key, name.ptr(), 0, mut kind, none, mut size)
+    var old = ""
+    if found == 0 and size > 0 {
+        var units = List[u16]()
+        for _ in 0..int(size) / 2 + 1 {
+            units.push(0)
+        }
+        if unsafe RegQueryValueExW(key, name.ptr(), 0, mut kind, some(units.ptr()), mut size) != 0 {
+            unsafe RegCloseKey(key)
+            return err("PATH can't be read")
+        }
+        var end = int(size) / 2
+        while end > 0 and units[end - 1] == 0 {
+            end -= 1
+        }
+        old = unicode.decode16(units[0..end])
+    } else if found != 0 and int(found) != MISSING {
+        unsafe RegCloseKey(key)
+        return err("PATH can't be read")
+    }
+    if int(found) == MISSING {
+        kind = u32(TEXT_WITH_VARIABLES)
+    }
+    if int(kind) != TEXT and int(kind) != TEXT_WITH_VARIABLES {
+        unsafe RegCloseKey(key)
+        return err("PATH isn't a text")
+    }
+    let shown = folder.replace("/", "\\")
+    for entry in old.split(";") {
+        if entry.trim().to_lower() == shown.to_lower() {
+            unsafe RegCloseKey(key)
+            return ok("was already in PATH")
+        }
+    }
+    var new = shown.clone()
+    if old.ends_with(";") {
+        new = "{old}{shown}"
+    } else if old != "" {
+        new = "{old};{shown}"
+    }
+    let value = new.to_c16()
+    let done = unsafe RegSetValueExW(key, name.ptr(), 0, kind, value.ptr(), u32(value.len() * 2))
+    unsafe RegCloseKey(key)
+    if done != 0 {
+        return err("PATH can't be written")
+    }
+    // New terminals only see it after this.
+    let what = "Environment".to_c16()
+    var result = u64(0)
+    unsafe SendMessageTimeoutW(u64(EVERY_WINDOW), u32(SETTING_CHANGED), 0, what.ptr(), u32(NOT_IF_IT_HANGS), 5000, mut result)
+    return ok("added to PATH")
+}
+
+// VS Code and editors built on it, in their usual places and in PATH.
+fn editors() -> List[Editor] {
+    let for_me = "{folder_of("LOCALAPPDATA")}/Programs"
+    let for_all = folder_of("ProgramFiles")
+    var found = List[Editor]()
+    for place in [
+        ["VS Code", "code.cmd", "Microsoft VS Code/bin"],
+        ["VS Code Insiders", "code-insiders.cmd", "Microsoft VS Code Insiders/bin"],
+        ["Cursor", "cursor.cmd", "cursor/resources/app/bin"],
+        ["Windsurf", "windsurf.cmd", "Windsurf/bin"],
+        ["VSCodium", "codium.cmd", "VSCodium/bin"],
+        ["Antigravity", "antigravity-ide.cmd", "Antigravity IDE/bin"],
+    ] {
+        var folders = ["{for_me}/{place[2]}", "{for_all}/{place[2]}"]
+        for folder in folder_of("PATH").split(";") {
+            folders.push(folder.clone())
+        }
+        for folder in folders {
+            if folder != "" and fs.exists("{folder}/{place[1]}") {
+                found.push(Editor(name: place[0].clone(), command: "{folder}/{place[1]}".replace("/", "\\")))
+                break
+            }
+        }
+    }
+    return found
+}
+
+fn in_words(own error: fs.Error) -> str {
+    return "{error}"
+}
+
+// One line of the report, with what it is about in front.
+fn tell(about: str, what: str) {
+    print("  {about}{" ".repeat((17 - about.len()).max(1))}{what}")
+}
+
+// Builds and runs a small program with what was installed.
+fn try_it(folder: str) -> Result[Unit, str] {
+    let place = "{folder}/try"
+    clear(place).map_err(in_words)?
+    fs.create_folder(place).map_err(in_words)?
+    fs.write_text("{place}/hello.ax", "fn main() {{\n    var sum = 0\n    for i in 1..9 {{\n        sum += i\n    }}\n    print(\"Axiom says {{sum}}\")\n}}\n").map_err(in_words)?
+    let result = process.command("{folder}/axiom.exe", ["hello.ax"]).with_folder(place).output()
+    clear(place).map_err(in_words)?
+    match result {
+        ok(output) => {
+            if output.code == 0 and output.text.trim() == "Axiom says 36" {
+                return ok()
+            }
+            return err("{output.text}{output.errors}")
+        }
+        err(error) => return err("{error}")
+    }
+}
+
+fn main() {
+    var key = "Environment"
+    var quiet = false
+    var args = env.args()
+    while args.len() > 0 {
+        let option = args.remove(0)
+        if option == "--quiet" {
+            quiet = true
+        } else if option == "--key" and args.len() > 0 {
+            key = args.remove(0)
+        } else {
+            eprint("there is no option {option}")
+            env.exit(2)
+        }
+    }
+    let local = folder_of("LOCALAPPDATA")
+    let folder = "{local}/Programs/Axiom"
+    print("Installing Axiom into {folder.replace("/", "\\")}\n")
+    if local == "" {
+        print("Windows doesn't say where your programs belong (LOCALAPPDATA is missing).")
+        finish(quiet, 1)
+    }
+    if fs.list(folder).unwrap_or(List[str]()).len() > 0 and not fs.exists("{folder}/axiom.exe") {
+        print("This folder already has something else in it. Nothing was changed.")
+        finish(quiet, 1)
+    }
+    let files = match archive.files_behind(fs.read_bytes(env.program()).unwrap_or(List[u8]())) {
+        some(all) => all
+        none => {
+            print("This file is damaged. Download it again.")
+            finish(quiet, 1)
+        }
+    }
+    match write_files(folder, files) {
+        ok(_) => tell("Compiler", "installed")
+        err(error) => {
+            tell("Compiler", "not installed: {error}\n\nClose programs that use Axiom, such as VS Code, and start this again.")
+            finish(quiet, 1)
+        }
+    }
+    var problems = 0
+    match try_it(folder) {
+        ok(_) => tell("Test", "a small program was built and works")
+        err(problem) => {
+            problems += 1
+            tell("Test", "a small program doesn't work: {problem.trim()}")
+        }
+    }
+    match add_to_path(key, folder) {
+        ok(done) => tell("Terminal", "{done}")
+        err(problem) => {
+            problems += 1
+            tell("Terminal", "{problem}; add the folder to PATH yourself")
+        }
+    }
+    let found = editors()
+    for editor in found {
+        let words = ["/d", "/c", "call", editor.command.clone(), "--install-extension", "{folder}/axiom.vsix".replace("/", "\\"), "--force"]
+        match process.command("cmd", words).with_time_limit(LONGEST).output() {
+            ok(output) => {
+                if output.code == 0 {
+                    tell(editor.name, "extension installed")
+                } else {
+                    problems += 1
+                    tell(editor.name, "extension not installed: {output.errors.trim()}")
+                }
+            }
+            err(error) => {
+                problems += 1
+                tell(editor.name, "extension not installed: {error}")
+            }
+        }
+    }
+    if found.len() == 0 {
+        tell("VS Code", "not found. Install it, then start this again to get the extension.")
+    }
+    if problems > 0 {
+        print("\nNot everything worked, see above.")
+        finish(quiet, 1)
+    }
+    print("\nDone. Open a new terminal (and restart VS Code), write a program into hello.ax, and start it with\n\n    axiom hello.ax")
+    finish(quiet, 0)
+}

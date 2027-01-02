@@ -193,50 +193,13 @@ fn constant(mut c: checker.Checker, f: scope.Scope, index: int, span: source.Spa
         misfit(mut c, f, span, "the constant `{c.text(span)}`, {c.a(f.module, value.ty)}", ty)
         return program.Pattern.Any
     }
-    match known(value) {
+    match constants.known(value) {
         some(pattern) => return pattern.clone()
         none => {
             c.words("pattern", span, "the value of `{c.text(span)}` can't be a pattern", "compare with `==` and `if` instead")
             return program.Pattern.Any
         }
     }
-}
-
-// What a constant is worth, as a pattern. None for a `float`, and when the calculation would stop the program.
-fn known(value: program.Value) -> Option[program.Pattern] {
-    match value.kind {
-        program.ValueKind.Int(number) => return fitting(number, value.ty)
-        program.ValueKind.Bool(answer) => return some(program.Pattern.Bool(answer))
-        program.ValueKind.Text(text) => return some(program.Pattern.Text(text.clone()))
-        program.ValueKind.Negate => return fitting(known_number(value.parts[0])?.negated(), value.ty)
-        program.ValueKind.Convert => return fitting(known_number(value.parts[0])?, value.ty)
-        program.ValueKind.Not => {
-            return match known(value.parts[0])? {
-                program.Pattern.Bool(answer) => some(program.Pattern.Bool(not answer))
-                _ => none
-            }
-        }
-        program.ValueKind.Binary(op) => {
-            let a = known_number(value.parts[0])?
-            let b = known_number(value.parts[1])?
-            return some(program.Pattern.Int(whole.calculate(op, a, b, value.ty)?))
-        }
-        _ => return none
-    }
-}
-
-fn known_number(value: program.Value) -> Option[whole.Whole] {
-    return match known(value)? {
-        program.Pattern.Int(number) => some(number)
-        _ => none
-    }
-}
-
-fn fitting(number: whole.Whole, ty: int) -> Option[program.Pattern] {
-    if types.is_int(ty) and not number.fits(ty) {
-        return none
-    }
-    return some(program.Pattern.Int(number))
 }
 
 // Whether a pattern gives this variable its value.

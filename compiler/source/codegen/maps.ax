@@ -3,6 +3,7 @@
 
 use check.types
 use codegen.calls
+use codegen.expressions
 use codegen.generator
 use codegen.helpers
 use codegen.layout
@@ -11,7 +12,7 @@ use diagnostics.source
 use syntax.ast
 
 // The variant of `MapPlace` that holds an entry.
-const TAKEN = 1
+pub const TAKEN = 1
 
 // Spreads the bits of a number over the whole product.
 const SPREAD = "11400714819323198485"
@@ -116,15 +117,14 @@ fn mix(mut f: writer.Writer, before: str, number: str) -> str {
 pub fn write_hash(mut g: generator.Generator, mut f: writer.Writer, ty: int) {
     let place = f.stack(8, 8)
     f.line("store i64 %p0, ptr {place}")
-    let item_ty = g.types.item(ty)
+    let item_ty = g.types.item_in(ty)
     if item_ty != types.ANY {
-        let items = f.load_pointer("%p1")
-        let len = f.load_i64("%p1", layout.LEN)
+        let all = expressions.items_of(mut g, mut f, ty, "%p1")
         let size = g.size(item_ty)
-        hash_into(mut g, mut f, place, types.INT, len)
-        let counting = f.count("0", len)
-        let at = f.item(items, counting.i, size)
-        let value = f.load(g, item_ty, at)
+        hash_into(mut g, mut f, place, types.INT, all.len)
+        let counting = f.count("0", all.len)
+        let at = f.item(all.at, counting.i, size)
+        let value = f.load(mut g, item_ty, at)
         hash_into(mut g, mut f, place, item_ty, value)
         f.count_on(counting)
     } else if g.is_struct(ty) {
